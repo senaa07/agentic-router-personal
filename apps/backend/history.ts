@@ -96,7 +96,7 @@ export async function snapshot(repo: Repo, extra: string[] = []): Promise<string
         }
     }
     const files: string[] = [];
-    for (const path of extra) {
+    for (const path of await checkable(repo, extra)) {
         if ((await stat(join(repo.workTree, path)))?.isDirectory() === false) files.push(path); // only what exists, as a file or symlink
     }
     for (const file of files) {
@@ -192,7 +192,21 @@ export async function ignoredRemovals(repo: Repo, items: { path: string; from: s
 // Returns the paths left alone because something we didn't record is in the way, or a .gitignore hides it.
 export async function restore(repo: Repo, items: { path: string; from: string }[]): Promise<string[]> {
     // .gitignore files first, so the ignore check below sees the rules as they were
-    const left = await apply(repo, items.filter((i) => isIgnoreFile(i.path)), false);
+    const ignoreItems = items.filter((i) => isIgnoreFile(i.path));
+    // A recorded file that now stands where such a file's folder must be would block it: clear it first
+    const recorded = new Set(items.map((i) => i.path));
+    for (const { path } of (await classify(repo, ignoreItems)).present) {
+        const parts = path.split("/");
+        for (let i = 1; i < parts.length; i++) {
+            const parent = parts.slice(0, i).join("/");
+            const st = await stat(join(repo.workTree, parent));
+            if (!st) break;
+            if (st.isDirectory()) continue;
+            if (recorded.has(parent)) await rm(join(repo.workTree, parent), { force: true });
+            break;
+        }
+    }
+    const left = await apply(repo, ignoreItems, false);
     return [...left, ...(await apply(repo, items.filter((i) => !isIgnoreFile(i.path)), true))];
 }
 

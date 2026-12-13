@@ -303,7 +303,9 @@ function mergePending(current: unknown, kind: keyof Pending, done: string[]): { 
     return note ? { $set: { pendingPaths: next, pendingNote: note }, $unset: {} } : { $set: {}, $unset: { pendingPaths: "", pendingNote: "" } };
 }
 
-type Redo = { snapshot?: string; after?: string; pending?: boolean; paths?: string[]; tasks?: TaskPatch[] };
+// targets: what each undo restored a path to, to tell its own result from a later edit.
+// pending: the undo didn't finish; merged: it was retried or extended from a pending one. `after` can't be trusted then.
+type Redo = { snapshot?: string; after?: string; pending?: boolean; merged?: boolean; paths?: string[]; targets?: { path: string; from: string }[]; tasks?: TaskPatch[] };
 const validRedo = (r: Redo | undefined): r is Required<Pick<Redo, "snapshot" | "paths" | "tasks">> & Redo =>
     !!r?.snapshot && Array.isArray(r.paths) && Array.isArray(r.tasks);
 
@@ -323,16 +325,25 @@ export async function undo(sessionId: string, from: { n: number; step?: number }
     });
     const old = session.redo as Redo | undefined;
     const redoDoc = old?.pending && validRedo(old)
-        ? { snapshot: old.snapshot, paths: [...new Set([...old.paths, ...paths])], tasks: [...old.tasks, ...before.filter((b) => !old.tasks.some((t) => t.n === b.n))], pending: true }
-        : { snapshot: pre, paths, tasks: before, pending: true };
-    const saved = await SessionModel.updateOne({ _id: sessionId }, { $set: { redo: redoDoc } });
+        ? {
+            snapshot: old.snapshot,
+            paths: [...new Set([...old.paths, ...paths])],
+            targets: [...(old.targets ?? []), ...items.filter((i) => !old.targets?.some((t) => t.path === i.path && t.from === i.from)).map(({ path, from }) => ({ path, from }))],
+            tasks: [...old.tasks, ...before.filter((b) => !old.tasks.some((t) => t.n === b.n))],
+            pending: true,
+            merged: true,
+        }
+        : { snapshot: pre, paths, targets: items.map(({ path, from }) => ({ path, from })), tasks: before, pending: true, merged: false };
+    // The next provider is told from here on, even if this undo then fails
+    const started = mergePending(session.pendingPaths, "rolledBack", paths);
+    const saved = await SessionModel.updateOne({ _id: sessionId }, { $set: { redo: redoDoc, ...started.$set } });
     if (saved.matchedCount === 0) throw new Error("Session not found. It may have been deleted.");
     let left: string[];
     try {
         left = await restore(repo, items);
         const after = await snapshot(repo, redoDoc.paths); // what redo compares against, to spot later edits
         const done = paths.filter((p) => !left.includes(p));
-        const note = mergePending(session.pendingPaths, "rolledBack", done);
+        const note = mergePending(session.pendingPaths, "rolledBack", done); // from the original, so the start's paths aren't added twice
         await patchTasks(sessionId, patches, {
             $set: { "redo.paths": redoDoc.paths.filter((p) => !left.includes(p)), "redo.after": after, ...note.$set }, // a path we left alone isn't ours to put back
             $unset: { "redo.pending": "", ...note.$unset },
@@ -345,22 +356,35 @@ export async function undo(sessionId: string, from: { n: number; step?: number }
 }
 
 // Order: restore files, then tasks, note and the unset of redo in one write, so a failed redo can be run again.
-// If a file changed since the undo and force isn't set, nothing is touched and those files are returned as conflicts.
+// Files that changed since the undo are conflicts: nothing is touched unless force is set. A file counts as unchanged
+// if it matches what redo restores, or what undo left (`after`; for a pending or merged redo, what its undos restored).
 export async function redo(sessionId: string, force = false): Promise<{ left: string[]; conflicts: string[] }> {
     const { session, dirs, path } = await load(sessionId);
     const r = session.redo as Redo | undefined;
     if (!validRedo(r)) throw new Error("There's nothing to redo.");
     const repo = await openFor(sessionId, dirs, path);
     const now = await snapshot(repo, r.paths); // stays in the repo's history, so an overwritten edit can be found
-    if (!force && r.after) {
-        const changed = new Set((await diff(repo, r.after, now)).map((f) => f.path));
-        const conflicts = r.paths.filter((p) => changed.has(p));
+    if (!force && (r.pending || r.merged || r.after)) {
+        const unsure = r.pending || r.merged;
+        const states = [r.snapshot, ...(unsure ? (r.targets ?? []).map((t) => t.from) : [r.after!])];
+        const differs = new Map<string, Set<string>>(); // state -> paths whose content now differs from it
+        for (const st of states) if (!differs.has(st)) differs.set(st, new Set((await diff(repo, st, now)).map((f) => f.path)));
+        const matches = (p: string, st: string) => !differs.get(st)!.has(p);
+        const conflicts = r.paths.filter((p) => {
+            const expected = unsure ? (r.targets ?? []).filter((t) => t.path === p).map((t) => t.from) : [r.after!];
+            return !matches(p, r.snapshot) && !expected.some((st) => matches(p, st));
+        });
         if (conflicts.length) return { left: [], conflicts };
     }
-    const left = await restore(repo, r.paths.map((p) => ({ path: p, from: r.snapshot })));
-    const done = r.paths.filter((p) => !left.includes(p));
-    const note = mergePending(session.pendingPaths, "restored", done);
-    await patchTasks(sessionId, r.tasks, { $set: note.$set, $unset: { redo: "", ...note.$unset } });
+    let left: string[];
+    try {
+        left = await restore(repo, r.paths.map((p) => ({ path: p, from: r.snapshot })));
+        const done = r.paths.filter((p) => !left.includes(p));
+        const note = mergePending(session.pendingPaths, "restored", done);
+        await patchTasks(sessionId, r.tasks, { $set: note.$set, $unset: { redo: "", ...note.$unset } });
+    } catch (e) {
+        throw new Error(`Redo stopped partway (${firstLine(e instanceof Error ? e.message : String(e))}). Press Redo again to finish.`);
+    }
     await rewriteFiles(sessionId, r.tasks.map((t) => t.n));
     return { left, conflicts: [] };
 }

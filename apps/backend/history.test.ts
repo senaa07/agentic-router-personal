@@ -276,3 +276,33 @@ test("a snapshot saves extra ignored paths but never the built-in excludes", asy
     await restore(repo, [{ path: "conf.json", from: c }]);
     expect(await read("conf.json")).toBe("user's");
 });
+
+test("a snapshot skips extra paths behind a symlink, and undo leaves the symlink's target alone", async () => {
+    await write("other.txt", "o1");
+    const c0 = await snapshot(repo);
+    await write("d/g", "inner");
+    await write("other.txt", "o2");
+    await snapshot(repo);
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    await rename(join(project, "d"), join(outside, "d"));
+    await symlink(join(outside, "d"), join(project, "d"));
+    const items = [{ path: "d/g", from: c0 }, { path: "other.txt", from: c0 }];
+    await snapshot(repo, items.map((i) => i.path)); // must not throw
+    expect(await restore(repo, items)).toEqual([]);
+    expect(await read("other.txt")).toBe("o1");
+    expect(await Bun.file(join(outside, "d/g")).text()).toBe("inner");
+});
+
+test("restore brings back a .gitignore whose folder the agent replaced by a file", async () => {
+    await write("x/.gitignore", "*.log\n");
+    await write("x/y.txt", "y");
+    const c0 = await snapshot(repo);
+    await rm(join(project, "x"), { recursive: true });
+    await write("x", "now a file");
+    await snapshot(repo);
+    const items = ["x", "x/.gitignore", "x/y.txt"].map((path) => ({ path, from: c0 }));
+    expect(await restore(repo, items)).toEqual([]);
+    expect(await read("x/.gitignore")).toBe("*.log\n");
+    expect(await read("x/y.txt")).toBe("y");
+});

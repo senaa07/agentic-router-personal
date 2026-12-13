@@ -884,7 +884,7 @@ export class User {
         if (left.length) {
             this.sendMessage({
                 type: "error",
-                payload: { message: `Left these alone because they contain files AgenticRouter didn't record: ${listPaths(left, 10)}` },
+                payload: { message: `Left these alone because they're ignored or contain files AgenticRouter didn't record: ${listPaths(left, 10)}` },
             });
         }
         return { type: "session-updated", payload: await sessionState(sessionId) };
