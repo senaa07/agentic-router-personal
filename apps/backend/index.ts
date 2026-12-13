@@ -8,14 +8,6 @@ import { originAllowed } from "./origin";
 
 const processStart = new Date();
 
-mongoose
-    .connect(process.env.DB_URL!)
-    .then(() => console.log("MongoDB connected"))
-    .then(migrate)
-    .then((r) => console.log("Migrations:", r))
-    .then(() => recoverTasks(processStart))
-    .then((n) => console.log("Interrupted tasks recovered:", n))
-    .catch((err) => console.error("MongoDB connection/migration error:", err));
 const rejected = new Set<string>();
 const options = {
     port: 8080,
@@ -38,18 +30,43 @@ const options = {
 
 // Loopback only. `localhost` may resolve to either address, so listen on both.
 // ponytail: if the machine has no IPv6 loopback, only 127.0.0.1 is served
-const servers = [
-    new WebSocketServer({ ...options, host: "127.0.0.1" }),
-    new WebSocketServer({ ...options, host: "::1" }),
-];
+const listening = ["127.0.0.1", "::1"].map(
+    (host) =>
+        new Promise<void>((resolve) => {
+            const server = new WebSocketServer({ ...options, host });
+            server.on("listening", resolve);
+            server.on("error", (e: NodeJS.ErrnoException) => {
+                if (host === "::1" && (e.code === "EADDRNOTAVAIL" || e.code === "EAFNOSUPPORT")) {
+                    console.warn("No IPv6 loopback (::1); serving 127.0.0.1 only.");
+                    return resolve();
+                }
+                console.error(
+                    e.code === "EADDRINUSE"
+                        ? `Port ${options.port} is already in use. Is AgenticRouter already running?`
+                        : `WebSocket server error on ${host}:`,
+                    ...(e.code === "EADDRINUSE" ? [] : [e]),
+                );
+                process.exit(1);
+            });
+            server.on("connection", (ws) => {
+                UserManager.getInstance().addUser(ws);
 
-for (const server of servers) {
-    server.on("error", (e) => console.error("WebSocket server error:", e));
-    server.on("connection", (ws) => {
-        UserManager.getInstance().addUser(ws);
+                ws.on("close", () => {
+                    console.log("User disconnected");
+                });
+            });
+        }),
+);
 
-        ws.on("close", () => {
-            console.log("User disconnected");
-        });
-    });
-}
+// Only a process that holds the port may touch the database: recovery would otherwise
+// mark the running backend's tasks as interrupted. processStart (top of file) is earlier than
+// any task this process can start, since runs only start from a connection.
+await Promise.all(listening);
+await mongoose
+    .connect(process.env.DB_URL!)
+    .then(() => console.log("MongoDB connected"))
+    .then(migrate)
+    .then((r) => console.log("Migrations:", r))
+    .then(() => recoverTasks(processStart))
+    .then((n) => console.log("Interrupted tasks recovered:", n))
+    .catch((err) => console.error("MongoDB connection/migration error:", err));
