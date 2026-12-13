@@ -33,12 +33,14 @@ import {
     type IncomingMessgageType,
     type Message,
     type OutgoingMessageType,
+    type PermissionRequest,
     type Task,
     type ToolUse,
 } from "commons/types";
 import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
 import {
     createPolicy,
+    isInside,
     getAdapter,
     realPath,
     requireAvailable,
@@ -55,9 +57,9 @@ import {
     toClientSettings,
     updateSettings,
 } from "./settings";
-import { buildContext, buildHandoff, dirsFor, readMemoryFiles, readSteps } from "./store";
+import { buildContext, buildHandoff, dirsFor, readMemoryFiles, readSteps, ROOT } from "./store";
 import { DIFF_LIMIT, dropSession, openRepo, snapshot, snapshotDiff, workingDiff } from "./history";
-import { listPaths, listSteps, previewUndo, redo, sessionState, startTask, undo, type StoredTask, type TaskRun } from "./tasks";
+import { latestChangedTask, listPaths, listSteps, previewUndo, redo, sessionState, startTask, undo, type StoredTask, type TaskRun } from "./tasks";
 
 type IntegrationDoc = {
     _id: unknown;
@@ -156,19 +158,19 @@ async function holdSession<T>(sessionId: string, fn: () => Promise<T>): Promise<
     return holdWorkspace(workspaceId, ids, fn);
 }
 
-// Tool calls waiting for the user's approve/deny, by requestId
+// Every open connection: a run's end and its approval cards go to all of them, not only the tab that started it
+// ponytail: in-memory, so it only works with a single backend process
+const connected = new Set<User>();
+
+// Tool calls waiting for the user's approve/deny, by requestId. Any tab can answer.
 const pendingApprovals = new Map<
     string,
-    { userId: string; sessionId: string; answer: (allow: boolean) => void }
+    { sessionId: string; request: PermissionRequest; answer: (allow: boolean) => void }
 >();
 
-// The user's socket closed: nobody can answer their requests, so deny them
-// rather than leave those runs paused forever
-export function denyApprovals(userId: string) {
-    for (const p of pendingApprovals.values()) {
-        if (p.userId === userId) p.answer(false);
-    }
-}
+// For a tab that connects while a run waits: the cards it missed
+export const pendingRequests = (): OutgoingMessageType[] =>
+    [...pendingApprovals.values()].map(({ sessionId, request }) => ({ type: "permission-request", payload: { sessionId, request } }));
 
 // First validation issue as a readable sentence, e.g. "Invalid add-message request: Message can't be empty"
 function invalid(type: string, error: { issues: { message: string }[] }) {
@@ -242,6 +244,18 @@ export class User {
     constructor(socket: WebSocket) {
         this.id = uuid();
         this.socket = socket;
+        connected.add(this);
+    }
+
+    // The socket closed. With no tab left nobody can answer a card, so deny them rather than leave runs paused forever.
+    close() {
+        connected.delete(this);
+        if (!connected.size) for (const p of [...pendingApprovals.values()]) p.answer(false);
+    }
+
+    // To every open tab; `except` gets the same message as the answer to its own request
+    private broadcast(payload: OutgoingMessageType, except?: User) {
+        for (const u of connected) if (u !== except) u.sendMessage(payload);
     }
 
     async sendMessage(payload: OutgoingMessageType) {
@@ -347,6 +361,7 @@ export class User {
             // stop-run uses this controller too, so a Stop before the agent starts still works.
             const controller = new AbortController();
             runningSessions.set(data.sessionId, controller);
+            const started = { task: false }; // set once the task exists and other tabs may know of it
             try {
                 const session = await SessionModel.findById(data.sessionId);
                 if (!session) {
@@ -458,6 +473,7 @@ export class User {
                             payload: { message: text },
                         }),
                 });
+                started.task = true;
                 try {
                     await SessionModel.updateOne(
                         { _id: data.sessionId },
@@ -483,7 +499,7 @@ export class User {
                     throw e;
                 }
                 // Ack the user message now, so it shows before the agent's reply
-                this.sendMessage({
+                this.broadcast({
                     type: "message-added",
                     payload: { sessionId: data.sessionId, message },
                 });
@@ -491,7 +507,7 @@ export class User {
 
                 let reply: Message;
                 let note: string | undefined;
-                const started = { value: false };
+                const adapterStarted = { value: false };
                 let planned: string | undefined;
                 try {
                     // Built from the session as it was before this message's task was added
@@ -529,7 +545,7 @@ export class User {
                             },
                             context,
                             memoryDir,
-                            started,
+                            started: adapterStarted,
                             // /plan records the plan and stops; a review has no plan to keep
                             onPlan: command === "plan" ? (plan) => void (planned = plan.trim() || planned) : command ? () => {} : undefined,
                         },
@@ -566,7 +582,7 @@ export class User {
                     console.error("Couldn't finish the task:", e);
                 }
                 // Delivered: the adapter really ran and ended with a result or a stop
-                if (started.value && "type" in reply.payload && reply.payload.type !== "error") {
+                if (adapterStarted.value && "type" in reply.payload && reply.payload.type !== "error") {
                     await this.markDelivered(data.sessionId, agent, run.n, note).catch((e) => console.error("Couldn't record what the agent was told:", e));
                 }
                 // matchedCount is 0 if the session was deleted mid-run; nothing to save then
@@ -576,10 +592,17 @@ export class User {
                 );
                 await this.sendSessionState(data.sessionId);
 
-                return {
-                    type: "assistant-message",
-                    payload: { sessionId: data.sessionId, message: reply },
-                };
+                // Returned to this tab; every other tab gets it here
+                const done: OutgoingMessageType = { type: "assistant-message", payload: { sessionId: data.sessionId, message: reply } };
+                this.broadcast(done, this);
+                return done;
+            } catch (e) {
+                // Tabs that saw the task start must see it end, whatever the reason
+                if (started.task) {
+                    await this.sendSessionState(data.sessionId);
+                    this.broadcast({ type: "error", payload: { message: e instanceof Error ? e.message : String(e), sessionId: data.sessionId } }, this);
+                }
+                throw e;
             } finally {
                 runningSessions.delete(data.sessionId);
             }
@@ -1126,7 +1149,9 @@ export class User {
             }
             const { success, data, error } = UndoSchema.safeParse(msg.payload);
             if (!success) throw invalid(msg.type, error);
-            const { sessionId, n, step } = data;
+            const { sessionId } = data;
+            const n = data.n || (await latestChangedTask(sessionId));
+            const step = data.n ? data.step : undefined;
             if (msg.type === "undo-preview") {
                 const files = await holdSession(sessionId, () => previewUndo(sessionId, { n, step }));
                 return { type: "undo-preview", payload: { sessionId, n, ...(step && { step }), files } };
@@ -1156,7 +1181,7 @@ export class User {
     // The session's tasks and redo state; skipped if the session was deleted meanwhile
     private async sendSessionState(sessionId: string) {
         try {
-            this.sendMessage({
+            this.broadcast({
                 type: "session-updated",
                 payload: await sessionState(sessionId),
             });
@@ -1176,31 +1201,19 @@ export class User {
         if (signal.aborted || stop.aborted) return Promise.resolve(false); // no card for a dead run
         const requestId = crypto.randomUUID();
         return new Promise<boolean>((resolve) => {
+            const request = { requestId, name: call.name, file: call.file, detail: call.detail };
             const answer = (allow: boolean) => {
                 if (!pendingApprovals.delete(requestId)) return; // already answered
                 resolve(allow);
+                // The card goes away in every tab, whoever answered or whatever ended the run
+                this.broadcast({ type: "permission-resolved", payload: { sessionId, requestId } });
             };
-            pendingApprovals.set(requestId, {
-                userId: this.id,
-                sessionId,
-                answer,
-            });
+            pendingApprovals.set(requestId, { sessionId, request, answer });
             signal.addEventListener("abort", () => answer(false), {
                 once: true,
             });
             stop.addEventListener("abort", () => answer(false), { once: true });
-            this.sendMessage({
-                type: "permission-request",
-                payload: {
-                    sessionId,
-                    request: {
-                        requestId,
-                        name: call.name,
-                        file: call.file,
-                        detail: call.detail,
-                    },
-                },
-            });
+            this.broadcast({ type: "permission-request", payload: { sessionId, request } });
         });
     }
 
@@ -1234,7 +1247,7 @@ export class User {
         const seen = Number(plainRecord(session.seen)[agent]) || 0;
         const unseen = threads[agent] ? tasks.filter((t) => t.agent !== agent && t.n > seen) : tasks; // no thread: its own tasks too
         const fresh = !threads[agent] || unseen.length > 0;
-        let handoff: string | undefined;
+        let handoff: ((room: number) => string) | undefined;
         // Continuing always brings the continued task's handoff, even to a provider that is caught up
         if (chain || (fresh && unseen.length)) {
             const read = (t: Task) => readSteps(dirs.session, t).catch((e) => (console.warn("Couldn't read steps for the handoff:", e?.code ?? e?.name), [] as Awaited<ReturnType<typeof readSteps>>));
@@ -1251,15 +1264,23 @@ export class User {
             const steps = new Map([[main.n, mainSteps]]);
             const i = session.conversation.findIndex((m) => m.id === main.messageId);
             const reply = i < 0 ? undefined : session.conversation.slice(i + 1).find((m) => m.role === "assistant");
-            const plan = join(dirs.session, main.agent, `${String(main.n).padStart(3, "0")}.plan.md`);
-            handoff = buildHandoff({
-                tasks: unseen,
-                main,
-                steps,
-                lastMessage: reply?.payload.message,
-                sessionDir: dirs.session,
-                planPath: (await Bun.file(plan).exists()) ? plan : undefined,
-            });
+            // The session's latest plan that still stands, whichever task is being handed over
+            let planPath: string | undefined;
+            for (const t of [...tasks].reverse()) {
+                const file = join(dirs.session, t.agent, `${String(t.n).padStart(3, "0")}.plan.md`);
+                if (t.command === "plan" && t.status !== "undone" && (await Bun.file(file).exists())) {
+                    planPath = file;
+                    break;
+                }
+            }
+            handoff = (room) =>
+                buildHandoff({ tasks: unseen, main, steps, lastMessage: reply?.payload.message, sessionDir: dirs.session, planPath }, room);
+        } else if (fresh && !tasks.length && session.conversation.length) {
+            // From before tasks were recorded: all there is to hand over is the last exchange
+            const last = (role: Message["role"]) => session.conversation.findLast((m) => m.role === role)?.payload.message.replace(/\s+/g, " ").trim();
+            const user = last("user");
+            const assistant = last("assistant");
+            handoff = () => [user && `The user's last message: "${user.slice(0, 800)}"`, assistant && `The assistant's last message: "${assistant.slice(-800)}"`].filter(Boolean).join("\n");
         }
         return buildContext({ memoryDir, fresh, handoff, pendingNote, readOnly });
     }
@@ -1302,6 +1323,8 @@ export class User {
             root,
             readOnlyRoots,
             writableRoots: [opts.memoryDir],
+            // When AgenticRouter itself is the workspace, its history and checkpoints are inside it
+            protectedRoots: isInside(root, await realPath(ROOT)) ? [await realPath(ROOT)] : [],
             mode: opts.mode,
             onPlan: opts.onPlan,
             trustedServers: new Set(

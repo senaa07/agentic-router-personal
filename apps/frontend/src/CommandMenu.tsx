@@ -144,8 +144,8 @@ export function runCommand(
             return task ? continueTask(socket, session, task, ctx.runOptions) : fail("There is no interrupted task to continue.");
         }
         case "undo": {
-            const task = session.tasks.findLast((t) => t.status !== "undone");
-            return task ? previewUndo(socket, sessionId, task.n) : fail("There is nothing to undo.");
+            // The browser doesn't know which tasks changed files; n 0 lets the server pick the latest that did
+            return session.tasks.some((t) => t.status !== "undone") ? previewUndo(socket, sessionId, 0) : fail("There is nothing to undo.");
         }
         case "redo":
             return session.canRedo ? redoSession(socket, sessionId) : fail("There is nothing to redo.");

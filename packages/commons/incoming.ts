@@ -104,7 +104,8 @@ const taskRef = z.object({
 export const ListStepsSchema = taskRef;
 export type ListStepsSchemaType = z.infer<typeof ListStepsSchema>;
 
-export const UndoSchema = taskRef.extend({ step: z.number().int().positive().optional() });
+// n 0 = the server picks the latest task, not undone, that changed files (the typed /undo)
+export const UndoSchema = taskRef.extend({ n: z.number().int().nonnegative(), step: z.number().int().positive().optional() });
 export type UndoSchemaType = z.infer<typeof UndoSchema>;
 
 // force: redo even over files that changed since the undo

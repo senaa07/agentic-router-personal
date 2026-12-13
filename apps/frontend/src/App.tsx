@@ -120,6 +120,8 @@ export function App() {
         }));
     const endRun = (sessionId: string) =>
         setLiveRuns(({ [sessionId]: _, ...rest }) => rest);
+    // A run this tab didn't start (or started before a reload) still counts: the session's latest task says it is running
+    const runOf = (s?: Session) => (s ? (liveRuns[s.id] ?? (s.tasks.at(-1)?.status === "running" ? NEW_RUN : undefined)) : undefined);
     // Model list per agent, and which agents exist / can run (for the New session picker)
     const [models, setModels] = useState<
         Partial<Record<AgentId, ModelOption[]>>
@@ -320,7 +322,8 @@ export function App() {
                                 s.id === sessionId
                                     ? {
                                           ...s,
-                                          messages: [...s.messages, message],
+                                          // Every tab gets the reply, and a reloaded one may have read it from the database already
+                                          messages: s.messages.some((m) => m.id === message.id) ? s.messages : [...s.messages, message],
                                       }
                                     : s,
                             ),
@@ -381,7 +384,8 @@ export function App() {
                     const { sessionId, request } = data.payload;
                     updateRun(sessionId, (run) => ({
                         ...run,
-                        approvals: [...run.approvals, request],
+                        // A tab can be told of a request twice: when it was sent and when this tab connected
+                        approvals: run.approvals.some((a) => a.requestId === request.requestId) ? run.approvals : [...run.approvals, request],
                     }));
                 }
                 if (data.type === "permission-resolved") {
@@ -460,7 +464,7 @@ export function App() {
                                     session={activeSession}
                                     agents={agents}
                                     mode={mode}
-                                    running={!!liveRuns[activeSession.id]}
+                                    running={!!runOf(activeSession)}
                                     socket={socket}
                                     modeLabel={(m) => EDIT_MODES.find((e) => e.value === m)?.label ?? m}
                                     request={switchRequest}
@@ -486,11 +490,7 @@ export function App() {
                         </header>
                         <Conversation
                             sessionId={activeSessionId}
-                            liveRun={
-                                activeSessionId
-                                    ? liveRuns[activeSessionId]
-                                    : undefined
-                            }
+                            liveRun={runOf(activeSession)}
                             models={models}
                             modelFor={settings?.defaults.models ?? {}}
                             setModel={setModel}

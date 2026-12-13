@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Bot, ChevronDown } from "lucide-react";
 import { continuable } from "commons/types";
@@ -11,6 +11,7 @@ import type {
     TaskStep,
     UndoPreview,
 } from "commons/types";
+import { AppContext } from "./context/AppContext";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -164,7 +165,7 @@ export function TaskPanel({
                     {steps === undefined ? (
                         <li>Loading steps...</li>
                     ) : steps.length === 0 ? (
-                        <li>No steps recorded.</li>
+                        <li>{undone ? "All steps were undone." : "No steps recorded."}</li>
                     ) : (
                         steps.map((s) => {
                             const added = s.files.reduce((n, f) => n + f.added, 0);
@@ -284,20 +285,33 @@ export function useAfterMenu() {
 }
 
 // What to warn about before switching from one provider to another; no lines, no dialog.
-export function switchLines(from: AgentInfo, to: AgentInfo, mode: string, ran: string[], modeLabel: (mode: string) => string): string[] {
+// use: what this session relies on that the new provider may ignore
+export function switchLines(
+    from: AgentInfo,
+    to: AgentInfo,
+    mode: string,
+    ran: string[],
+    modeLabel: (mode: string) => string,
+    use: { limits: boolean; skills: boolean } = { limits: false, skills: false },
+): string[] {
     const effective = (a: AgentInfo) => (a.capabilities.modes.includes(mode as never) ? mode : (a.capabilities.modes[0] ?? "default"));
     const cur = effective(from);
     const asks = (a: AgentInfo) => a.capabilities.modes.includes("default");
     const loses = asks(from) && !asks(to);
     const only = new Set(ran);
+    const first = only.size === 1 && !only.has(to.id);
+    // ponytail: only Claude applies the turn and budget limits (Codex has none in its SDK); update this if another adapter does
+    const ignored = [use.limits && to.id !== "claude" && "the turn and budget limits", use.skills && !to.capabilities.skillFilter && "the skills you chose"].filter(Boolean);
     return [
-        only.size === 1 && !only.has(to.id) &&
+        first &&
             `${to.name} will receive a summary of this session and the project memory. It can also open this session's step logs, which include command output.`,
+        first && ignored.length > 0 && `${to.name} ignores ${ignored.join(" and ")} for this session.`,
         cur === "default" && !asks(to) && `${to.name} can't ask before each change. It will run in "${modeLabel(effective(to))}" mode.`,
         // Claude asks before every command in default and acceptEdits; Codex's sandbox (workspace-write, approvalPolicy never) doesn't
         (cur === "acceptEdits" || cur === "default") && loses &&
             `${to.name} runs commands without asking in this mode. Its sandbox limits file changes to the project folder and the project memory.`,
         cur === "plan" && loses && `${to.name} can run read-only commands without asking in this mode.`,
+        !asks(to) && `${to.name} can read files outside the project.`,
     ].filter(Boolean) as string[];
 }
 
@@ -333,7 +347,9 @@ export function ProviderPicker({
     }, [request]);
     if (!current) return null;
     const doSwitch = (a: AgentInfo) => send(socket, { type: "switch-agent", payload: { sessionId: session.id, agent: a.id } });
-    const lines = (a: AgentInfo) => switchLines(current, a, mode, session.tasks.map((t) => t.agent), modeLabel);
+    const { settings } = useContext(AppContext);
+    const use = { limits: settings?.limits.maxTurns != null || settings?.limits.maxBudgetUsd != null, skills: (session.skills?.length ?? 0) > 0 };
+    const lines = (a: AgentInfo) => switchLines(current, a, mode, session.tasks.map((t) => t.agent), modeLabel, use);
     const choose = (a: AgentInfo) => (lines(a).length ? setTarget(a) : doSwitch(a));
     return (
         <>

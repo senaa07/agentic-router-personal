@@ -1,6 +1,6 @@
 import { uuid } from "uuidv4";
 import WebSocket from "ws";
-import { denyApprovals, listIntegrations, User } from "./User";
+import { listIntegrations, pendingRequests, User } from "./User";
 import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Message, Workspace } from "commons/types";
 import { getAdapter, listAgents } from "./adapters";
@@ -61,7 +61,7 @@ export class UserManager {
         });
 
         socket.on("close", () => {
-            denyApprovals(user.id);
+            user.close();
             this.removeUser(user.id);
         });
 
@@ -88,6 +88,8 @@ export class UserManager {
             }));
 
             user.sendMessage({ type: "init", workspaces: response });
+            // A run may be waiting for an answer this tab never saw
+            for (const m of pendingRequests()) user.sendMessage(m);
             user.sendMessage({
                 type: "integrations",
                 payload: { integrations: await listIntegrations() },
