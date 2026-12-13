@@ -4,14 +4,22 @@ import type {
     ModelOption,
     PermissionRequest,
     SkillInfo,
+    Todo,
     ToolUse,
     Usage,
 } from "commons/types";
+import type { StepLine } from "../store"; // type only: store.ts type-imports this file
 
 // One interface for every coding agent (Claude, Codex, Cursor...). Everything an agent
 // reports is normalized here, so User.ts and the UI never see an SDK's own event shapes.
 
 export type EditMode = "default" | "acceptEdits" | "plan";
+
+// A finished tool call, as the step log records it
+export type Step = Pick<
+    StepLine,
+    "name" | "kind" | "file" | "command" | "ok" | "exitCode" | "output"
+>;
 
 // An MCP server or plugin enabled for a session (agent-neutral; from the DB)
 export type RunIntegration = {
@@ -29,6 +37,7 @@ export type ToolCall = {
     // Files/folders the call reads ("read") or writes ("edit"); checked against the workspace
     paths: string[];
     mcpServer?: string; // kind "mcp": which server, for the "trusted" check
+    plan?: string; // kind "plan": the full plan (detail is cut to 2,000 characters)
 } & Omit<PermissionRequest, "requestId" | "name">; // file + detail for the approval card
 
 // allow: run it. deny: refuse (reason goes back to the agent).
@@ -49,6 +58,9 @@ export type RunContext = {
     // From Settings > Limits; undefined = no limit
     limits: { maxTurns?: number; maxBudgetUsd?: number };
     signal: AbortSignal; // the user pressed Stop: end the run as soon as possible
+    context?: string; // extra context for this run; never shown in the chat
+    sessionDir?: string; // readable: this session's checkpoints
+    memoryDir?: string; // readable and writable: the project memory
 
     // Persist the agent's session/thread id as soon as it's known, so even a run
     // stopped early can be resumed by the next message
@@ -57,6 +69,9 @@ export type RunContext = {
     onToolUse(tool: ToolUse): void;
     // Must be awaited before every tool call runs: sandbox, edit mode and user approval
     checkTool(call: ToolCall, signal: AbortSignal): Promise<ToolDecision>;
+    // Every tool call that finished (not denied ones: they never ran). Never throws
+    onStep(step: Step): Promise<void>;
+    onTodos(todos: Todo[]): void; // the full current list
 };
 
 // "stopped": the user stopped it (User fills message with the text streamed so far)

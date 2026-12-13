@@ -727,6 +727,7 @@ export class User {
         const checkTool = createPolicy({
             root,
             readOnlyRoots,
+            writableRoots: [], // the next task fills this in
             mode: opts.mode,
             trustedServers: new Set(
                 opts.integrations.filter((i) => i.trusted).map((i) => i.name),
@@ -766,6 +767,8 @@ export class User {
                     });
                 },
                 checkTool,
+                onStep: async () => {}, // the next task records these
+                onTodos: () => {},
             });
         } catch (e) {
             // Adapters shouldn't throw; this keeps a buggy one from hanging the UI
