@@ -143,3 +143,64 @@ test("keeps bytes of files with working-tree-encoding", async () => {
     await restore(repo, [{ path: "u.txt", from: c0 }]);
     expect(new Uint8Array(await Bun.file(join(project, "u.txt")).arrayBuffer())).toEqual(bytes);
 });
+
+async function tree(commit: string): Promise<string[]> {
+    const p = Bun.spawn(["git", "ls-tree", "-r", "--name-only", commit], { env: { ...process.env, GIT_DIR: dir }, stdout: "pipe", stderr: "pipe" });
+    const out = await new Response(p.stdout).text();
+    await p.exited;
+    return out.split("\n").filter(Boolean);
+}
+
+test("skips a gitignore-re-included nested repo without commits", async () => {
+    await write(".gitignore", "vendor/*\n!vendor/mine/\n");
+    await mkdir(join(project, "vendor/mine"), { recursive: true });
+    await write("vendor/mine/f.txt", "f");
+    await Bun.spawn(["git", "init", "-q", "."], { cwd: join(project, "vendor/mine"), stdout: "ignore", stderr: "ignore" }).exited;
+    await write("other.txt", "o");
+    const files = await tree(await snapshot(repo));
+    expect(files).toContain("other.txt");
+    expect(files.some((f) => f.startsWith("vendor/mine"))).toBe(false);
+}, 10000);
+
+test("built-in excludes survive a project gitignore that re-includes them", async () => {
+    await write(".gitignore", "!.env.local\n!node_modules/\n");
+    await write(".env.local", "S");
+    await write("sub/.env.local", "S");
+    await write("node_modules/m.js", "m");
+    await write("sub/node_modules/m.js", "m");
+    const files = await tree(await snapshot(repo));
+    expect(files).toContain("a.txt");
+    expect(files.filter((f) => f.includes(".env") || f.includes("node_modules"))).toEqual([]);
+}, 10000);
+
+test("restore leaves alone a folder that holds files we never recorded", async () => {
+    await write("x", "file");
+    await write("other.txt", "o1");
+    const c0 = await snapshot(repo);
+    await rm(join(project, "x"));
+    await write("x/y", "inner");
+    await write("other.txt", "o2");
+    await snapshot(repo);
+    await write("x/.env.local", "SECRET");
+    const left = await restore(repo, [{ path: "x", from: c0 }, { path: "other.txt", from: c0 }]);
+    expect(left).toEqual(["x"]);
+    expect(await read("x/.env.local")).toBe("SECRET");
+    expect(await read("x/y")).toBe("inner");
+    expect(await read("other.txt")).toBe("o1");
+});
+
+test("restore undoes a file that was later replaced by a folder", async () => {
+    await write("zz", "z");
+    const c0 = await snapshot(repo);
+    await write("x", "file");
+    await snapshot(repo);
+    await write("zz", "z2");
+    await rm(join(project, "x"));
+    await write("x/y", "inner");
+    await snapshot(repo);
+    const left = await restore(repo, [{ path: "x", from: c0 }, { path: "x/y", from: c0 }, { path: "zz", from: c0 }]);
+    expect(left).toEqual([]);
+    expect(await exists("x")).toBe(false);
+    expect(existsSync(join(project, "x"))).toBe(false);
+    expect(await read("zz")).toBe("z");
+});

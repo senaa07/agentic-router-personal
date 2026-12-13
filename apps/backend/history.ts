@@ -1,6 +1,6 @@
 // Snapshots a project folder into a separate bare git repo, so file changes by any agent can be undone.
 // The project's own .git is never touched: every command runs with our own GIT_DIR and index.
-import { rm, rmdir, mkdir, appendFile } from "node:fs/promises";
+import { rm, mkdir, lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
 export type FileChange = { path: string; added: number; removed: number };
@@ -10,7 +10,7 @@ const IDENTITY = "AgenticRouter";
 const EMAIL = "local@agenticrouter";
 const EXCLUDE = ["node_modules", ".env*", ".git", "dist", "build", ".next", ".venv", ".AgenticRouter"];
 
-async function git(repo: Repo, args: string[]): Promise<string> {
+async function git(repo: Repo, args: string[], literal = true): Promise<string> {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
         if (v !== undefined && !k.startsWith("GIT_")) env[k] = v;
@@ -20,6 +20,7 @@ async function git(repo: Repo, args: string[]): Promise<string> {
         GIT_WORK_TREE: repo.workTree,
         GIT_INDEX_FILE: repo.index,
         GIT_LITERAL_PATHSPECS: "1", // file names like app/[id]/page.tsx are not globs
+        LC_ALL: "C", // snapshot() matches git's English error text
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_SYSTEM: "/dev/null",
         GIT_AUTHOR_NAME: IDENTITY,
@@ -27,6 +28,7 @@ async function git(repo: Repo, args: string[]): Promise<string> {
         GIT_COMMITTER_NAME: IDENTITY,
         GIT_COMMITTER_EMAIL: EMAIL,
     });
+    if (!literal) delete env.GIT_LITERAL_PATHSPECS; // only for pathspecs with magic like :(exclude)
     if (args[0] === "init") delete env.GIT_WORK_TREE; // git refuses a work tree on a bare init
     // cwd: git resolves paths against it, not against the backend process dir
     const proc = Bun.spawn(["git", ...args], { env, cwd: repo.workTree, stdout: "pipe", stderr: "pipe" });
@@ -54,17 +56,21 @@ export async function openRepo(dir: string, workTree: string, sessionId: string)
     return repo;
 }
 
+// Excluded on `add` as pathspecs too: a project .gitignore can re-include things (!.env.local) that info/exclude hides.
+const ALWAYS_EXCLUDED = EXCLUDE.flatMap((n) => [`:(exclude,glob)**/${n}`, `:(exclude,glob)**/${n}/**`]);
+
 export async function snapshot(repo: Repo): Promise<string> {
+    const skipped: string[] = [];
     for (;;) {
         try {
-            await git(repo, ["add", "-A"]);
+            await git(repo, ["add", "-A", "--", ".", ...ALWAYS_EXCLUDED, ...skipped.map((d) => `:(exclude,literal)${d}`)], false);
             break;
         } catch (e) {
             // A nested repo with no commits can't be indexed at all, so skip that folder.
             // ponytail: folder names git C-quotes in its error (quotes, newlines) aren't matched and still throw.
             const dir = /error: '(.+)\/' does not have a commit checked out/.exec(String(e))?.[1];
-            if (!dir) throw e;
-            await appendFile(join(repo.dir, "info/exclude"), "/" + dir.replace(/[\\*?\[\]#! ]/g, "\\$&") + "/\n");
+            if (!dir || skipped.includes(dir)) throw e;
+            skipped.push(dir);
         }
     }
     const tree = (await git(repo, ["write-tree"])).trim();
@@ -83,18 +89,55 @@ export async function diff(repo: Repo, from: string, to: string): Promise<FileCh
     });
 }
 
-export async function restore(repo: Repo, items: { path: string; from: string }[]): Promise<void> {
-    // Removals first, so a file turning into a folder (or back) never collides with its replacement.
+const stat = (p: string) => lstat(p).catch(() => null);
+
+// True if p holds nothing but (nested) empty folders, so removing it loses no file.
+async function onlyEmptyDirs(p: string): Promise<boolean> {
+    for (const e of await readdir(p, { withFileTypes: true })) {
+        if (!e.isDirectory() || !(await onlyEmptyDirs(join(p, e.name)))) return false;
+    }
+    return true;
+}
+
+// Returns the paths left alone because something we didn't record is in the way.
+export async function restore(repo: Repo, items: { path: string; from: string }[]): Promise<string[]> {
+    // Removals first, deepest first, so a file turning into a folder (or back) never collides with its replacement.
     const present: { path: string; from: string }[] = [];
+    const gone: string[] = [];
     for (const item of items) {
         if (await git(repo, ["ls-tree", "-z", "--name-only", item.from, "--", item.path])) present.push(item);
-        else await rm(join(repo.workTree, item.path), { force: true }).catch((e) => { if (e.code !== "ENOTDIR") throw e; }); // ENOTDIR: parent is already a file, so it's gone
+        else gone.push(item.path);
     }
+    for (const path of gone.sort((a, b) => b.length - a.length)) {
+        const full = join(repo.workTree, path);
+        const st = await stat(full); // missing, or parent is a file: already gone
+        if (!st) continue;
+        // A folder now stands there; clear it only if it holds nothing but empty folders.
+        if (!st.isDirectory()) await rm(full, { force: true });
+        else if (await onlyEmptyDirs(full)) await rm(full, { recursive: true });
+    }
+    const left: string[] = [];
     for (const { path, from } of present) {
-        // ponytail: only clears the folder itself if empty, not a chain of empty subfolders.
-        await rmdir(join(repo.workTree, path)).catch(() => {}); // non-empty or missing: leave it, git reports real conflicts
-        await git(repo, ["restore", `--source=${from}`, "--worktree", "--", path]);
+        if (await blocked(repo.workTree, path)) left.push(path);
+        else await git(repo, ["restore", `--source=${from}`, "--worktree", "--", path]);
     }
+    return left;
+}
+
+// A file or symlink in the way of a parent, or a folder with real content at the path itself.
+async function blocked(root: string, path: string): Promise<boolean> {
+    const parts = path.split("/");
+    for (let i = 1; i < parts.length; i++) {
+        const st = await stat(join(root, ...parts.slice(0, i)));
+        if (!st) return false;
+        if (!st.isDirectory()) return true;
+    }
+    const full = join(root, path);
+    const st = await stat(full);
+    if (!st?.isDirectory()) return false;
+    if (!(await onlyEmptyDirs(full))) return true;
+    await rm(full, { recursive: true });
+    return false;
 }
 
 export async function dropSession(dir: string, sessionId: string): Promise<void> {
