@@ -42,7 +42,20 @@ async function git(repo: Repo, args: string[], literal = true): Promise<string> 
     return out;
 }
 
-export async function openRepo(dir: string, workTree: string, sessionId: string): Promise<Repo> {
+// Two sessions of a new project would both run `git init` on one folder; one fails. So opens of a folder queue up.
+// ponytail: in-memory, so it only works with a single backend process
+const opening = new Map<string, Promise<unknown>>();
+
+export function openRepo(dir: string, workTree: string, sessionId: string): Promise<Repo> {
+    const turn = (opening.get(dir) ?? Promise.resolve()).then(() => openRepoNow(dir, workTree, sessionId));
+    // A failed open must not block later ones
+    const settled = turn.then(() => {}, () => {});
+    opening.set(dir, settled);
+    settled.then(() => opening.get(dir) === settled && opening.delete(dir));
+    return turn;
+}
+
+async function openRepoNow(dir: string, workTree: string, sessionId: string): Promise<Repo> {
     if (!Bun.which("git")) throw new Error("Git isn't installed. AgenticRouter needs it for checkpoints.");
     const repo: Repo = { dir, workTree, index: join(dir, `index-${sessionId}`), ref: `refs/sessions/${sessionId}` };
     if (!(await Bun.file(join(dir, "HEAD")).exists())) {

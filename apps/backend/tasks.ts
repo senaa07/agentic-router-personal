@@ -20,6 +20,10 @@ export type TaskRun = {
 const SNAPSHOT_KINDS = new Set<Step["kind"]>(["edit", "command", "mcp", "other"]);
 const firstLine = (s: string) => s.split("\n")[0] ?? "";
 
+// A damaged document (e.g. threads: null) counts as empty
+const plainObject = (v: unknown): Partial<Record<AgentId, string>> =>
+    v && typeof v === "object" && !Array.isArray(v) ? (v as Partial<Record<AgentId, string>>) : {};
+
 export const clientTasks = (tasks: StoredTask[]): Task[] => tasks.map(({ base, ...t }) => t);
 
 // Updates one task in place; matches nothing (no error) if the session was deleted meanwhile
@@ -63,9 +67,10 @@ export async function startTask(opts: {
         base,
     };
     // Files first: if they can't be written the task never reaches the database
-    const thread = (session.threads as Partial<Record<AgentId, string>> | undefined)?.[agent];
+    const threads = plainObject(session.threads);
+    const thread = threads[agent];
     await writeCheckpoint(dirs.session, task, thread);
-    await writeSessionFile(dirs.session, [...existing, task], session.threads ?? {});
+    await writeSessionFile(dirs.session, [...existing, task], threads);
     const pushed = await SessionModel.updateOne(
         { _id: sessionId, "tasks.n": { $ne: n } },
         { $push: { tasks: task }, $unset: { redo: "" } },
@@ -135,9 +140,9 @@ export async function startTask(opts: {
             });
             const now = await SessionModel.findById(sessionId).select("tasks threads");
             if (!now) return; // deleted mid-run: nothing to write about
-            const threads = now.threads ?? {};
-            await writeCheckpoint(dirs.session, task, threads[agent], lastMessage.slice(-800));
-            await writeSessionFile(dirs.session, now.tasks as StoredTask[], threads);
+            const current = plainObject(now.threads);
+            await writeCheckpoint(dirs.session, task, current[agent], lastMessage.slice(-800));
+            await writeSessionFile(dirs.session, now.tasks as StoredTask[], current);
         },
     };
 }
@@ -148,39 +153,48 @@ export async function recoverTasks(startedBefore: Date): Promise<number> {
     let count = 0;
     for (const session of sessions) {
         const id = String(session._id);
-        const workspace = await WorkspaceModel.findById(session.workspace);
-        const threads = session.threads ?? {};
-        for (const t of session.tasks as StoredTask[]) {
-            if (t.status !== "running" || new Date(t.startedAt) >= startedBefore) continue;
-            const reason = "AgenticRouter restarted";
-            const endedAt = new Date().toISOString();
-            // The status test in the filter keeps a task another process already finished
-            const r = await SessionModel.updateOne(
-                { _id: id, tasks: { $elemMatch: { n: t.n, status: "running" } } },
-                {
-                    $set: { "tasks.$.status": "interrupted", "tasks.$.reason": reason, "tasks.$.endedAt": endedAt },
-                    $push: {
-                        conversation: {
-                            id: crypto.randomUUID(),
-                            role: "assistant",
-                            payload: {
-                                type: "error",
-                                message: "AgenticRouter restarted while this task was running. Its finished steps are saved.",
-                                tools: [],
+        try {
+            const workspace = await WorkspaceModel.findById(session.workspace);
+            const threads = plainObject(session.threads);
+            const tasks = [...(session.tasks as StoredTask[])];
+            const recovered: StoredTask[] = [];
+            for (const [i, t] of tasks.entries()) {
+                if (t.status !== "running" || new Date(t.startedAt) >= startedBefore) continue;
+                const reason = "AgenticRouter restarted";
+                const endedAt = new Date().toISOString();
+                // The status test in the filter keeps a task another process already finished
+                const r = await SessionModel.updateOne(
+                    { _id: id, tasks: { $elemMatch: { n: t.n, status: "running" } } },
+                    {
+                        $set: { "tasks.$.status": "interrupted", "tasks.$.reason": reason, "tasks.$.endedAt": endedAt },
+                        $push: {
+                            conversation: {
+                                id: crypto.randomUUID(),
+                                role: "assistant",
+                                payload: {
+                                    type: "error",
+                                    message: "AgenticRouter restarted while this task was running. Its finished steps are saved.",
+                                    tools: [],
+                                },
                             },
                         },
                     },
-                },
-            );
-            if (r.modifiedCount === 0) continue;
-            count++;
-            if (!workspace) continue;
+                );
+                if (r.modifiedCount === 0) continue;
+                count++;
+                tasks[i] = { ...t, status: "interrupted", reason, endedAt };
+                recovered.push(tasks[i]!);
+            }
+            if (!workspace || !recovered.length) continue;
             const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, id);
             try {
-                await writeCheckpoint(dirs.session, { ...t, status: "interrupted", reason, endedAt }, threads[t.agent]);
+                for (const t of recovered) await writeCheckpoint(dirs.session, t, threads[t.agent]);
+                await writeSessionFile(dirs.session, tasks, threads);
             } catch (e) {
-                console.error("Couldn't rewrite checkpoint after restart:", e);
+                console.error(`Couldn't rewrite checkpoint files after restart (session ${id}):`, e);
             }
+        } catch (e) {
+            console.error(`Couldn't recover tasks of session ${id}:`, e);
         }
     }
     return count;

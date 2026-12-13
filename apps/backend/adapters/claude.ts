@@ -566,14 +566,13 @@ export const claudeAdapter: AgentAdapter = {
             },
         });
         let fallback: ReturnType<typeof setTimeout> | undefined;
-        ctx.signal.addEventListener(
-            "abort",
-            () => {
-                q.interrupt().catch(() => sdkAbort.abort());
-                fallback = setTimeout(() => sdkAbort.abort(), 3000);
-            },
-            { once: true },
-        );
+        const onStop = () => {
+            q.interrupt().catch(() => sdkAbort.abort());
+            fallback = setTimeout(() => sdkAbort.abort(), 3000);
+        };
+        ctx.signal.addEventListener("abort", onStop, { once: true });
+        // An abort during the awaits above never fires the listener
+        if (ctx.signal.aborted) onStop();
         const stopped: RunResult = { type: "stopped", message: "" };
 
         try {

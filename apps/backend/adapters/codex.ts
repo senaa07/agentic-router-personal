@@ -471,6 +471,8 @@ export const codexAdapter: AgentAdapter = {
         try {
             // The SDK gets its own signal, aborted only after the process tree is killed
             const sdkAbort = new AbortController();
+            // Stopped before it began (the listener below never fires on an aborted signal)
+            if (ctx.signal.aborted) return { type: "stopped", message: "" };
             ctx.signal.addEventListener(
                 "abort",
                 () => {

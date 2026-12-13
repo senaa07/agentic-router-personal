@@ -315,10 +315,28 @@ export class User {
                             payload: { message: text },
                         }),
                 });
-                await SessionModel.updateOne(
-                    { _id: data.sessionId },
-                    { $push: { conversation: message } },
-                );
+                try {
+                    await SessionModel.updateOne(
+                        { _id: data.sessionId },
+                        { $push: { conversation: message } },
+                    );
+                } catch (e) {
+                    // The task already started: close it, or it stays "running" until a restart
+                    await run
+                        .finish(
+                            {
+                                type: "error",
+                                message: firstLine(
+                                    e instanceof Error ? e.message : String(e),
+                                ),
+                            },
+                            "",
+                        )
+                        .catch((err) =>
+                            console.error("Couldn't finish the task:", err),
+                        );
+                    throw e;
+                }
                 // Ack the user message now, so it shows before the agent's reply
                 this.sendMessage({
                     type: "message-added",
@@ -777,6 +795,7 @@ export class User {
         signal: AbortSignal,
         stop: AbortSignal,
     ): Promise<boolean> {
+        if (signal.aborted || stop.aborted) return Promise.resolve(false); // no card for a dead run
         const requestId = crypto.randomUUID();
         return new Promise<boolean>((resolve) => {
             const answer = (allow: boolean) => {
@@ -851,7 +870,10 @@ export class User {
 
         let result: RunResult;
         try {
-            result = await adapter.run({
+            // Stop pressed before the agent started: don't start it
+            result = controller.signal.aborted
+                ? { type: "stopped", message: "" }
+                : await adapter.run({
                 ...opts,
                 cwd: root,
                 signal: controller.signal,

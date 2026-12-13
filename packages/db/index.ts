@@ -98,15 +98,23 @@ export async function migrate() {
     // An id already under threads.<agent> is newer, so it wins; the old field is removed either way.
     let threaded = 0;
     for await (const doc of sessions.find({ agentSessionId: { $exists: true } })) {
-        const key = `threads.${typeof doc.agent === "string" ? doc.agent : "claude"}`;
-        if (typeof doc.agentSessionId === "string" && doc.agentSessionId) {
-            const r = await sessions.updateOne(
-                { _id: doc._id, [key]: { $exists: false } },
-                { $set: { [key]: doc.agentSessionId } },
-            );
-            threaded += r.modifiedCount;
+        try {
+            const agent = typeof doc.agent === "string" ? doc.agent : "claude";
+            const id = typeof doc.agentSessionId === "string" && doc.agentSessionId ? doc.agentSessionId : undefined;
+            const plain = doc.threads && typeof doc.threads === "object" && !Array.isArray(doc.threads);
+            if (id && plain) {
+                const key = `threads.${agent}`;
+                const r = await sessions.updateOne({ _id: doc._id, [key]: { $exists: false } }, { $set: { [key]: id } });
+                threaded += r.modifiedCount;
+            } else if (!plain) {
+                // Missing or damaged threads (e.g. null) counts as empty
+                await sessions.updateOne({ _id: doc._id }, { $set: { threads: id ? { [agent]: id } : {} } });
+                if (id) threaded++;
+            }
+            await sessions.updateOne({ _id: doc._id }, { $unset: { agentSessionId: "" } });
+        } catch (e) {
+            console.error(`Couldn't migrate the thread id of session ${doc._id}:`, e);
         }
-        await sessions.updateOne({ _id: doc._id }, { $unset: { agentSessionId: "" } });
     }
     return {
         renamedSessionIds: renamed.modifiedCount,
