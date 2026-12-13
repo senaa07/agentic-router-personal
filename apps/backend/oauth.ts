@@ -1,5 +1,6 @@
 import {
     auth,
+    discoverAuthorizationServerMetadata,
     discoverOAuthProtectedResourceMetadata,
     discoverOAuthServerInfo,
     refreshAuthorization,
@@ -55,12 +56,13 @@ export function isLocalHost(host: string): boolean {
     return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168);
 }
 
-// A host name that resolves to a local address counts as local. (A name that changes its answer
-// between this check and the request isn't caught.)
-async function resolvesLocal(host: string): Promise<boolean> {
+// A host name that resolves to a local address. `all`: every address must be local (a name that also
+// has a public address is not "on this network"); otherwise one is enough (a target is refused if
+// any of its addresses is local). A name that changes its answer between this check and the request isn't caught.
+async function resolvesLocal(host: string, all = false): Promise<boolean> {
     if (/^[\d.]+$|:/.test(host)) return false; // an address, already judged by isLocalHost
     const found = await lookup(host, { all: true }).catch(() => []);
-    return found.some((a) => isLocalHost(a.address));
+    return found.length > 0 && (all ? found.every((a) => isLocalHost(a.address)) : found.some((a) => isLocalHost(a.address)));
 }
 
 // The rule for what a sign-in may fetch, given the MCP server's own address: a server on this
@@ -71,7 +73,7 @@ async function mayFetch(url: URL, server: URL): Promise<boolean> {
     if (url.protocol === "http:") return serverLoopback && LOOPBACK.has(url.hostname);
     if (url.protocol !== "https:") return false;
     // A server on this network (its own name may resolve to a private address) may use local services too
-    if (isLocalHost(server.hostname) || (await resolvesLocal(server.hostname))) return true;
+    if (isLocalHost(server.hostname) || (await resolvesLocal(server.hostname, true))) return true;
     return !isLocalHost(url.hostname) && !(await resolvesLocal(url.hostname));
 }
 
@@ -232,9 +234,16 @@ async function tokenFor(id: string, server: string, retried = false): Promise<st
             return again(applied);
         }
         const info = await discoverOAuthServerInfo(remote.url, { fetchFn });
+        // The server may list several sign-in services; ours is used if it is among them
+        let asUrl = info.authorizationServerUrl;
+        let asMeta = info.authorizationServerMetadata;
+        if (issuer && !sameServer(asUrl, issuer) && named.some((x) => sameServer(x, issuer))) {
+            asUrl = issuer;
+            asMeta = await discoverAuthorizationServerMetadata(issuer, { fetchFn });
+        }
         // The refresh token goes only to the authorization server that issued it. A server that
         // answered the metadata request with an error makes the SDK fall back to another address.
-        if (!issuer || !sameServer(info.authorizationServerUrl, issuer)) {
+        if (!issuer || !sameServer(asUrl, issuer)) {
             // The server's own metadata loaded and names another sign-in service: this sign-in is no longer
             // valid and the user signs in again. Without that metadata the SDK only guessed an address: try again later.
             if (!info.resourceMetadata) throw new TemporaryAuthError("The sign-in service isn't the one this sign-in was made with.");
@@ -242,8 +251,8 @@ async function tokenFor(id: string, server: string, retried = false): Promise<st
             return again(applied);
         }
         const resource = info.resourceMetadata?.resource;
-        fresh = await refreshAuthorization(info.authorizationServerUrl, {
-            metadata: info.authorizationServerMetadata,
+        fresh = await refreshAuthorization(asUrl, {
+            metadata: asMeta,
             clientInformation: e.client,
             refreshToken: sent,
             resource: resource ? new URL(resource) : undefined,
@@ -301,7 +310,14 @@ const endSoon = (end: (m?: string) => Promise<void>, message?: string) => void s
 
 const sameUrl = (a: string, b: string) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
 
-const hostOf = (u: string) => new URL(u).host;
+// A claimed address that isn't a URL is shown as plain text (cleaned: it comes from the server)
+const hostOf = (u: string) => {
+    try {
+        return new URL(u).host;
+    } catch {
+        return `"${String(u).replace(/[^\w.:/@-]/g, "?").slice(0, 60)}"`;
+    }
+};
 
 // A note for the screen when the issuer (as discovered and as the metadata claims it), the authorization
 // page and the token service are not all on the same host. Some real services do this, so it is a hint, not a block.
@@ -454,6 +470,12 @@ export async function startSignIn(id: string, server: string, finish: Finish): P
         }
         throw new Error(m || "Couldn't start the sign-in.");
     }
-    const link = await authorizeUrl;
-    return { url: link, host: new URL(link).host, warning: sitesNote(found) };
+    // Whatever goes wrong from here to the answer closes the port
+    try {
+        const link = await authorizeUrl;
+        return { url: link, host: new URL(link).host, warning: sitesNote(found) };
+    } catch (e) {
+        await end(e instanceof Error ? e.message : "Couldn't start the sign-in.");
+        throw e;
+    }
 }
