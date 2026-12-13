@@ -70,6 +70,9 @@ test("undo restores each file to just before we first touched it", () => {
             { n: 2, status: "undone", undoneFrom: 1 },
         ],
     });
+    // a step past an earlier undoneFrom must not bring undone steps back
+    const earlier = [{ ...task(1, "interrupted"), undoneFrom: 2 }];
+    expect(planUndo(earlier, steps, { n: 1, step: 3 }).tasks).toEqual([{ n: 1, status: "interrupted", undoneFrom: 2 }]);
 });
 
 test("a file the user edited after us differs from `last`", async () => {

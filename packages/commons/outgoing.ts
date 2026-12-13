@@ -78,6 +78,14 @@ export type OutgoingMessageType =
           payload: { id: string; agent: AgentId; tasks: Task[]; canRedo: boolean };
       }
     | {
+          type: "task-steps";
+          payload: { sessionId: string; n: number; steps: TaskStep[] };
+      }
+    | {
+          type: "undo-preview";
+          payload: UndoPreview;
+      }
+    | {
           type: "session-renamed";
           payload: { id: string; name: string };
       }
@@ -288,6 +296,13 @@ export type Task = {
     undoneFrom?: number; // steps from this number on were undone
     startedAt: string;
     endedAt?: string; // ISO
+};
+// What an undo would change; changedSince = the file differs from what this session last left there
+export type UndoPreview = {
+    sessionId: string;
+    n: number;
+    step?: number;
+    files: { path: string; changedSince: boolean }[];
 };
 export type TaskStep = {
     n: number;

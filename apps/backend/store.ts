@@ -107,7 +107,8 @@ export function planUndo(tasks: Task[], steps: Map<number, StepLine[]>, from: { 
                 else items.set(f.path, { path: f.path, from: s.before, last: s.after });
             }
         }
-        plan.push(t.n === from.n && first > 1 ? { n: t.n, status: "interrupted", undoneFrom: first } : { n: t.n, status: "undone", undoneFrom: 1 });
+        // min: undoing from a step past an earlier undoneFrom must not bring undone steps back
+        plan.push(t.n === from.n && first > 1 ? { n: t.n, status: "interrupted", undoneFrom: Math.min(first, t.undoneFrom ?? first) } : { n: t.n, status: "undone", undoneFrom: 1 });
     }
     return { items: [...items.values()], tasks: plan };
 }

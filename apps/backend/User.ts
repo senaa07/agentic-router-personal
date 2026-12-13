@@ -18,6 +18,9 @@ import {
     IntegrationIdSchema,
     UpdateSettingsSchema,
     VerifyProviderSchema,
+    ListStepsSchema,
+    UndoSchema,
+    RedoSchema,
     type AgentId,
     type Integration,
     type IntegrationConfig,
@@ -48,7 +51,7 @@ import {
 } from "./settings";
 import { dirsFor } from "./store";
 import { dropSession } from "./history";
-import { sessionState, startTask, type TaskRun } from "./tasks";
+import { listPaths, listSteps, previewUndo, redo, sessionState, startTask, undo, type TaskRun } from "./tasks";
 
 type IntegrationDoc = {
     _id: unknown;
@@ -115,6 +118,29 @@ async function loadSkills(sessionId: string): Promise<SkillInfo[]> {
 // Sessions with an agent run in progress -> the controller that stops it. Shared across connections.
 // ponytail: in-memory, so it only works with a single backend process
 const runningSessions = new Map<string, AbortController>();
+
+// Workspaces where an undo or redo is working: no run may start there meanwhile
+// ponytail: in-memory, so it only works with a single backend process
+const busyWorkspaces = new Set<string>();
+
+// Runs fn with the session's whole workspace held, if none of its sessions is running
+async function holdWorkspace<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+    const session = await SessionModel.findById(sessionId).select("workspace");
+    if (!session) throw new Error("Session not found. It may have been deleted.");
+    const workspaceId = String(session.workspace);
+    const ids = (await SessionModel.distinct("_id", { workspace: workspaceId })).map(String);
+    // No await from here to the claim: a run can't slip in between
+    if (busyWorkspaces.has(workspaceId)) throw new Error("An undo is in progress. Try again in a moment.");
+    if (ids.some((id) => runningSessions.has(id))) {
+        throw new Error("Wait for the running task in this project to finish first.");
+    }
+    busyWorkspaces.add(workspaceId);
+    try {
+        return await fn();
+    } finally {
+        busyWorkspaces.delete(workspaceId);
+    }
+}
 
 // Tool calls waiting for the user's approve/deny, by requestId
 const pendingApprovals = new Map<
@@ -273,6 +299,12 @@ export class User {
                         "This session's workspace no longer exists.",
                     );
                 }
+                // Held by an undo or redo (which refuse while we are in runningSessions)
+                if (busyWorkspaces.has(String(workspace._id))) {
+                    throw new Error(
+                        "An undo is in progress. Try again in a moment.",
+                    );
+                }
                 // Without this agents fail with misleading errors (Claude: "binary failed to launch (ENOENT)")
                 const folder = await stat(workspace.path).catch(() => null);
                 if (!folder?.isDirectory()) {
@@ -335,6 +367,8 @@ export class User {
                         .catch((err) =>
                             console.error("Couldn't finish the task:", err),
                         );
+                    // The browser has to see the interrupted task
+                    await this.sendSessionState(data.sessionId);
                     throw e;
                 }
                 // Ack the user message now, so it shows before the agent's reply
@@ -559,6 +593,13 @@ export class User {
                 type: "stop-requested",
                 payload: { sessionId: data.sessionId },
             };
+        } else if (
+            msg.type === "list-steps" ||
+            msg.type === "undo-preview" ||
+            msg.type === "undo" ||
+            msg.type === "redo"
+        ) {
+            return this.handleUndoMessage(msg);
         } else if (msg.type === "list-skills") {
             const { success, data, error } = ListSkillsSchema.safeParse(
                 msg.payload,
@@ -773,6 +814,46 @@ export class User {
         } else {
             throw new Error(`Unknown message type: ${(msg as any).type}`);
         }
+    }
+
+    // Errors come back without a sessionId: with one the UI would end that session's running task
+    private async handleUndoMessage(
+        msg: Extract<IncomingMessgageType, { type: "list-steps" | "undo-preview" | "undo" | "redo" }>,
+    ): Promise<OutgoingMessageType> {
+        try {
+            if (msg.type === "list-steps") {
+                const { success, data, error } = ListStepsSchema.safeParse(msg.payload);
+                if (!success) throw invalid(msg.type, error);
+                const steps = await listSteps(data.sessionId, data.n);
+                return { type: "task-steps", payload: { sessionId: data.sessionId, n: data.n, steps } };
+            }
+            if (msg.type === "redo") {
+                const { success, data, error } = RedoSchema.safeParse(msg.payload);
+                if (!success) throw invalid(msg.type, error);
+                return await this.afterUndo(data.sessionId, await holdWorkspace(data.sessionId, () => redo(data.sessionId)));
+            }
+            const { success, data, error } = UndoSchema.safeParse(msg.payload);
+            if (!success) throw invalid(msg.type, error);
+            const { sessionId, n, step } = data;
+            if (msg.type === "undo-preview") {
+                const files = await holdWorkspace(sessionId, () => previewUndo(sessionId, { n, step }));
+                return { type: "undo-preview", payload: { sessionId, n, ...(step && { step }), files } };
+            }
+            return await this.afterUndo(sessionId, await holdWorkspace(sessionId, () => undo(sessionId, { n, step })));
+        } catch (e) {
+            console.error(`${msg.type} failed:`, e);
+            return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
+        }
+    }
+
+    private async afterUndo(sessionId: string, left: string[]): Promise<OutgoingMessageType> {
+        if (left.length) {
+            this.sendMessage({
+                type: "error",
+                payload: { message: `Left these alone because they contain files AgenticRouter didn't record: ${listPaths(left, 10)}` },
+            });
+        }
+        return { type: "session-updated", payload: await sessionState(sessionId) };
     }
 
     // The session's tasks and redo state; skipped if the session was deleted meanwhile

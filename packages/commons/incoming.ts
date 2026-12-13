@@ -75,6 +75,21 @@ export type PermissionResponseSchemaType = z.infer<
     typeof PermissionResponseSchema
 >;
 
+// Task n of a session; step (1-based) = undo from that step on, omitted = the whole task
+const taskRef = z.object({
+    sessionId: objectId,
+    n: z.number().int().positive(),
+});
+
+export const ListStepsSchema = taskRef;
+export type ListStepsSchemaType = z.infer<typeof ListStepsSchema>;
+
+export const UndoSchema = taskRef.extend({ step: z.number().int().positive().optional() });
+export type UndoSchemaType = z.infer<typeof UndoSchema>;
+
+export const RedoSchema = z.object({ sessionId: objectId });
+export type RedoSchemaType = z.infer<typeof RedoSchema>;
+
 // Skills the agent can use in this session's workspace
 export const ListSkillsSchema = z.object({
     sessionId: objectId,
@@ -281,4 +296,8 @@ export type IncomingMessgageType =
     | {
           type: "verify-provider";
           payload: VerifyProviderSchemaType;
-      };
+      }
+    | { type: "list-steps"; payload: ListStepsSchemaType }
+    | { type: "undo-preview"; payload: UndoSchemaType }
+    | { type: "undo"; payload: UndoSchemaType }
+    | { type: "redo"; payload: RedoSchemaType };

@@ -235,3 +235,15 @@ for (const order of ["file first", "folder first"]) {
         expect(await read("x/y")).toBe("c0");
     });
 }
+
+test("restore never writes or deletes inside a folder that became its own repo", async () => {
+    await write("d/g", "g1");
+    const c0 = await snapshot(repo);
+    await write("d/g", "g2");
+    await write("d/f", "new");
+    await Bun.spawn(["git", "init", "-q", "."], { cwd: join(project, "d"), stdout: "ignore", stderr: "ignore" }).exited;
+    const left = await restore(repo, [{ path: "d/g", from: c0 }, { path: "d/f", from: c0 }]);
+    expect(left).toEqual(["d/g"]); // the removal is skipped quietly
+    expect(await read("d/g")).toBe("g2");
+    expect(await read("d/f")).toBe("new");
+});

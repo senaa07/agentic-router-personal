@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { TaskPanel, UndoDialog, useTaskMessages } from "./TaskPanel";
 import {
     Accordion,
     AccordionContent,
@@ -2639,6 +2640,7 @@ function Conversation({
 }) {
     const { workspaces, socket } = useContext(AppContext);
     const [text, setText] = useState("");
+    const { steps, preview, setPreview } = useTaskMessages(socket);
     const session = workspaces
         .flatMap((w) => w.sessions)
         .find((s) => s.id === sessionId);
@@ -2780,6 +2782,20 @@ function Conversation({
                                     {liveRun.stopping ? "Stopping..." : "Stop"}
                                 </button>
                             )}
+                            {(() => {
+                                const task = session.tasks.find((t) => t.messageId === m.id);
+                                return (
+                                    task && (
+                                        <TaskPanel
+                                            session={session}
+                                            task={task}
+                                            steps={steps[`${session.id}:${task.n}`]}
+                                            running={!!liveRun}
+                                            socket={socket}
+                                        />
+                                    )
+                                );
+                            })()}
                         </div>
                     ) : (
                         <div key={m.id} className="w-fit max-w-[85%]">
@@ -2972,6 +2988,16 @@ function Conversation({
                     Send
                 </Button>
             </form>
+            <UndoDialog
+                preview={preview?.sessionId === session.id ? preview : null}
+                onClose={() => setPreview(null)}
+                onConfirm={() => {
+                    if (!preview) return;
+                    const { n, step } = preview;
+                    send(socket, { type: "undo", payload: { sessionId: session.id, n, ...(step && { step }) } });
+                    setPreview(null);
+                }}
+            />
         </>
     );
 }

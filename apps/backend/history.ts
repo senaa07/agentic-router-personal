@@ -142,13 +142,15 @@ export async function restore(repo: Repo, items: { path: string; from: string }[
     return left;
 }
 
-// Walks the parents of path: "bad" if one is a file or symlink, "missing" if one doesn't exist.
+// Walks the parents of path: "bad" if one is a file, a symlink or its own git repo, "missing" if one doesn't exist.
 async function parents(root: string, path: string): Promise<"ok" | "missing" | "bad"> {
     const parts = path.split("/");
     for (let i = 1; i < parts.length; i++) {
-        const st = await stat(join(root, ...parts.slice(0, i)));
+        const dir = join(root, ...parts.slice(0, i));
+        const st = await stat(dir);
         if (!st) return "missing";
-        if (!st.isDirectory()) return "bad";
+        // A folder that became its own repo (below the project root) isn't ours to write in
+        if (!st.isDirectory() || (await stat(join(dir, ".git")))) return "bad";
     }
     return "ok";
 }
