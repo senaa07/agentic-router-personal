@@ -5,6 +5,7 @@ import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Message, Workspace } from "commons/types";
 import { getAdapter, listAgents } from "./adapters";
 import { getSettings, toClientSettings } from "./settings";
+import { clientTasks, type StoredTask } from "./tasks";
 
 export class UserManager {
     private users: User[];
@@ -81,6 +82,8 @@ export class UserManager {
                         messages: s.conversation as Message[],
                         skills: s.skills,
                         integrations: s.integrations.map(String),
+                        tasks: clientTasks(s.tasks as StoredTask[]),
+                        canRedo: !!s.redo,
                     })),
             }));
 

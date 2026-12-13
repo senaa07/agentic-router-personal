@@ -5,29 +5,37 @@ export const Workspace = new mongoose.Schema({
     createdAt: { type: Date, required: true },
 });
 
-export const Session = new mongoose.Schema({
-    conversation: [mongoose.Schema.Types.Mixed],
-    workspace: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: "Workspace",
-        required: true,
+export const Session = new mongoose.Schema(
+    {
+        conversation: [mongoose.Schema.Types.Mixed],
+        workspace: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Workspace",
+            required: true,
+        },
+        // Which coding agent runs this session next (same list as AGENT_IDS in commons)
+        agent: {
+            type: String,
+            enum: ["claude", "codex", "cursor"],
+            required: true,
+            default: "claude",
+        },
+        // Each agent's own session/thread id, used to resume its history
+        threads: { type: mongoose.Schema.Types.Mixed, default: {} },
+        // One per user message that started a run; see apps/backend/tasks.ts
+        tasks: { type: [mongoose.Schema.Types.Mixed], default: [] },
+        pendingNote: { type: String, required: false },
+        redo: { type: mongoose.Schema.Types.Mixed, required: false },
+        name: { type: String, required: false },
+        // Skill names to load; empty = all discovered skills
+        skills: { type: [String], default: [] },
+        integrations: [
+            { type: mongoose.Schema.Types.ObjectId, ref: "Integration" },
+        ],
     },
-    // Which coding agent runs this session (same list as AGENT_IDS in commons)
-    agent: {
-        type: String,
-        enum: ["claude", "codex", "cursor"],
-        required: true,
-        default: "claude",
-    },
-    // The agent's own session/thread id, used to resume its history (was anthropicSessionId)
-    agentSessionId: { type: String, required: false },
-    name: { type: String, required: false },
-    // Skill names to load; empty = all discovered skills
-    skills: { type: [String], default: [] },
-    integrations: [
-        { type: mongoose.Schema.Types.ObjectId, ref: "Integration" },
-    ],
-});
+    // Keep an empty threads object; by default Mongoose drops it
+    { minimize: false },
+);
 
 // An MCP server or local plugin the user can enable per session.
 // config holds the SDK settings (command/args/env, url/headers, or path), incl. secrets
@@ -86,8 +94,23 @@ export async function migrate() {
         { agent: { $exists: false } },
         { $set: { agent: "claude" } },
     );
+    // agentSessionId -> threads.<agent>. A loop, since the key depends on each document's agent.
+    // An id already under threads.<agent> is newer, so it wins; the old field is removed either way.
+    let threaded = 0;
+    for await (const doc of sessions.find({ agentSessionId: { $exists: true } })) {
+        const key = `threads.${typeof doc.agent === "string" ? doc.agent : "claude"}`;
+        if (typeof doc.agentSessionId === "string" && doc.agentSessionId) {
+            const r = await sessions.updateOne(
+                { _id: doc._id, [key]: { $exists: false } },
+                { $set: { [key]: doc.agentSessionId } },
+            );
+            threaded += r.modifiedCount;
+        }
+        await sessions.updateOne({ _id: doc._id }, { $unset: { agentSessionId: "" } });
+    }
     return {
         renamedSessionIds: renamed.modifiedCount,
         agentSet: agentSet.modifiedCount,
+        threaded,
     };
 }

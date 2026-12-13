@@ -74,6 +74,10 @@ export type OutgoingMessageType =
           payload: { id: string };
       }
     | {
+          type: "session-updated";
+          payload: { id: string; agent: AgentId; tasks: Task[]; canRedo: boolean };
+      }
+    | {
           type: "session-renamed";
           payload: { id: string; name: string };
       }
@@ -201,6 +205,8 @@ export type Session = {
     messages: Message[];
     skills?: string[]; // empty/absent = all skills
     integrations?: string[]; // enabled Integration ids
+    tasks: Task[];
+    canRedo: boolean;
 };
 
 export type Message =

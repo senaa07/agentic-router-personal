@@ -1,6 +1,6 @@
 import WebSocket from "ws";
 import { uuid } from "uuidv4";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
     AddMessageSchema,
@@ -46,6 +46,9 @@ import {
     toClientSettings,
     updateSettings,
 } from "./settings";
+import { dirsFor } from "./store";
+import { dropSession } from "./history";
+import { sessionState, startTask, type TaskRun } from "./tasks";
 
 type IntegrationDoc = {
     _id: unknown;
@@ -131,6 +134,15 @@ export function denyApprovals(userId: string) {
 function invalid(type: string, error: { issues: { message: string }[] }) {
     return new Error(
         `Invalid ${type} request: ${error.issues[0]?.message ?? "bad payload"}`,
+    );
+}
+
+const firstLine = (s: string) => s.split("\n")[0] ?? "";
+
+// Only ever called with paths from dirsFor
+async function removeDir(path: string) {
+    await rm(path, { recursive: true, force: true }).catch((e) =>
+        console.error(`Couldn't delete ${path}:`, e),
     );
 }
 
@@ -237,95 +249,153 @@ export class User {
                     "The agent is still working on this session. Wait for it to finish.",
                 );
             }
-
-            const session = await SessionModel.findById(data.sessionId);
-            if (!session) {
-                throw new Error("Session not found. It may have been deleted.");
-            }
-
-            // Re-checked per message: the agent may have been uninstalled since
-            const adapter = await requireAvailable(session.agent as AgentId);
-
-            const workspace = await WorkspaceModel.findById(session.workspace);
-            if (!workspace) {
-                throw new Error("This session's workspace no longer exists.");
-            }
-            // Without this agents fail with misleading errors (Claude: "binary failed to launch (ENOENT)")
-            const folder = await stat(workspace.path).catch(() => null);
-            if (!folder?.isDirectory()) {
-                throw new Error(
-                    `The workspace folder no longer exists: ${workspace.path}`,
-                );
-            }
-            // Also re-checked here: workspaces added before the sandbox existed (e.g. a home folder)
-            const unsafe = await unsafeWorkspace(workspace.path);
-            if (unsafe) {
-                throw new Error(
-                    `${unsafe} Remove this workspace and add a project folder.`,
-                );
-            }
-
-            const message = {
-                id: crypto.randomUUID(),
-                role: "user" as const,
-                payload: { message: data.message },
-            };
-            await SessionModel.updateOne(
-                { _id: data.sessionId },
-                { $push: { conversation: message } },
-            );
-            // Ack the user message now, so it shows before the agent's reply
-            this.sendMessage({
-                type: "message-added",
-                payload: { sessionId: data.sessionId, message },
-            });
-
+            // Claimed before the first await: two quick sends can't both pass the check.
+            // stop-run uses this controller too, so a Stop before the agent starts still works.
             const controller = new AbortController();
             runningSessions.set(data.sessionId, controller);
-            let reply: Message;
             try {
+                const session = await SessionModel.findById(data.sessionId);
+                if (!session) {
+                    throw new Error(
+                        "Session not found. It may have been deleted.",
+                    );
+                }
+                const agent = session.agent as AgentId;
+
+                // Re-checked per message: the agent may have been uninstalled since
+                const adapter = await requireAvailable(agent);
+
+                const workspace = await WorkspaceModel.findById(
+                    session.workspace,
+                );
+                if (!workspace) {
+                    throw new Error(
+                        "This session's workspace no longer exists.",
+                    );
+                }
+                // Without this agents fail with misleading errors (Claude: "binary failed to launch (ENOENT)")
+                const folder = await stat(workspace.path).catch(() => null);
+                if (!folder?.isDirectory()) {
+                    throw new Error(
+                        `The workspace folder no longer exists: ${workspace.path}`,
+                    );
+                }
+                // Also re-checked here: workspaces added before the sandbox existed (e.g. a home folder)
+                const unsafe = await unsafeWorkspace(workspace.path);
+                if (unsafe) {
+                    throw new Error(
+                        `${unsafe} Remove this workspace and add a project folder.`,
+                    );
+                }
                 const integrations = await IntegrationModel.find({
                     _id: { $in: session.integrations },
                 });
                 const settings = await getSettings();
-                reply = await this.runAgent(
-                    adapter,
-                    data.sessionId,
-                    {
-                        prompt: data.message,
-                        cwd: workspace.path,
-                        resume: session.agentSessionId ?? undefined,
-                        model: data.model,
-                        mode: data.mode ?? "default",
-                        // empty = every discovered skill (the agent's default)
-                        skills: session.skills.length
-                            ? session.skills
-                            : undefined,
-                        integrations: adapter.capabilities.integrations
-                            ? integrations.map(toRunIntegration)
-                            : [],
-                        limits: {
-                            maxTurns: settings.limits.maxTurns ?? undefined,
-                            maxBudgetUsd:
-                                settings.limits.maxBudgetUsd ?? undefined,
-                        },
+
+                const message = {
+                    id: crypto.randomUUID(),
+                    role: "user" as const,
+                    payload: { message: data.message },
+                };
+                // Throws if the base snapshot fails: the task doesn't start
+                const run = await startTask({
+                    sessionId: data.sessionId,
+                    workspace: {
+                        id: String(workspace._id),
+                        name: workspace.name,
+                        path: workspace.path,
                     },
-                    controller,
+                    agent,
+                    prompt: data.message,
+                    messageId: message.id,
+                    // No sessionId: the UI would take it as the end of the running task
+                    warn: (text) =>
+                        this.sendMessage({
+                            type: "error",
+                            payload: { message: text },
+                        }),
+                });
+                await SessionModel.updateOne(
+                    { _id: data.sessionId },
+                    { $push: { conversation: message } },
                 );
+                // Ack the user message now, so it shows before the agent's reply
+                this.sendMessage({
+                    type: "message-added",
+                    payload: { sessionId: data.sessionId, message },
+                });
+                await this.sendSessionState(data.sessionId);
+
+                let reply: Message;
+                try {
+                    reply = await this.runAgent(
+                        adapter,
+                        data.sessionId,
+                        run,
+                        {
+                            prompt: data.message,
+                            cwd: workspace.path,
+                            resume: session.threads?.[agent] ?? undefined,
+                            model: data.model,
+                            mode: data.mode ?? "default",
+                            // empty = every discovered skill (the agent's default)
+                            skills: session.skills.length
+                                ? session.skills
+                                : undefined,
+                            integrations: adapter.capabilities.integrations
+                                ? integrations.map(toRunIntegration)
+                                : [],
+                            limits: {
+                                maxTurns: settings.limits.maxTurns ?? undefined,
+                                maxBudgetUsd:
+                                    settings.limits.maxBudgetUsd ?? undefined,
+                            },
+                        },
+                        controller,
+                    );
+                } catch (e) {
+                    // runAgent shouldn't throw; the task must still be closed if it does
+                    console.error("runAgent failed:", e);
+                    reply = {
+                        id: crypto.randomUUID(),
+                        role: "assistant",
+                        payload: {
+                            type: "error",
+                            message: `The agent crashed: ${firstLine(e instanceof Error ? e.message : String(e))}`,
+                            tools: [],
+                        },
+                    };
+                }
+
+                // A failure here must not lose the reply
+                try {
+                    await run.finish(
+                        {
+                            type:
+                                "type" in reply.payload
+                                    ? (reply.payload.type ?? "result")
+                                    : "result",
+                            message: reply.payload.message,
+                        },
+                        reply.payload.message,
+                    );
+                } catch (e) {
+                    console.error("Couldn't finish the task:", e);
+                }
+                // matchedCount is 0 if the session was deleted mid-run; nothing to save then
+                await SessionModel.updateOne(
+                    { _id: data.sessionId },
+                    { $push: { conversation: reply } },
+                );
+                await this.sendSessionState(data.sessionId);
+
+                return {
+                    type: "assistant-message",
+                    payload: { sessionId: data.sessionId, message: reply },
+                };
             } finally {
                 runningSessions.delete(data.sessionId);
             }
-
-            // matchedCount is 0 if the session was deleted mid-run; nothing to save then
-            await SessionModel.updateOne(
-                { _id: data.sessionId },
-                { $push: { conversation: reply } },
-            );
-
-            return {
-                type: "assistant-message",
-                payload: { sessionId: data.sessionId, message: reply },
-            };
         } else if (msg.type === "delete-workspace") {
             const { success, data, error } = DeleteWorkspaceSchema.safeParse(
                 msg.payload,
@@ -343,6 +413,7 @@ export class User {
                 );
             }
 
+            const workspace = await WorkspaceModel.findById(data.workspaceId);
             const result = await WorkspaceModel.deleteOne({
                 _id: data.workspaceId,
             });
@@ -353,6 +424,16 @@ export class User {
             }
             // A session can't exist without its workspace
             await SessionModel.deleteMany({ workspace: data.workspaceId });
+            // The records are gone, so a failed folder delete is only logged
+            if (workspace) {
+                const ws = { id: String(workspace._id), name: workspace.name };
+                const first = dirsFor(ws, "");
+                await removeDir(first.memory);
+                await removeDir(first.history);
+                for (const id of sessionIds) {
+                    await removeDir(dirsFor(ws, String(id)).session);
+                }
+            }
 
             return {
                 type: "workspace-deleted",
@@ -372,11 +453,27 @@ export class User {
                 );
             }
 
+            const doomed = await SessionModel.findById(data.sessionId).select(
+                "workspace",
+            );
+            const workspace = doomed
+                ? await WorkspaceModel.findById(doomed.workspace)
+                : null;
             const result = await SessionModel.deleteOne({
                 _id: data.sessionId,
             });
             if (result.deletedCount === 0) {
                 throw new Error("Session not found. It may have been deleted.");
+            }
+            if (workspace) {
+                const dirs = dirsFor(
+                    { id: String(workspace._id), name: workspace.name },
+                    data.sessionId,
+                );
+                await removeDir(dirs.session);
+                await dropSession(dirs.history, data.sessionId).catch((e) =>
+                    console.error("Couldn't drop the session's snapshots:", e),
+                );
             }
 
             return {
@@ -660,6 +757,18 @@ export class User {
         }
     }
 
+    // The session's tasks and redo state; skipped if the session was deleted meanwhile
+    private async sendSessionState(sessionId: string) {
+        try {
+            this.sendMessage({
+                type: "session-updated",
+                payload: await sessionState(sessionId),
+            });
+        } catch (e) {
+            console.error("Couldn't send session state:", e);
+        }
+    }
+
     // Pauses the run until the user approves or denies this tool call (an approval card).
     // Stop, or the agent cancelling the call, denies it so the run can end.
     private askUser(
@@ -705,6 +814,7 @@ export class User {
     private async runAgent(
         adapter: AgentAdapter,
         sessionId: string,
+        run: TaskRun,
         opts: {
             prompt: string;
             cwd: string;
@@ -722,7 +832,10 @@ export class User {
         let streamed = "";
         const root = await realPath(opts.cwd);
         const readOnlyRoots = await Promise.all(
-            adapter.readOnlyPaths(opts.integrations).map(realPath),
+            [
+                ...adapter.readOnlyPaths(opts.integrations),
+                run.dirs.session,
+            ].map(realPath),
         );
         const checkTool = createPolicy({
             root,
@@ -742,13 +855,15 @@ export class User {
                 ...opts,
                 cwd: root,
                 signal: controller.signal,
+                sessionDir: run.dirs.session,
+                memoryDir: run.dirs.memory,
                 onSession: (agentSessionId) => {
                     // updateOne, not session.save(): save() throws if the session was deleted mid-run
                     SessionModel.updateOne(
                         { _id: sessionId },
-                        { agentSessionId },
+                        { $set: { [`threads.${adapter.id}`]: agentSessionId } },
                     ).catch((e) =>
-                        console.error("Couldn't save agentSessionId:", e),
+                        console.error("Couldn't save the thread id:", e),
                     );
                 },
                 onText: (text) => {
@@ -767,8 +882,8 @@ export class User {
                     });
                 },
                 checkTool,
-                onStep: async () => {}, // the next task records these
-                onTodos: () => {},
+                onStep: run.onStep,
+                onTodos: run.onTodos,
             });
         } catch (e) {
             // Adapters shouldn't throw; this keeps a buggy one from hanging the UI

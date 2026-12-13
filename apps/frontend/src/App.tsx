@@ -280,13 +280,32 @@ export function App() {
                                       ...w,
                                       sessions: [
                                           ...w.sessions,
-                                          { id, agent, messages: [] },
+                                          {
+                                              id,
+                                              agent,
+                                              messages: [],
+                                              tasks: [],
+                                              canRedo: false,
+                                          },
                                       ],
                                   }
                                 : w,
                         ),
                     );
                     setActiveSessionId(id);
+                }
+                if (data.type === "session-updated") {
+                    const { id, agent, tasks, canRedo } = data.payload;
+                    setWorkspaces((workspaces) =>
+                        workspaces.map((w) => ({
+                            ...w,
+                            sessions: w.sessions.map((s) =>
+                                s.id === id
+                                    ? { ...s, agent, tasks, canRedo }
+                                    : s,
+                            ),
+                        })),
+                    );
                 }
                 if (
                     data.type === "message-added" ||
