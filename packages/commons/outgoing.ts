@@ -166,6 +166,13 @@ export type OutgoingMessageType =
           payload: { provider: ProviderId; ok: boolean; message: string };
       }
     | {
+          // Reply to browse-marketplace (only the tab that asked)
+          type: "marketplace";
+          payload:
+              | { tab: "mcp"; servers: CatalogServer[]; next?: string }
+              | { tab: "plugins"; plugins: MarketplacePlugin[] };
+      }
+    | {
           type: "integration-tested";
           payload: {
               id: string;
@@ -175,6 +182,45 @@ export type OutgoingMessageType =
               error?: string;
           };
       };
+
+// One thing the user fills in before installing a registry server; the value is never echoed back
+export type CatalogInput = {
+    key: string;
+    description?: string;
+    required: boolean;
+    secret: boolean;
+    default?: string;
+    choices?: string[];
+};
+// One way to run a registry server: a package or a remote
+export type CatalogOption = {
+    kind: "package" | "remote";
+    index: number;
+    label: string; // e.g. "npm @a/b 1.2.0"
+    inputs: CatalogInput[];
+    preview: string; // command or URL, with <KEY> where a value goes
+    unsupported?: string;
+};
+// Catalogue text is untrusted: show it as plain text, links only if https
+export type CatalogServer = {
+    name: string;
+    version: string;
+    title?: string;
+    description: string;
+    websiteUrl?: string;
+    options: CatalogOption[];
+    unsupported?: string; // set when no option can be installed
+};
+// A plugin as the browser sees it (display fields only)
+export type MarketplacePlugin = {
+    name: string;
+    description: string;
+    category?: string;
+    homepage?: string;
+    author?: string;
+    version?: string;
+    unsupported?: string;
+};
 
 export type SkillInfo = { name: string; description: string };
 

@@ -1,7 +1,9 @@
 import { resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import {
+    BrowseMarketplaceSchema,
     CreateIntegrationSchema,
+    InstallServerSchema,
     IntegrationIdSchema,
     integrationName,
     SetIntegrationSchema,
@@ -13,6 +15,7 @@ import {
 } from "commons/types";
 import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter, type RunIntegration } from "./adapters";
+import { buildConfig, fetchServer, listPlugins, runtimeOf, searchPlugins, searchServers } from "./catalog";
 import { busyWorkspaces, invalid, runningSessions } from "./shared";
 
 type IntegrationDoc = {
@@ -95,7 +98,7 @@ export async function resolveIntegrations(workspaceId: unknown): Promise<RunInte
     const seen = new Map<string, string>();
     for (const r of runs) {
         const k = agentKey(r.name);
-        if (seen.has(k)) throw new Error(`"${r.name}" and "${seen.get(k)}" would run under the same server name. Rename or remove one of them.`);
+        if (seen.has(k)) throw new Error(`"${r.name}" and "${seen.get(k)}" would run under the same server name. Switch off or remove one of them.`);
         seen.set(k, r.name);
     }
     return runs;
@@ -241,6 +244,46 @@ export async function handleIntegration(
         // can use getAdapter(id).test() the same way
         const result = await getAdapter("claude").test(toRunIntegration(integration));
         return { type: "integration-tested", payload: { id: data.id, name: integration.name, ...result } };
+    }
+
+    if (msg.type === "browse-marketplace") {
+        const { success, data, error } = BrowseMarketplaceSchema.safeParse(msg.payload);
+        if (!success) throw invalid(msg.type, error);
+
+        if (data.tab === "plugins") return { type: "marketplace", payload: { tab: "plugins", plugins: searchPlugins(await listPlugins(), data.search) } };
+        const { items, next } = await searchServers(data.search, data.cursor);
+        return { type: "marketplace", payload: { tab: "mcp", servers: items, next } };
+    }
+
+    if (msg.type === "install-server") {
+        const { success, data, error } = InstallServerSchema.safeParse(msg.payload);
+        if (!success) throw invalid(msg.type, error);
+
+        // The entry is fetched again here: the browser only says which one and what was typed
+        const config = buildConfig(await fetchServer(data.name, data.version), data.choice, data.values);
+        const program = runtimeOf(config);
+        if (program && !Bun.which(program)) throw new Error(`"${program}" isn't installed on this computer, and this server needs it. Install it and try again.`);
+        await assertNamesFree([data.label]);
+        if (data.workspaceId && !(await WorkspaceModel.exists({ _id: data.workspaceId }))) throw new Error("This project no longer exists.");
+        const create = () => IntegrationModel.create({ name: data.label, trusted: data.trusted, config, createdAt: new Date() });
+        const workspaceId = data.workspaceId;
+        if (!workspaceId) {
+            await create();
+            return list();
+        }
+        return holdProjects(async () => [workspaceId], "installing a server", async () => {
+            const doc = await create();
+            try {
+                await WorkspaceModel.updateOne({ _id: workspaceId }, { $addToSet: { integrations: String(doc._id) } });
+                announce(await integrationsOf(workspaceId));
+            } catch (e) {
+                // No half-done install: no entry, no switch
+                await WorkspaceModel.updateOne({ _id: workspaceId }, { $pull: { integrations: String(doc._id) } });
+                await IntegrationModel.deleteOne({ _id: doc._id });
+                throw e;
+            }
+            return list();
+        });
     }
 
     return null;

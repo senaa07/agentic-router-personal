@@ -1,5 +1,8 @@
 import z from "zod";
 
+// For the backend, which parses catalogue responses with it but has no zod of its own
+export { z };
+
 // Mongo ObjectId; checked here so a bad id gets a clear message instead of a Mongo CastError
 const objectId = z.string().regex(/^[0-9a-f]{24}$/i, "Invalid id");
 
@@ -230,6 +233,26 @@ export const TrustIntegrationSchema = z.object({
 });
 export type TrustIntegrationSchemaType = z.infer<typeof TrustIntegrationSchema>;
 
+// Browse the MCP registry or the plugin catalogue (the backend fetches; the browser never does)
+export const BrowseMarketplaceSchema = z.object({
+    tab: z.enum(["mcp", "plugins"]),
+    search: z.string().trim().max(200),
+    cursor: z.string().max(500).optional(),
+});
+export type BrowseMarketplaceSchemaType = z.infer<typeof BrowseMarketplaceSchema>;
+
+// Install a registry server: the backend fetches the entry again and builds the config from it
+export const InstallServerSchema = z.object({
+    name: z.string().min(1).max(300), // registry name, e.g. "io.github.x/y"
+    version: z.string().min(1).max(100),
+    choice: z.object({ kind: z.enum(["package", "remote"]), index: z.number().int().min(0).max(50) }),
+    values: z.record(z.string().min(1).max(200), z.string().max(10_000)),
+    label: integrationName, // the name it is saved under
+    trusted: z.boolean(),
+    workspaceId: objectId.optional(), // switch it on here too
+});
+export type InstallServerSchemaType = z.infer<typeof InstallServerSchema>;
+
 // API-key providers. Each agent authenticates with one (claude -> anthropic, codex -> openai)
 export const PROVIDER_IDS = ["anthropic", "openai", "cursor"] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
@@ -359,6 +382,14 @@ export type IncomingMessgageType =
     | {
           type: "test-integration";
           payload: IntegrationIdSchemaType;
+      }
+    | {
+          type: "browse-marketplace";
+          payload: BrowseMarketplaceSchemaType;
+      }
+    | {
+          type: "install-server";
+          payload: InstallServerSchemaType;
       }
     | {
           type: "update-settings";

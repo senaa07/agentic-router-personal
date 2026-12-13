@@ -136,7 +136,7 @@ export class UserManager {
                 type: "error",
                 payload: {
                     message:
-                        "Couldn't load your workspaces. Check the database connection and reload.",
+                        "Couldn't load your workspaces. Check the database connection and restart the backend.",
                 },
             });
         }

@@ -80,7 +80,7 @@ async function holdWorkspace<T>(
     running = "Wait for the running task in this project to finish first.",
 ): Promise<T> {
     // No await from here to the claim: a run can't slip in between
-    if (busyWorkspaces.has(workspaceId)) throw new Error("An undo is in progress. Try again in a moment.");
+    if (busyWorkspaces.has(workspaceId)) throw new Error("This project is busy (an undo or an integration change is in progress). Try again in a moment.");
     if (watch.some((id) => runningSessions.has(id))) throw new Error(running);
     busyWorkspaces.add(workspaceId);
     try {
@@ -360,7 +360,7 @@ export class User {
                 }
                 // Held by an undo or redo (which refuse while we are in runningSessions)
                 if (busyWorkspaces.has(String(workspace._id))) {
-                    return refuse("An undo is in progress. Try again in a moment.");
+                    return refuse("This project is busy (an undo or an integration change is in progress). Try again in a moment.");
                 }
                 // The server decides what can be continued, not the browser
                 const tasks = session.tasks as Task[];
@@ -893,7 +893,7 @@ export class User {
             claimed = data.sessionId;
             const session = await SessionModel.findById(data.sessionId).select("workspace agent");
             if (!session) throw new Error("Session not found. It may have been deleted.");
-            if (busyWorkspaces.has(String(session.workspace))) throw new Error("An undo is in progress. Try again in a moment.");
+            if (busyWorkspaces.has(String(session.workspace))) throw new Error("This project is busy (an undo or an integration change is in progress). Try again in a moment.");
             if (session.agent !== data.agent) {
                 await requireAvailable(data.agent);
                 const r = await SessionModel.updateOne({ _id: data.sessionId }, { $set: { agent: data.agent } });
@@ -919,7 +919,7 @@ export class User {
             claimed = data.sessionId;
             const session = await SessionModel.findById(data.sessionId).select("workspace agent");
             if (!session) throw new Error("Session not found. It may have been deleted.");
-            if (busyWorkspaces.has(String(session.workspace))) throw new Error("An undo is in progress. Try again in a moment.");
+            if (busyWorkspaces.has(String(session.workspace))) throw new Error("This project is busy (an undo or an integration change is in progress). Try again in a moment.");
             // The undo note goes to the new thread too: it has not seen it
             const r = await SessionModel.updateOne({ _id: data.sessionId }, { $unset: { [`threads.${session.agent}`]: "" }, $pull: { noteSeenBy: session.agent } });
             if (r.matchedCount === 0) throw new Error("Session not found. It may have been deleted.");
