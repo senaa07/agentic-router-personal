@@ -91,13 +91,19 @@ export type OutgoingMessageType =
           payload: { sessionId: string; files: string[] };
       }
     | {
+          // Text for the user from a command, as Markdown. Never ends a running task
+          type: "notice";
+          payload: { sessionId: string; title: string; text: string };
+      }
+    | {
           type: "session-renamed";
           payload: { id: string; name: string };
       }
     | {
           // Any failed request. sessionId is set when the request was about a session
           type: "error";
-          payload: { message: string; sessionId?: string };
+          // code "agent-changed": add-message was refused because the session was switched to another provider
+          payload: { message: string; sessionId?: string; code?: "agent-changed" };
       }
     | {
           // Sent once per connection, when the SDK's model list is ready
@@ -295,6 +301,7 @@ export type Task = {
     prompt: string;
     messageId: string;
     continues?: number;
+    command?: "plan" | "code-review"; // continuing the task runs it the same way
     status: "running" | "done" | "interrupted" | "undone";
     reason?: string;
     todos: Todo[];

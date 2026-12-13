@@ -39,6 +39,7 @@ export async function startTask(opts: {
     prompt: string;
     messageId: string;
     continues?: number;
+    command?: Task["command"];
     warn: (message: string) => void;
 }): Promise<TaskRun> {
     const { sessionId, agent } = opts;
@@ -62,6 +63,7 @@ export async function startTask(opts: {
         prompt: opts.prompt,
         messageId: opts.messageId,
         ...(opts.continues && { continues: opts.continues }),
+        ...(opts.command && { command: opts.command }),
         status: "running",
         todos: [],
         startedAt: new Date().toISOString(),

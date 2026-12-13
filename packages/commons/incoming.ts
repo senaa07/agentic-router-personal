@@ -32,13 +32,22 @@ export const AddMessageSchema = z.object({
     model: z.string().trim().min(1).max(100).optional(),
     // SDK permission mode. "default" asks before edits and commands; omitted = "default"
     mode: z.enum(EDIT_MODES).optional(),
-    // Task number of an interrupted task this message continues; the server checks it against the stored session
     // The provider the sender is showing; a mismatch means the session was switched meanwhile
     agent: z.enum(AGENT_IDS).optional(),
+    // Task number of an interrupted task this message continues; the server checks it against the stored session
     continues: z.number().int().positive().optional(),
+    // A read-only command: the server forces plan mode and its own prompt, whatever `mode` says
+    command: z.enum(["plan", "code-review"]).optional(),
 });
 
 export type AddMessageSchemaType = z.infer<typeof AddMessageSchema>;
+
+export const CompactSessionSchema = z.object({ sessionId: objectId });
+export type CompactSessionSchemaType = z.infer<typeof CompactSessionSchema>;
+
+// What /status and /memory show
+export const SessionInfoSchema = z.object({ sessionId: objectId, what: z.enum(["status", "memory"]) });
+export type SessionInfoSchemaType = z.infer<typeof SessionInfoSchema>;
 
 export const SwitchAgentSchema = z.object({
     sessionId: objectId,
@@ -313,4 +322,6 @@ export type IncomingMessgageType =
     | { type: "undo-preview"; payload: UndoSchemaType }
     | { type: "undo"; payload: UndoSchemaType }
     | { type: "redo"; payload: RedoSchemaType }
-    | { type: "switch-agent"; payload: SwitchAgentSchemaType };
+    | { type: "switch-agent"; payload: SwitchAgentSchemaType }
+    | { type: "compact-session"; payload: CompactSessionSchemaType }
+    | { type: "session-info"; payload: SessionInfoSchemaType };

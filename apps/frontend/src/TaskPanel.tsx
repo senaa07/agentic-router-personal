@@ -26,7 +26,7 @@ import {
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 // Same as App.tsx's send; App imports this file, so it can't be shared from there
-function send(socket: WebSocket | null, msg: IncomingMessgageType): boolean {
+export function send(socket: WebSocket | null, msg: IncomingMessgageType): boolean {
     if (socket?.readyState !== WebSocket.OPEN) {
         toast.error("Not connected to the server. Try again once it reconnects.");
         return false;
@@ -62,6 +62,15 @@ export function useTaskMessages(socket: WebSocket | null) {
     return { steps, preview, setPreview, conflict, setConflict };
 }
 
+export type RunOptions = { model?: string; mode: "default" | "acceptEdits" | "plan" }; // what a message from the composer would send
+
+// What the buttons do; the typed /continue, /undo and /redo call the same
+export const continueTask = (socket: WebSocket | null, session: Session, task: Task, runOptions: RunOptions) =>
+    send(socket, { type: "add-message", payload: { sessionId: session.id, message: "Continue", continues: task.n, agent: session.agent, ...runOptions } });
+export const previewUndo = (socket: WebSocket | null, sessionId: string, n: number, step?: number) =>
+    send(socket, { type: "undo-preview", payload: { sessionId, n, ...(step && { step }) } });
+export const redoSession = (socket: WebSocket | null, sessionId: string) => send(socket, { type: "redo", payload: { sessionId } });
+
 const STATUS_VARIANT = {
     running: "secondary",
     done: "outline",
@@ -82,7 +91,7 @@ export function TaskPanel({
     steps?: TaskStep[];
     running: boolean;
     socket: WebSocket | null;
-    runOptions: { model?: string; mode: "default" | "acceptEdits" | "plan" }; // what a message from the composer would send
+    runOptions: RunOptions;
 }) {
     const [open, setOpen] = useState(false);
     const undone = task.status === "undone";
@@ -93,11 +102,7 @@ export function TaskPanel({
     useEffect(() => {
         if (open) send(socket, { type: "list-steps", payload: { sessionId: session.id, n: task.n } });
     }, [open, task.status, task.undoneFrom]);
-    const preview = (step?: number) =>
-        send(socket, {
-            type: "undo-preview",
-            payload: { sessionId: session.id, n: task.n, ...(step && { step }) },
-        });
+    const preview = (step?: number) => previewUndo(socket, session.id, task.n, step);
 
     return (
         <div className="mt-1 ml-auto w-fit max-w-full text-xs text-muted-foreground">
@@ -128,7 +133,7 @@ export function TaskPanel({
                         variant="outline"
                         size="sm"
                         disabled={busy}
-                        onClick={() => send(socket, { type: "add-message", payload: { sessionId: session.id, message: "Continue", continues: task.n, agent: session.agent, ...runOptions } })}
+                        onClick={() => continueTask(socket, session, task, runOptions)}
                     >
                         Continue
                     </Button>
@@ -144,7 +149,7 @@ export function TaskPanel({
                         variant="outline"
                         size="sm"
                         disabled={busy}
-                        onClick={() => send(socket, { type: "redo", payload: { sessionId: session.id } })}
+                        onClick={() => redoSession(socket, session.id)}
                     >
                         Redo
                     </Button>
@@ -266,8 +271,9 @@ export function useAfterMenu() {
             afterMenu.current = open;
         },
         runAfterMenu: (e: Event) => {
-            e.preventDefault(); // don't refocus the trigger
-            afterMenu.current?.();
+            if (!afterMenu.current) return; // nothing queued: focus goes back to the trigger
+            e.preventDefault(); // a dialog follows, so don't refocus the trigger
+            afterMenu.current();
             afterMenu.current = null;
         },
     };
@@ -278,14 +284,16 @@ export function switchLines(from: AgentInfo, to: AgentInfo, mode: string, ran: s
     const effective = (a: AgentInfo) => (a.capabilities.modes.includes(mode as never) ? mode : (a.capabilities.modes[0] ?? "default"));
     const cur = effective(from);
     const asks = (a: AgentInfo) => a.capabilities.modes.includes("default");
+    const loses = asks(from) && !asks(to);
     const only = new Set(ran);
     return [
         only.size === 1 && !only.has(to.id) &&
             `${to.name} will receive a summary of this session and the project memory. It can also open this session's step logs, which include command output.`,
         cur === "default" && !asks(to) && `${to.name} can't ask before each change. It will run in "${modeLabel(effective(to))}" mode.`,
-        // Claude asks before every command in acceptEdits; Codex's sandbox (workspace-write, approvalPolicy never) doesn't
-        cur === "acceptEdits" && asks(from) && !asks(to) &&
+        // Claude asks before every command in default and acceptEdits; Codex's sandbox (workspace-write, approvalPolicy never) doesn't
+        (cur === "acceptEdits" || cur === "default") && loses &&
             `${to.name} runs commands without asking in this mode. Its sandbox limits file changes to the project folder and the project memory.`,
+        cur === "plan" && loses && `${to.name} can run read-only commands without asking in this mode.`,
     ].filter(Boolean) as string[];
 }
 
@@ -297,6 +305,8 @@ export function ProviderPicker({
     running,
     socket,
     modeLabel,
+    request,
+    onRequestDone,
 }: {
     session: Session;
     agents: AgentInfo[];
@@ -304,14 +314,23 @@ export function ProviderPicker({
     running: boolean;
     socket: WebSocket | null;
     modeLabel(mode: string): string;
+    request: AgentInfo["id"] | null; // a typed /switch: handled like a pick from the menu
+    onRequestDone(): void;
 }) {
     const [target, setTarget] = useState<AgentInfo | null>(null);
     const { openAfterMenu, runAfterMenu } = useAfterMenu();
     const trigger = useRef<HTMLButtonElement>(null);
     const current = agents.find((a) => a.id === session.agent);
+    useEffect(() => {
+        const a = agents.find((x) => x.id === request);
+        if (!a || !current) return;
+        onRequestDone();
+        choose(a);
+    }, [request]);
     if (!current) return null;
     const doSwitch = (a: AgentInfo) => send(socket, { type: "switch-agent", payload: { sessionId: session.id, agent: a.id } });
     const lines = (a: AgentInfo) => switchLines(current, a, mode, session.tasks.map((t) => t.agent), modeLabel);
+    const choose = (a: AgentInfo) => (lines(a).length ? setTarget(a) : doSwitch(a));
     return (
         <>
             <DropdownMenu modal={false}>

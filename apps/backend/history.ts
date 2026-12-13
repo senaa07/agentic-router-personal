@@ -18,8 +18,7 @@ async function git(repo: Repo, args: string[], literal = true): Promise<string> 
     return out;
 }
 
-// Like git(), but returns the exit code instead of throwing, and can feed stdin
-async function run(repo: Repo, args: string[], literal = true, input?: string) {
+function gitEnv(repo: Repo, literal: boolean): Record<string, string> {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
         if (v !== undefined && !k.startsWith("GIT_")) env[k] = v;
@@ -38,6 +37,12 @@ async function run(repo: Repo, args: string[], literal = true, input?: string) {
         GIT_COMMITTER_EMAIL: EMAIL,
     });
     if (!literal) delete env.GIT_LITERAL_PATHSPECS; // only for pathspecs with magic like :(exclude)
+    return env;
+}
+
+// Like git(), but returns the exit code instead of throwing, and can feed stdin
+async function run(repo: Repo, args: string[], literal = true, input?: string) {
+    const env = gitEnv(repo, literal);
     if (args[0] === "init") delete env.GIT_WORK_TREE; // git refuses a work tree on a bare init
     // cwd: git resolves paths against it, not against the backend process dir
     const proc = Bun.spawn(["git", ...args], { env, cwd: repo.workTree, stdout: "pipe", stderr: "pipe", stdin: input === undefined ? "ignore" : new TextEncoder().encode(input) });
@@ -265,6 +270,62 @@ async function blocked(root: string, path: string): Promise<boolean> {
     if (!(await onlyEmptyDirs(full))) return true;
     await rm(full, { recursive: true });
     return false;
+}
+
+// What /code-review sends: the diff text and the changed files. A diff past this many characters is dropped, only the list stays.
+export const DIFF_LIMIT = 100_000;
+// Any path part starting with .env: secrets stay out of a prompt. Case-insensitive, at any depth.
+const isEnvPath = (p: string) => p.split("/").some((part) => /^\.env/i.test(part));
+const ENV_EXCLUDE = [":(exclude,icase,glob)**/.env*", ":(exclude,icase,glob)**/.env*/**"];
+
+// Runs a command and reads at most `cap`+1 characters of its output, then kills it, so a huge diff can't fill memory.
+async function capped(cmd: string[], cwd: string, env: Record<string, string>, cap: number) {
+    const proc = Bun.spawn(cmd, { env, cwd, stdout: "pipe", stderr: "ignore", stdin: "ignore" });
+    const decoder = new TextDecoder();
+    let out = "";
+    let cut = false;
+    for await (const chunk of proc.stdout) {
+        out += decoder.decode(chunk, { stream: true });
+        if (out.length > cap) {
+            cut = true;
+            proc.kill();
+            break;
+        }
+    }
+    await proc.exited;
+    return { out, cut, code: proc.exitCode };
+}
+
+// The project's uncommitted changes (staged, unstaged and new files) for a review; null if it isn't a git repo or has no commit.
+// Read-only: explicit argument arrays, no shell, no optional index refresh, and none of the repo's external diff or textconv programs.
+export async function workingDiff(path: string): Promise<{ diff: string; files: string[] } | null> {
+    if (!Bun.which("git")) return null;
+    const env: Record<string, string> = { GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("GIT_")) env[k] = v;
+    const git = (args: string[], cap: number) => capped(["git", "-c", "core.fsmonitor=false", ...args], path, env, cap);
+    if ((await git(["rev-parse", "--verify", "-q", "HEAD"], 1000)).code !== 0) return null;
+    const tracked = ["--no-ext-diff", "--no-textconv", "--relative", "HEAD", "--", ".", ...ENV_EXCLUDE];
+    const names = await git(["diff", "--name-only", "-z", ...tracked], 10_000_000);
+    const untracked = await git(["ls-files", "--others", "--exclude-standard", "-z"], 10_000_000);
+    // ponytail: a list past 10 MB of names is cut, so a project with that many changed files gets a partial list
+    // a name ending in "/" is a nested repo, not a file
+    const added = untracked.out.split("\0").filter((f) => f && !f.endsWith("/") && !isEnvPath(f));
+    const files = [...names.out.split("\0").filter(Boolean), ...added];
+    let diff = (await git(["diff", ...tracked], DIFF_LIMIT)).out;
+    for (const file of added) {
+        if (diff.length > DIFF_LIMIT) break;
+        diff += (await git(["diff", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", file], DIFF_LIMIT)).out; // exit 1 = differs
+    }
+    return { diff: diff.length > DIFF_LIMIT ? diff.slice(0, DIFF_LIMIT + 1) : diff, files };
+}
+
+// The same for two snapshots (a project without git): this session's changes
+export async function snapshotDiff(repo: Repo, from: string, to: string): Promise<{ diff: string; files: string[] }> {
+    const files = (await diff(repo, from, to)).map((f) => f.path).filter((f) => !isEnvPath(f));
+    const env = { ...gitEnv(repo, false), GIT_OPTIONAL_LOCKS: "0" };
+    const args = ["git", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", from, to, "--", ".", ...ENV_EXCLUDE];
+    const { out } = await capped(args, repo.workTree, env, DIFF_LIMIT);
+    return { diff: out.length > DIFF_LIMIT ? out.slice(0, DIFF_LIMIT + 1) : out, files };
 }
 
 export async function dropSession(dir: string, sessionId: string): Promise<void> {

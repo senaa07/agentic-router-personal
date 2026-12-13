@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, rename, symlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openRepo, snapshot, diff, restore, ignoredRemovals, type Repo } from "./history";
+import { openRepo, snapshot, diff, restore, ignoredRemovals, workingDiff, type Repo } from "./history";
 
 let root: string, project: string, dir: string, repo: Repo;
 const sessionId = "s1";
@@ -305,4 +305,24 @@ test("restore brings back a .gitignore whose folder the agent replaced by a file
     expect(await restore(repo, items)).toEqual([]);
     expect(await read("x/.gitignore")).toBe("*.log\n");
     expect(await read("x/y.txt")).toBe("y");
+});
+
+test("workingDiff shows tracked and new files, leaves .env files out, and is null without a commit", async () => {
+    const empty = join(root, "empty");
+    await mkdir(empty);
+    await Bun.spawn(["git", "init", "-q", "."], { cwd: empty }).exited;
+    expect(await workingDiff(empty)).toBeNull(); // a repo with no commit
+    await write("conf/.Env.prod", "SECRET=0\n");
+    await userGit("add", "-A");
+    await userGit("commit", "-qm", "tracked env file");
+    await write("conf/.Env.prod", "SECRET=3\n"); // a tracked change must stay out too
+    await write("a.txt", "two\n");
+    await write("new.txt", "fresh\n");
+    await write(".env.local", "SECRET=1\n");
+    await write("sub/.ENV", "SECRET=2\n");
+    const d = (await workingDiff(project))!;
+    expect(d.files.sort()).toEqual(["a.txt", "new.txt"]);
+    expect(d.diff).toContain("+two");
+    expect(d.diff).toContain("+fresh");
+    expect(d.diff).not.toContain("SECRET");
 });

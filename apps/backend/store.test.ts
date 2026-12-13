@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRepo, snapshot, diff } from "./history";
 import { appendStep, readSteps, writeCheckpoint, planUndo, buildHandoff, type StepLine } from "./store";
-import { continuable, type Task } from "commons/types";
+import { continuable, parseCommand, type Task } from "commons/types";
 
 let dir: string;
 beforeEach(async () => {
@@ -134,4 +134,13 @@ test("continuable is the latest interrupted task nobody continues", () => {
     expect(continuable([t(1, "interrupted"), t(2, "interrupted", 1)])?.n).toBe(2);
     expect(continuable([t(1, "interrupted"), t(2, "done", 1)])).toBeUndefined();
     expect(continuable([t(1, "interrupted"), t(2, "undone", 1)])?.n).toBe(1); // the continuation was undone
+});
+
+test("parseCommand matches only our commands", () => {
+    expect(parseCommand("/code-review auth only")).toEqual({ name: "code-review", arg: "auth only" });
+    expect(parseCommand("  /undo ")).toEqual({ name: "undo", arg: "" });
+    expect(parseCommand("/plan a\nb")).toEqual({ name: "plan", arg: "a\nb" });
+    expect(parseCommand("/planning")).toBeNull();
+    expect(parseCommand("/init")).toBeNull();
+    expect(parseCommand("say /stop")).toBeNull();
 });

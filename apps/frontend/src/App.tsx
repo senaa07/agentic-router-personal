@@ -22,6 +22,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { ProviderPicker, RedoConflictDialog, TaskPanel, UndoDialog, useAfterMenu, useTaskMessages } from "./TaskPanel";
+import { CommandList, runCommand, useCommandMenu, useNotice, useRestoreRefused } from "./CommandMenu";
+import { parseCommand } from "commons/types";
 import {
     Accordion,
     AccordionContent,
@@ -126,6 +128,8 @@ export function App() {
     const activeSession = workspaces
         .flatMap((w) => w.sessions)
         .find((s) => s.id === activeSessionId);
+    // A typed /switch: ProviderPicker handles it like a pick from its menu
+    const [switchRequest, setSwitchRequest] = useState<AgentId | null>(null);
     const [integrations, setIntegrations] = useState<Integration[]>([]);
     const [skillLists, setSkillLists] = useState<Record<string, SkillInfo[]>>(
         {},
@@ -459,6 +463,8 @@ export function App() {
                                     running={!!liveRuns[activeSession.id]}
                                     socket={socket}
                                     modeLabel={(m) => EDIT_MODES.find((e) => e.value === m)?.label ?? m}
+                                    request={switchRequest}
+                                    onRequestDone={() => setSwitchRequest(null)}
                                 />
                             )}
                             <IntegrationsDialog />
@@ -490,6 +496,7 @@ export function App() {
                             setModel={setModel}
                             mode={mode}
                             setMode={setMode}
+                            requestSwitch={setSwitchRequest}
                         />
                     </main>
                 </div>
@@ -2612,6 +2619,7 @@ function Conversation({
     setModel,
     mode,
     setMode,
+    requestSwitch,
 }: {
     sessionId: string | null;
     liveRun?: LiveRun;
@@ -2620,9 +2628,12 @@ function Conversation({
     setModel: (agent: AgentId, model: string) => void;
     mode: EditMode;
     setMode: (mode: EditMode) => void;
+    requestSwitch: (agent: AgentId) => void;
 }) {
     const { workspaces, socket } = useContext(AppContext);
     const [text, setText] = useState("");
+    const remember = useRestoreRefused(socket, setText);
+    const { notice, closeNotice } = useNotice(socket);
     const { steps, preview, setPreview, conflict, setConflict } = useTaskMessages(socket);
     const session = workspaces
         .flatMap((w) => w.sessions)
@@ -2644,6 +2655,8 @@ function Conversation({
     const effectiveMode: EditMode = supportedModes.includes(mode)
         ? mode
         : (supportedModes[0] ?? "default");
+
+    const menu = useCommandMenu(text, setText, !!liveRun);
 
     // Follow new text as it streams, unless the user scrolled up to read
     const listRef = useRef<HTMLDivElement>(null);
@@ -2861,10 +2874,27 @@ function Conversation({
                 )}
             </div>
             <form
-                className="flex gap-2 border-t p-3"
+                className="relative flex gap-2 border-t p-3"
                 onSubmit={(e) => {
                     e.preventDefault();
-                    if (!text.trim() || liveRun) return;
+                    if (!text.trim()) return;
+                    // A command of ours is handled here; any other text goes to the agent as typed
+                    const handled = runCommand(text, {
+                        socket,
+                        session,
+                        agents,
+                        running: !!liveRun,
+                        runOptions: { model: selected && selected.value !== "default" ? selected.value : undefined, mode: effectiveMode },
+                        requestSwitch,
+                    });
+                    if (handled !== "send") {
+                        if (handled) {
+                            remember(text);
+                            setText("");
+                        }
+                        return;
+                    }
+                    if (liveRun) return;
                     const sent = send(socket, {
                         type: "add-message",
                         payload: {
@@ -2879,9 +2909,13 @@ function Conversation({
                             mode: effectiveMode,
                         },
                     });
-                    if (sent) setText("");
+                    if (sent) {
+                        remember(text);
+                        setText("");
+                    }
                 }}
             >
+                {menu.open && <CommandList matches={menu.matches} active={menu.active} onPick={menu.pick} />}
                 {/* Typing stays enabled during a run; only sending waits (the server allows one run per session).
                     Multi-line so dropped Markdown prompts keep their line breaks; Enter sends, Shift+Enter is a newline */}
                 <Textarea
@@ -2890,12 +2924,14 @@ function Conversation({
                     className="max-h-48 min-h-9 resize-none py-1.5"
                     placeholder={
                         liveRun
-                            ? "Agent is working... you can send when it finishes"
-                            : "Send a message..."
+                            ? "Agent is working... you can send when it finishes, or type /stop"
+                            : "Send a message... or type / for commands"
                     }
                     value={text}
                     onChange={(e) => setText(e.target.value)}
+                    {...menu.inputProps}
                     onKeyDown={(e) => {
+                        if (menu.onKeyDown(e)) return;
                         if (
                             e.key === "Enter" &&
                             !e.shiftKey &&
@@ -2972,10 +3008,18 @@ function Conversation({
                         ))}
                     </SelectContent>
                 </Select>
-                <Button type="submit" disabled={!text.trim() || !!liveRun}>
+                <Button type="submit" disabled={!text.trim() || (!!liveRun && parseCommand(text)?.name !== "stop")}>
                     Send
                 </Button>
             </form>
+            <Dialog open={!!notice} onOpenChange={(open) => !open && closeNotice()}>
+                <DialogContent aria-describedby={undefined} className="flex max-h-[80vh] flex-col">
+                    <DialogHeader>
+                        <DialogTitle>{notice?.title}</DialogTitle>
+                    </DialogHeader>
+                    <div className="min-h-0 overflow-y-auto">{notice && <ReplyText text={notice.text} />}</div>
+                </DialogContent>
+            </Dialog>
             <RedoConflictDialog
                 conflict={conflict?.sessionId === session.id ? conflict : null}
                 onClose={() => setConflict(null)}

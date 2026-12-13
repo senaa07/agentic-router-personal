@@ -22,7 +22,10 @@ import {
     UndoSchema,
     RedoSchema,
     SwitchAgentSchema,
+    CompactSessionSchema,
+    SessionInfoSchema,
     continuable,
+    parseCommand,
     type AgentId,
     type Integration,
     type IntegrationConfig,
@@ -52,9 +55,9 @@ import {
     toClientSettings,
     updateSettings,
 } from "./settings";
-import { buildContext, buildHandoff, dirsFor, readSteps } from "./store";
-import { dropSession } from "./history";
-import { listPaths, listSteps, previewUndo, redo, sessionState, startTask, undo, type TaskRun } from "./tasks";
+import { buildContext, buildHandoff, dirsFor, readMemoryFiles, readSteps } from "./store";
+import { DIFF_LIMIT, dropSession, openRepo, snapshot, snapshotDiff, workingDiff } from "./history";
+import { listPaths, listSteps, previewUndo, redo, sessionState, startTask, undo, type StoredTask, type TaskRun } from "./tasks";
 
 type IntegrationDoc = {
     _id: unknown;
@@ -200,6 +203,33 @@ function originalPrompt(chain: Task[], conversation: Message[]): { prompt: strin
     return { prompt: chain[chain.length - 1]!.prompt, added };
 }
 
+// What the user typed after the command; a message without the command word counts as the argument itself
+const argOf = (message: string, command: string) => {
+    const p = parseCommand(message);
+    return p?.name === command ? p.arg : message.trim();
+};
+
+const planPrompt = (task: string) =>
+    `Make a plan for this task. Change no files and run no commands. Write the complete plan: the steps, the files involved and the risks. Then stop.\n\nTask: ${task}`;
+
+const REVIEW_PROMPT =
+    "Review these uncommitted changes. Change no files. Report real problems only: bugs, security, data loss, broken behavior. For each: file and line, what goes wrong, and a fix, most serious first. Read surrounding files when you need context. If you find nothing, say so.";
+
+function reviewPrompt(focus: string, found: { diff: string; files: string[] }): string {
+    const big = found.diff.length > DIFF_LIMIT;
+    // ponytail: 300 names at most; the agent can list the rest itself
+    const list = `${found.files.slice(0, 300).join("\n")}${found.files.length > 300 ? `\nand ${found.files.length - 300} more` : ""}`;
+    return (
+        REVIEW_PROMPT +
+        (focus ? `\n\nFocus on: ${focus}` : "") +
+        "\n\n" +
+        (big ? `The diff is too large to include. Read these files:\n${list}` : found.diff.trim() ? found.diff : `The changes have no text diff. Changed files:\n${list}`)
+    );
+}
+
+// Text for a code span: one line, no backticks
+const inline = (s: string, max = 200) => "`" + s.replace(/\s+/g, " ").replace(/`/g, "'").trim().slice(0, max) + "`";
+
 // A damaged document (e.g. threads: null) counts as empty
 const plainRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
@@ -301,9 +331,9 @@ export class User {
                 throw invalid(msg.type, error);
             }
 
-            // A refused Continue comes back without a sessionId: with one the UI would end a task that is running
+            // A refused Continue or command comes back without a sessionId: with one the UI would end a task that is running
             const refuse = (text: string): OutgoingMessageType => {
-                if (!data.continues) throw new Error(text);
+                if (!data.continues && !data.command) throw new Error(text);
                 return { type: "error", payload: { message: text } };
             };
             if (runningSessions.has(data.sessionId)) {
@@ -328,7 +358,7 @@ export class User {
                     await this.sendSessionState(data.sessionId);
                     return {
                         type: "error",
-                        payload: { message: `This session now uses ${getAdapter(agent).name}. Check the mode and send again.` },
+                        payload: { message: `This session now uses ${getAdapter(agent).name}. Check the mode and send again.`, code: "agent-changed" },
                     };
                 }
 
@@ -353,6 +383,16 @@ export class User {
                 if (data.continues && (!continued || continuable(tasks)?.n !== continued.n)) {
                     return refuse("That task can't be continued.");
                 }
+                // Continuing runs the same command again, so an interrupted review or plan never turns into edits
+                if (continued && data.command && data.command !== continued.command) {
+                    return refuse("That task can't be continued with a different command.");
+                }
+                const command = continued ? continued.command : data.command;
+                if (command && !adapter.capabilities.modes.includes("plan")) {
+                    return refuse(`${adapter.name} can't run /${command}: it has no read-only mode.`);
+                }
+                // The server decides: whatever mode the browser sent, a command never edits
+                const mode: EditMode = command ? "plan" : (data.mode ?? "default");
                 // Without this agents fail with misleading errors (Claude: "binary failed to launch (ENOENT)")
                 const folder = await stat(workspace.path).catch(() => null);
                 if (!folder?.isDirectory()) {
@@ -367,14 +407,30 @@ export class User {
                         `${unsafe} Remove this workspace and add a project folder.`,
                     );
                 }
+                // What the agent is asked, before a task starts: "no changes" must not leave a task behind
+                const chain = continued && chainOf(tasks, continued);
+                const original = chain && originalPrompt(chain, session.conversation as Message[]);
+                let commandPrompt: string | undefined;
+                if (command === "plan") {
+                    const task = argOf(original?.prompt ?? data.message, "plan");
+                    if (!task) throw new Error("Give the plan a task: /plan <task>");
+                    commandPrompt = planPrompt(task);
+                } else if (command === "code-review") {
+                    const found = await this.reviewDiff(session, workspace);
+                    if (!found) throw new Error("There are no uncommitted changes to review.");
+                    commandPrompt = reviewPrompt(argOf(original?.prompt ?? data.message, "code-review"), found);
+                }
+                if (commandPrompt && continued) {
+                    // what the user added to the continuation, besides the default "Continue"
+                    const added = [...original!.added, data.message === "Continue" ? "" : data.message].filter(Boolean);
+                    commandPrompt += added.map((text) => `\n\nThe user added: ${text}`).join("");
+                }
                 const integrations = await IntegrationModel.find({
                     _id: { $in: session.integrations },
                 });
                 const settings = await getSettings();
 
                 // A continued task keeps the first task's prompt, so lists don't show "Continue" over and over
-                const chain = continued && chainOf(tasks, continued);
-                const original = chain && originalPrompt(chain, session.conversation as Message[]);
                 const message = {
                     id: crypto.randomUUID(),
                     role: "user" as const,
@@ -392,6 +448,7 @@ export class User {
                     prompt: original?.prompt ?? data.message,
                     messageId: message.id,
                     continues: continued?.n,
+                    command,
                     // No sessionId: the UI would take it as the end of the running task
                     warn: (text) =>
                         this.sendMessage({
@@ -433,28 +490,29 @@ export class User {
                 let reply: Message;
                 let note: string | undefined;
                 const started = { value: false };
+                let planned: string | undefined;
                 try {
                     // Built from the session as it was before this message's task was added
                     const memoryDir = await realPath(run.dirs.memory);
                     // Each provider is told once; see markDelivered
                     const told = Array.isArray(session.noteSeenBy) ? session.noteSeenBy : [];
                     note = session.pendingNote && !told.includes(agent) ? session.pendingNote : undefined;
-                    const context = await this.contextFor(session, agent, run.dirs, memoryDir, note, data.mode === "plan", chain);
+                    const context = await this.contextFor(session, agent, run.dirs, memoryDir, note, mode === "plan", chain);
                     reply = await this.runAgent(
                         adapter,
                         data.sessionId,
                         run,
                         {
-                            prompt: continued
+                            prompt: commandPrompt ?? (continued
                                 ? `Continue this interrupted task from where it stopped: ${original!.prompt}` +
                                   original!.added.map((text) => `\n\nThe user added: ${text}`).join("") +
                                   (continued.reason ? `\n\nIt stopped because: ${continued.reason}` : "") +
                                   (data.message === "Continue" ? "" : `\n\n${data.message}`)
-                                : data.message,
+                                : data.message),
                             cwd: workspace.path,
                             resume: session.threads?.[agent] ?? undefined,
                             model: data.model,
-                            mode: data.mode ?? "default",
+                            mode,
                             // empty = every discovered skill (the agent's default)
                             skills: session.skills.length
                                 ? session.skills
@@ -470,9 +528,12 @@ export class User {
                             context,
                             memoryDir,
                             started,
+                            // /plan records the plan and stops; a review has no plan to keep
+                            onPlan: command === "plan" ? (plan) => void (planned = plan.trim()) : command ? () => {} : undefined,
                         },
                         controller,
                     );
+                    if (command === "plan") reply = await this.savePlan(reply, planned, run, agent);
                 } catch (e) {
                     // runAgent shouldn't throw; the task must still be closed if it does
                     console.error("runAgent failed:", e);
@@ -522,6 +583,10 @@ export class User {
             }
         } else if (msg.type === "switch-agent") {
             return this.switchAgent(msg);
+        } else if (msg.type === "compact-session") {
+            return this.compactSession(msg);
+        } else if (msg.type === "session-info") {
+            return this.sessionInfo(msg);
         } else if (msg.type === "delete-workspace") {
             const { success, data, error } = DeleteWorkspaceSchema.safeParse(
                 msg.payload,
@@ -936,6 +1001,104 @@ export class User {
         }
     }
 
+    // Same checks as switch-agent. The next run has no thread, so contextFor gives it the memory and the full handoff.
+    private async compactSession(msg: Extract<IncomingMessgageType, { type: "compact-session" }>): Promise<OutgoingMessageType> {
+        let claimed: string | undefined;
+        try {
+            const { success, data, error } = CompactSessionSchema.safeParse(msg.payload);
+            if (!success) throw invalid(msg.type, error);
+            if (runningSessions.has(data.sessionId)) throw new Error("Stop the running task before compacting.");
+            runningSessions.set(data.sessionId, new AbortController());
+            claimed = data.sessionId;
+            const session = await SessionModel.findById(data.sessionId).select("workspace agent");
+            if (!session) throw new Error("Session not found. It may have been deleted.");
+            if (busyWorkspaces.has(String(session.workspace))) throw new Error("An undo is in progress. Try again in a moment.");
+            // The undo note goes to the new thread too: it has not seen it
+            const r = await SessionModel.updateOne({ _id: data.sessionId }, { $unset: { [`threads.${session.agent}`]: "" }, $pull: { noteSeenBy: session.agent } });
+            if (r.matchedCount === 0) throw new Error("Session not found. It may have been deleted.");
+            return {
+                type: "notice",
+                payload: { sessionId: data.sessionId, title: "Compact", text: "Started a fresh thread. The next message carries the project memory and a summary." },
+            };
+        } catch (e) {
+            console.error("compact-session failed:", e);
+            return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
+        } finally {
+            if (claimed) runningSessions.delete(claimed);
+        }
+    }
+
+    // /status and /memory: read-only, from this session's files and this project's memory folder. Errors carry no sessionId.
+    private async sessionInfo(msg: Extract<IncomingMessgageType, { type: "session-info" }>): Promise<OutgoingMessageType> {
+        try {
+            const { success, data, error } = SessionInfoSchema.safeParse(msg.payload);
+            if (!success) throw invalid(msg.type, error);
+            const session = await SessionModel.findById(data.sessionId).select("workspace agent tasks");
+            const workspace = session && (await WorkspaceModel.findById(session.workspace));
+            if (!session || !workspace) throw new Error("Session not found. It may have been deleted.");
+            const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, data.sessionId);
+            const sessionId = data.sessionId;
+            if (data.what === "memory") {
+                const files = await readMemoryFiles(dirs.memory);
+                const text = files.map((f) => `## ${f.name}\n\n${f.text}${f.cut ? "\n\n(cut here)" : ""}`).join("\n\n");
+                return { type: "notice", payload: { sessionId, title: "Project memory", text: text || "No memory files yet." } };
+            }
+            const tasks = session.tasks as Task[];
+            const lines = [`**Provider:** ${getAdapter(session.agent as AgentId).name}`];
+            const last = tasks[tasks.length - 1];
+            if (!last) lines.push("No tasks yet.");
+            else {
+                lines.push(`**Task ${last.n}:** ${last.status}${last.reason ? ` (${inline(last.reason)})` : ""}`, inline(last.prompt));
+                const done = last.todos.filter((t) => t.done).length;
+                if (last.todos.length) lines.push(`**Progress:** ${done} of ${last.todos.length} todos`, ...last.todos.slice(0, 20).map((t) => `- [${t.done ? "x" : " "}] ${inline(t.text, 120)}`));
+            }
+            const changed = new Map<string, { added: number; removed: number }>();
+            for (const t of tasks.filter((t) => t.status !== "undone")) {
+                for (const step of await readSteps(dirs.session, t).catch(() => [])) {
+                    for (const f of step.files) {
+                        const c = changed.get(f.path) ?? { added: 0, removed: 0 };
+                        changed.set(f.path, { added: c.added + f.added, removed: c.removed + f.removed });
+                    }
+                }
+            }
+            lines.push(`**Files changed this session:** ${changed.size || "none"}`);
+            // ponytail: 50 files at most
+            for (const [f, c] of [...changed].slice(0, 50)) lines.push(`- ${inline(f, 120)} +${c.added} -${c.removed}`);
+            if (changed.size > 50) lines.push(`- and ${changed.size - 50} more`);
+            return { type: "notice", payload: { sessionId, title: "Status", text: lines.join("\n\n").replace(/\n\n(- )/g, "\n$1") } };
+        } catch (e) {
+            console.error("session-info failed:", e);
+            return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
+        }
+    }
+
+    // The diff for /code-review: the project's uncommitted changes, or without git this session's changes since its first task
+    private async reviewDiff(session: { tasks: unknown[]; _id: unknown }, workspace: { _id: unknown; name: string; path: string }) {
+        const found = await workingDiff(workspace.path);
+        if (found) return found.diff.trim() || found.files.length ? found : null;
+        const base = (session.tasks as StoredTask[])[0]?.base;
+        if (!base) return null;
+        const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, String(session._id));
+        const repo = await openRepo(dirs.history, await realPath(workspace.path), String(session._id));
+        const changes = await snapshotDiff(repo, base, await snapshot(repo));
+        return changes.diff.trim() || changes.files.length ? changes : null;
+    }
+
+    // /plan: the plan goes to <agent>/<n>.plan.md and is the chat reply. Claude may record no text (ExitPlanMode without a plan), then the reply is the plan.
+    private async savePlan(reply: Message, planned: string | undefined, run: TaskRun, agent: AgentId): Promise<Message> {
+        if (reply.role !== "assistant") return reply;
+        const ok = reply.payload.type === "result";
+        const plan = planned || (ok ? reply.payload.message.trim() : "");
+        if (!plan) return reply;
+        try {
+            await mkdir(join(run.dirs.session, agent), { recursive: true, mode: 0o700 });
+            await writeFile(join(run.dirs.session, agent, `${String(run.n).padStart(3, "0")}.plan.md`), plan + "\n", { mode: 0o600 });
+        } catch (e) {
+            console.error("Couldn't save the plan:", e);
+        }
+        return planned && ok ? { ...reply, payload: { ...reply.payload, message: planned } } : reply;
+    }
+
     // Errors come back without a sessionId: with one the UI would end that session's running task
     private async handleUndoMessage(
         msg: Extract<IncomingMessgageType, { type: "list-steps" | "undo-preview" | "undo" | "redo" }>,
@@ -1114,6 +1277,7 @@ export class User {
             limits: { maxTurns?: number; maxBudgetUsd?: number };
             context?: string;
             memoryDir: string; // canonical
+            onPlan?: (plan: string) => void;
             started: { value: boolean }; // set when adapter.run was really called
         },
         controller: AbortController,
@@ -1133,6 +1297,7 @@ export class User {
             readOnlyRoots,
             writableRoots: [opts.memoryDir],
             mode: opts.mode,
+            onPlan: opts.onPlan,
             trustedServers: new Set(
                 opts.integrations.filter((i) => i.trusted).map((i) => i.name),
             ),
