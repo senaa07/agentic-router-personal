@@ -1,22 +1,26 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { chmod, lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import type { RunIntegration } from "./adapters";
 import { ROOT } from "./store";
 
 // Writes a project's switched-on MCP servers to <project>/.cursor/mcp.json for the Cursor editor.
 // Nothing secret goes in that file: stdio env values go to a mode-600 env file next to the app's data,
 // header values are ${env:NAME} references, OAuth servers are just their URL (Cursor signs in itself).
+// The file is edited by splicing: only our own entries change, every other byte stays as it was.
 
+// `id` names the project's folder of env files and state (see projectKey); one project folder = one sync
 export type CursorWorkspace = { id: string; path: string; cursorServers: string[] };
 export type CursorResult = { written: string[]; problems: string[]; envVars: string[] };
 type Entry = Record<string, unknown>;
-type State = { hashes: Record<string, string>; createdFile?: boolean; createdDir?: boolean };
+type State = { hashes: Record<string, string[]>; envKept: string[]; createdFile?: boolean; createdDir?: boolean; corrupt?: boolean };
 
-const hashOf = (e: unknown) => createHash("sha256").update(JSON.stringify(e)).digest("hex");
+const sha = (s: string, n = 64) => createHash("sha256").update(s).digest("hex").slice(0, n);
+const hashOf = (e: unknown) => sha(JSON.stringify(e));
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const noEntry = (e: unknown) => (e as NodeJS.ErrnoException)?.code === "ENOENT";
 const tmpName = (base: string) => `.${base}.agenticrouter-${randomUUID()}.tmp`;
+export const projectKey = (realPath: string) => sha(realPath, 16);
 
 // A value that survives a dotenv parser: single quotes keep everything literal; otherwise double quotes
 // (unless there's a "\n" sequence they'd expand) or backticks. null = can't be written safely.
@@ -28,138 +32,342 @@ export function dotenvValue(v: string): string | null {
     return null;
 }
 
-const varPart = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+// A hand-added server whose argument or address looks like it holds a key (the file would show it)
+const KEYISH = /key|token|secret|passw|auth/i;
+export function looksSecret(c: { kind: string; args?: string[]; url?: string }): boolean {
+    if (c.kind === "stdio") {
+        const args = c.args ?? [];
+        return args.some((a, i) => {
+            const eq = a.indexOf("=");
+            if (eq > 0 && eq < a.length - 1 && KEYISH.test(a.slice(0, eq))) return true; // --api-key=v, TOKEN=v
+            return /^--?[\w.-]+$/.test(a) && KEYISH.test(a) && i + 1 < args.length && !args[i + 1]!.startsWith("-"); // --token v
+        });
+    }
+    try {
+        const u = new URL(c.url ?? "");
+        return !!u.username || !!u.password || [...u.searchParams].some(([k, v]) => KEYISH.test(k) && v !== "");
+    } catch {
+        return true;
+    }
+}
 
+const varPart = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 type Planned = { entry: Entry; env?: string }; // env: the env file's text
 
-// What would be written for each server, and why the others aren't. Names and variable names only, never values.
-function plan(servers: RunIntegration[], oauth: Set<string>, problems: string[], envVars: string[], envFile: (name: string) => string) {
+// What would be written for each server, and why the others aren't. Names and variable names only, never
+// values. One bad server never stops the others.
+function plan(servers: RunIntegration[], oauth: Set<string>, problems: string[], envVars: string[], envPath: (name: string) => string) {
     const out = new Map<string, Planned>();
-    const taken = new Set<string>();
     for (const s of [...servers].sort((a, b) => a.name.localeCompare(b.name))) {
         const c = s.config;
         if (c.kind === "plugin") continue;
         const skip = (why: string) => void problems.push(`${s.name}: not written to Cursor, ${why}.`);
-        const all = c.kind === "stdio" ? [c.command, ...c.args, ...Object.values(c.env)] : [c.url, ...Object.values(c.headers ?? {})];
-        if (all.some((x) => x.includes("${"))) skip("it contains \"${\", which Cursor would read as a variable");
-        else if (c.kind === "stdio" && c.secretArgs) skip("its arguments hold a secret, and the file would show it");
-        else if (c.kind !== "stdio" && c.secretUrl) skip("its address holds a secret, and the file would show it");
-        else if (c.kind === "stdio") {
-            const lines: string[] = [];
-            const bad = Object.entries(c.env ?? {}).find(([k, v]) => {
-                const q = /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? dotenvValue(v) : null;
-                if (q !== null) lines.push(`${k}=${q}`);
-                return q === null;
-            });
-            if (bad) skip(`the value of ${bad[0].slice(0, 60)} can't be put in an env file safely`);
-            else out.set(s.name, { entry: { command: c.command, args: c.args, ...(lines.length ? { envFile: envFile(s.name) } : {}) }, env: lines.length ? lines.join("\n") + "\n" : undefined });
-        } else if (oauth.has(s.name)) out.set(s.name, { entry: { url: c.url } });
-        else {
-            const headers: Record<string, string> = {};
-            const names: string[] = [];
-            for (const h of Object.keys(c.headers ?? {}).sort()) {
-                let n = `AGENTICROUTER_${varPart(s.name)}_${varPart(h)}`;
-                for (let i = 2; taken.has(n); i++) n = `AGENTICROUTER_${varPart(s.name)}_${varPart(h)}_${i}`;
-                taken.add(n);
-                names.push(n);
-                headers[h] = `\${env:${n}}`;
+        try {
+            const env = c.kind === "stdio" ? c.env ?? {} : {};
+            const headers = c.kind === "stdio" ? {} : c.headers ?? {};
+            const all = c.kind === "stdio" ? [c.command, ...(c.args ?? []), ...Object.values(env)] : [c.url, ...Object.values(headers)];
+            if (all.some((x) => x.includes("${"))) skip("it contains \"${\", which Cursor would read as a variable");
+            else if (c.kind === "stdio" && (c.secretArgs || looksSecret(c))) skip("its arguments hold a secret, and the file would show it");
+            else if (c.kind !== "stdio" && (c.secretUrl || looksSecret(c))) skip("its address holds a secret, and the file would show it");
+            else if (c.kind === "stdio") {
+                const lines: string[] = [];
+                const bad = Object.entries(env).find(([k, v]) => {
+                    const q = /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? dotenvValue(v) : null;
+                    if (q !== null) lines.push(`${k}=${q}`);
+                    return q === null;
+                });
+                if (bad) skip(`the value of ${bad[0].slice(0, 60)} can't be put in an env file safely`);
+                else out.set(s.name, { entry: { command: c.command, args: c.args ?? [], ...(lines.length ? { envFile: envPath(s.name) } : {}) }, env: lines.length ? lines.join("\n") + "\n" : undefined });
+            } else if (oauth.has(s.name)) {
+                out.set(s.name, { entry: { url: c.url } });
+                if (Object.keys(headers).length) problems.push(`${s.name}: its other headers weren't written to Cursor, which signs in by itself.`);
+            } else {
+                const refs: Record<string, string> = {};
+                for (const h of Object.keys(headers).sort()) {
+                    // The hash keeps a name from ever moving to another server when others come and go
+                    const n = `AGENTICROUTER_${varPart(s.name)}_${varPart(h)}_${sha(`${s.name}\0${h}`, 6).toUpperCase()}`;
+                    envVars.push(n);
+                    refs[h] = `\${env:${n}}`;
+                }
+                out.set(s.name, { entry: { url: c.url, ...(Object.keys(refs).length ? { headers: refs } : {}) } });
             }
-            envVars.push(...names);
-            out.set(s.name, { entry: { url: c.url, ...(names.length ? { headers } : {}) } });
+        } catch (e) {
+            console.error(`Cursor entry for a server couldn't be built: ${(e as Error).name}`);
+            skip("its saved settings couldn't be read");
         }
     }
     return out;
 }
 
-async function atomicWrite(path: string, data: string, mode: number) {
-    const tmp = join(dirname(path), tmpName(path.slice(dirname(path).length + 1)));
+// ---- A small scanner over text that is already known to be valid JSON ----
+
+type Member = { key: string; ks: number; vs: number; ve: number }; // key start, value start, value end
+const skipWs = (t: string, i: number) => {
+    while (i < t.length && " \t\r\n".includes(t[i]!)) i++;
+    return i;
+};
+const stringEnd = (t: string, i: number) => {
+    for (i++; t[i] !== '"'; i += t[i] === "\\" ? 2 : 1);
+    return i + 1;
+};
+function valueEnd(t: string, i: number): number {
+    if (t[i] === '"') return stringEnd(t, i);
+    if (t[i] !== "{" && t[i] !== "[") {
+        while (i < t.length && !",}] \t\r\n".includes(t[i]!)) i++;
+        return i;
+    }
+    for (let depth = 0; i < t.length; i++) {
+        const c = t[i]!;
+        if (c === '"') i = stringEnd(t, i) - 1;
+        else if (c === "{" || c === "[") depth++;
+        else if ((c === "}" || c === "]") && --depth === 0) return i + 1;
+    }
+    return i;
+}
+// The members of the object that opens at `open`, and where it closes
+function members(t: string, open: number): { ms: Member[]; close: number } {
+    const ms: Member[] = [];
+    let i = skipWs(t, open + 1);
+    while (t[i] !== "}") {
+        const ks = i;
+        const key = JSON.parse(t.slice(ks, valueEnd(t, ks))) as string;
+        const vs = skipWs(t, skipWs(t, valueEnd(t, ks)) + 1);
+        const ve = valueEnd(t, vs);
+        ms.push({ key, ks, vs, ve });
+        i = skipWs(t, ve);
+        if (t[i] === ",") i = skipWs(t, i + 1);
+    }
+    return { ms, close: i };
+}
+// The whitespace in front of `pos` on its own line, or null if something else is on that line
+const lineIndent = (t: string, pos: number) => {
+    const s = t.slice(t.lastIndexOf("\n", pos - 1) + 1, pos);
+    return /^[ \t]*$/.test(s) ? s : null;
+};
+
+type Style = { eol: string; indent: string | null; step: string }; // indent null = compact
+const render = (entry: unknown, st: Style) => (st.indent === null ? JSON.stringify(entry) : JSON.stringify(entry, null, st.step).split("\n").join(st.eol + st.indent));
+// An object holding these entries; `keyIndent` is where the key that holds it starts
+function fresh(items: [string, Entry][], st: Style, keyIndent: string) {
+    const inner = st.indent === null ? null : keyIndent + st.step;
+    const s = { ...st, indent: inner };
+    const rows = items.map(([n, e]) => `${JSON.stringify(n)}:${inner === null ? "" : " "}${render(e, s)}`);
+    return inner === null ? `{${rows.join(",")}}` : `{${st.eol}${rows.map((r) => inner + r).join(`,${st.eol}`)}${st.eol}${keyIndent}}`;
+}
+
+type Edit = { s: number; e: number; text: string };
+type Spliced = { text: string; changed: boolean; written: string[]; hashes: Record<string, string>; keepEnv: string[]; empty: boolean };
+const INVALID = ".cursor/mcp.json isn't a valid JSON object (comments aren't allowed), so it was left as it is.";
+
+// Our entries inserted, replaced or cut in the file's text; everything else is copied as it is.
+// null = the file can't be edited safely (the reason is in `problems`).
+function splice(text: string | null, ws: CursorWorkspace, want: Map<string, Planned>, state: State, problems: string[]): Spliced | null {
+    const refuse = (why: string) => (problems.push(why), null);
+    const eol = text?.includes("\r\n") ? "\r\n" : "\n";
+    const t = text ?? "";
+    let old: Record<string, unknown> = {};
+    let rootMs: Member[] = [];
+    let open = 0;
+    let close = 0;
+    if (text !== null) {
+        let v: unknown;
+        try {
+            v = JSON.parse(text);
+        } catch {}
+        if (!isObject(v)) return refuse(INVALID);
+        old = v;
+        open = skipWs(t, 0);
+        ({ ms: rootMs, close } = members(t, open));
+    }
+    const found = rootMs.filter((m) => m.key === "mcpServers");
+    if (found.length > 1) return refuse('.cursor/mcp.json has two "mcpServers" keys, so it was left as it is.');
+    const mcp = found[0];
+    if (mcp && t[mcp.vs] !== "{") return refuse('"mcpServers" in .cursor/mcp.json isn\'t an object, so the file was left as it is.');
+    const { ms: sm, close: sClose } = mcp ? members(t, mcp.vs) : { ms: [] as Member[], close: -1 };
+    const names = new Set([...ws.cursorServers.filter((n) => Object.hasOwn(state.hashes, n)), ...state.envKept, ...want.keys()]);
+    for (const n of names) if (sm.filter((m) => m.key === n).length > 1) return refuse(`.cursor/mcp.json has two entries named ${n}, so it was left as it is.`);
+
+    const keyIndent = mcp ? lineIndent(t, mcp.ks) : null;
+    const memberIndent = sm[0] ? lineIndent(t, sm[0].ks) : null;
+    const pretty = mcp ? (sm[0] ? memberIndent !== null : keyIndent !== null) : rootMs[0] ? lineIndent(t, rootMs[0].ks) !== null : true;
+    const step = memberIndent !== null && keyIndent !== null && memberIndent.length > keyIndent.length && memberIndent.startsWith(keyIndent) ? memberIndent.slice(keyIndent.length) : keyIndent || "  ";
+
+    const edits: Edit[] = [];
+    const written: string[] = [];
+    const hashes: Record<string, string> = {};
+    const keepEnv: string[] = [];
+    const adds: [string, Entry][] = [];
+    const gone = new Set<Member>();
+    for (const n of names) {
+        const m = sm.find((x) => x.key === n);
+        const cur: unknown = m ? JSON.parse(t.slice(m.vs, m.ve)) : undefined;
+        const was = ws.cursorServers.includes(n) && Object.hasOwn(state.hashes, n);
+        const owned = !!m && was && state.hashes[n]!.includes(hashOf(cur));
+        const next = want.get(n);
+        if (m && !owned && (was || state.envKept.includes(n))) {
+            if (was) problems.push(`${n}: you changed its entry in .cursor/mcp.json, so the app no longer manages it.`);
+            if (next?.env && isObject(cur) && cur.envFile === next.entry.envFile) keepEnv.push(n); // its env file stays up to date
+        } else if (next && (!m || owned)) {
+            written.push(n);
+            hashes[n] = hashOf(next.entry);
+            if (!m) adds.push([n, next.entry]);
+            else if (hashOf(cur) !== hashes[n]) edits.push({ s: m.vs, e: m.ve, text: render(next.entry, { eol, indent: lineIndent(t, m.ks), step }) });
+        } else if (next && m) problems.push(`${n}: .cursor/mcp.json already has an entry with this name that the app didn't write. It was left as it is.`);
+        else if (owned) gone.add(m);
+    }
+    return finish(text, t, old, { eol, pretty, step, keyIndent, memberIndent }, { sm, sClose, mcp, rootMs, open, close }, { edits, written, hashes, keepEnv, adds, gone }, problems);
+}
+
+type Layout = { eol: string; pretty: boolean; step: string; keyIndent: string | null; memberIndent: string | null };
+type Where = { sm: Member[]; sClose: number; mcp: Member | undefined; rootMs: Member[]; open: number; close: number };
+type Plan = { edits: Edit[]; written: string[]; hashes: Record<string, string>; keepEnv: string[]; adds: [string, Entry][]; gone: Set<Member> };
+
+// Turns what was decided into edits, applies them, and checks the result is what was meant
+function finish(text: string | null, t: string, old: Record<string, unknown>, l: Layout, w: Where, p: Plan, problems: string[]): Spliced | null {
+    const { eol, step } = l;
+    const { sm, sClose, mcp } = w;
+    const edits = [...p.edits];
+    const st = (indent: string | null): Style => ({ eol, indent, step });
+    const keep = sm.filter((m) => !p.gone.has(m));
+    if (mcp && !keep.length && (p.gone.size || p.adds.length)) {
+        edits.push(p.adds.length ? { s: mcp.vs, e: sClose + 1, text: fresh(p.adds, st(l.pretty ? "" : null), l.keyIndent ?? "") } : { s: mcp.vs + 1, e: sClose, text: "" });
+    } else if (mcp) {
+        for (let i = 0; i < sm.length; i++) {
+            if (!p.gone.has(sm[i]!)) continue;
+            if (sm.slice(i + 1).some((m) => !p.gone.has(m))) edits.push({ s: sm[i]!.ks, e: sm[i + 1]!.ks, text: "" });
+            else {
+                edits.push({ s: sm[i - 1]!.ve, e: sm.at(-1)!.ve, text: "" }); // the run at the end goes with the comma before it
+                break;
+            }
+        }
+        const mi = l.memberIndent;
+        const rows = p.adds.map(([n, e]) => `,${mi !== null ? eol + mi : ""}${JSON.stringify(n)}:${mi !== null ? " " : ""}${render(e, st(mi))}`);
+        if (rows.length) edits.push({ s: sm.at(-1)!.ve, e: sm.at(-1)!.ve, text: rows.join("") });
+    } else if (p.adds.length) {
+        if (text === null) edits.push({ s: 0, e: 0, text: `{${eol}  "mcpServers": ${fresh(p.adds, st(""), "  ")}${eol}}${eol}` });
+        else if (!w.rootMs.length) edits.push({ s: w.open, e: w.close + 1, text: `{${eol}  "mcpServers": ${fresh(p.adds, st(""), "  ")}${eol}}` });
+        else {
+            const ri = lineIndent(t, w.rootMs[0]!.ks);
+            const last = w.rootMs.at(-1)!;
+            edits.push({ s: last.ve, e: last.ve, text: `,${ri !== null ? eol + ri : ""}"mcpServers":${ri !== null ? " " : ""}${fresh(p.adds, { eol, indent: ri === null ? null : "", step: ri || "  " }, ri ?? "")}` });
+        }
+    }
+    let out = t;
+    for (const e of edits.sort((a, b) => b.s - a.s || b.e - a.e)) out = out.slice(0, e.s) + e.text + out.slice(e.e);
+    const result = { text: out, changed: edits.length > 0, written: p.written, hashes: p.hashes, keepEnv: p.keepEnv, empty: false };
+    if (!edits.length) return { ...result, empty: isObject(old.mcpServers) && !Object.keys(old.mcpServers).length && Object.keys(old).every((k) => k === "mcpServers") };
+    // The result must parse and hold exactly what was meant; anything else is a bug here, never written
+    const touched = new Set([...p.written, ...[...p.gone].map((m) => m.key)]);
+    const rest = (o: unknown) => {
+        const { mcpServers, ...root } = (isObject(o) ? o : {}) as Record<string, unknown>;
+        const servers = Object.fromEntries(Object.entries(isObject(mcpServers) ? mcpServers : {}).filter(([k]) => !touched.has(k)));
+        return JSON.stringify([root, servers]);
+    };
+    let now: unknown;
+    try {
+        now = JSON.parse(out);
+    } catch {}
+    const servers = isObject(now) && isObject(now.mcpServers) ? now.mcpServers : null;
+    const sound = servers && rest(now) === rest(old) && p.written.every((n) => hashOf(servers[n]) === p.hashes[n]) && [...p.gone].every((m) => !Object.hasOwn(servers, m.key));
+    if (!sound) return (problems.push(".cursor/mcp.json couldn't be updated safely, so it was left as it is."), null);
+    return { ...result, empty: !Object.keys(servers).length && Object.keys(now as object).every((k) => k === "mcpServers") };
+}
+
+// ---- Files ----
+
+async function atomicWrite(path: string, data: string, mode: number, stillSame?: () => Promise<boolean>): Promise<boolean> {
+    const tmp = join(dirname(path), tmpName(basename(path)));
     try {
         await writeFile(tmp, data, { mode });
         await chmod(tmp, mode);
+        if (stillSame && !(await stillSame())) return (await rm(tmp, { force: true }), false);
         await rename(tmp, path);
+        return true;
     } catch (e) {
         await rm(tmp, { force: true });
         throw e;
     }
 }
 
-async function readOrNull(path: string): Promise<string | null> {
-    try {
-        return await readFile(path, "utf8");
-    } catch (e) {
-        if (noEntry(e)) return null;
-        throw e;
-    }
-}
+const readBytes = (path: string) => readFile(path).catch((e) => (noEntry(e) ? null : Promise.reject(e)));
+const kindOf = (path: string) =>
+    lstat(path).then(
+        (s) => (s.isSymbolicLink() ? "link" : s.isDirectory() ? "dir" : "file"),
+        (e) => (noEntry(e) ? "none" : Promise.reject(e)),
+    );
 
-const kindOf = async (path: string) => {
+async function stateOf(dir: string, problems: string[]): Promise<State> {
+    const raw = await readBytes(join(dir, "state.json"));
+    if (!raw) return { hashes: {}, envKept: [] };
     try {
-        const s = await lstat(path);
-        return s.isSymbolicLink() ? "link" : s.isDirectory() ? "dir" : "file";
-    } catch (e) {
-        if (noEntry(e)) return "none";
-        throw e;
-    }
-};
-
-// Our entries out of the parsed file, replaced or removed; the user's are left as they are.
-// null = the file isn't something we can edit.
-function merge(text: string | null, ws: CursorWorkspace, want: Map<string, Planned>, state: State, problems: string[]) {
-    let root: Record<string, unknown> = {};
-    if (text !== null) {
-        try {
-            const v: unknown = JSON.parse(text);
-            if (!isObject(v)) throw new Error();
-            root = v;
-        } catch {
-            return null;
-        }
-    }
-    if (root.mcpServers !== undefined && !isObject(root.mcpServers)) return null;
-    const servers = (root.mcpServers ?? {}) as Record<string, unknown>;
-    const hashes: Record<string, string> = {};
-    const written: string[] = [];
-    let changed = false;
-    const names = new Set([...ws.cursorServers.filter((n) => Object.hasOwn(state.hashes, n)), ...want.keys()]);
-    for (const name of names) {
-        const there = Object.hasOwn(servers, name);
-        const was = ws.cursorServers.includes(name) && Object.hasOwn(state.hashes, name);
-        const owned = there && was && hashOf(servers[name]) === state.hashes[name];
-        if (there && was && !owned) problems.push(`${name}: you changed its entry in .cursor/mcp.json, so the app no longer manages it.`);
-        const next = want.get(name);
-        if (next && (!there || owned)) {
-            if (!there || hashOf(servers[name]) !== hashOf(next.entry)) changed = true;
-            servers[name] = next.entry;
-            hashes[name] = hashOf(next.entry);
-            written.push(name);
-        } else if (next && there && !was) problems.push(`${name}: .cursor/mcp.json already has an entry with this name that the app didn't write. It was left as it is.`);
-        else if (owned) {
-            delete servers[name];
-            changed = true;
-        }
-    }
-    if (text === null && !written.length) return { text: null, changed: false, written, hashes, empty: false };
-    if (root.mcpServers !== undefined || written.length || Object.keys(servers).length) root.mcpServers = servers;
-    const empty = !Object.keys(servers).length && Object.keys(root).every((k) => k === "mcpServers");
-    const indent = text?.match(/^([ \t]+)"/m)?.[1] ?? "  ";
-    const out = JSON.stringify(root, null, indent) + (text === null || text.endsWith("\n") ? "\n" : "");
-    return { text: out, changed, written, hashes, empty };
-}
-
-const stateOf = async (dir: string): Promise<State> => {
-    try {
-        const s = JSON.parse((await readOrNull(join(dir, "state.json"))) ?? "{}");
-        return { hashes: isObject(s.hashes) ? (s.hashes as Record<string, string>) : {}, createdFile: !!s.createdFile, createdDir: !!s.createdDir };
+        const s = JSON.parse(raw.toString("utf8"));
+        const hashes = Object.fromEntries(Object.entries(isObject(s.hashes) ? s.hashes : {}).map(([k, v]) => [k, ([] as unknown[]).concat(v).filter((x): x is string => typeof x === "string")]));
+        return { hashes, envKept: Array.isArray(s.envKept) ? s.envKept.filter((x: unknown) => typeof x === "string") : [], createdFile: !!s.createdFile, createdDir: !!s.createdDir };
     } catch {
-        return { hashes: {} };
+        problems.push("The app's record of what it wrote to Cursor was unreadable, so earlier entries in .cursor/mcp.json are no longer recognised as the app's.");
+        return { hashes: {}, envKept: [], corrupt: true };
     }
-};
+}
 
-async function saveDir(dir: string, files: Record<string, string>, keep: Set<string>) {
+// The env files and the state, each written to a temp file and renamed; files not listed are removed only if `prune`
+async function saveDir(dir: string, files: Record<string, string>, prune: boolean) {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await chmod(dir, 0o700);
     for (const [name, data] of Object.entries(files)) await atomicWrite(join(dir, name), data, 0o600);
-    for (const f of await readdir(dir)) if (!keep.has(f) && !(f in files)) await rm(join(dir, f), { force: true, recursive: true });
+    if (prune) for (const f of await readdir(dir)) if (!(f in files)) await rm(join(dir, f), { force: true, recursive: true });
+}
+
+// Folders of env files that belong to no project any more
+export async function removeStrayCursorDirs(keep: Set<string>, root = ROOT) {
+    for (const d of await readdir(join(root, "cursor")).catch(() => [])) if (!keep.has(d)) await rm(join(root, "cursor", d), { recursive: true, force: true });
+}
+
+type Paths = { dir: string; cursorDir: string; file: string; hadDir: boolean };
+
+async function apply(ws: CursorWorkspace, want: Map<string, Planned>, state: State, p: Paths, problems: string[], envVars: string[]): Promise<CursorResult> {
+    const same = (a: Buffer | null, b: Buffer | null) => (a === null || b === null ? a === b : a.equals(b));
+    const unchanged = (why: string[]): CursorResult => ({ written: ws.cursorServers, problems: [...problems, ...why], envVars });
+    for (let tries = 0; tries < 5; tries++) {
+        const bytes = await readBytes(p.file);
+        let text: string | null = null;
+        try {
+            if (bytes) text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+        } catch {
+            return unchanged([".cursor/mcp.json isn't valid UTF-8 text, so it was left as it is."]);
+        }
+        const found: string[] = [];
+        const m = splice(text, ws, want, state, found);
+        if (!m) return unchanged(found);
+        const mode = bytes ? (await stat(p.file)).mode & 0o777 : 0o644;
+        if (m.changed && bytes && !(mode & 0o200)) return unchanged([...found, ".cursor/mcp.json is read-only, so it was left as it is."]);
+        const envNames = [...m.written, ...m.keepEnv];
+        const envFiles = Object.fromEntries(envNames.flatMap((n) => (want.get(n)?.env ? [[`${n}.env`, want.get(n)!.env!]] : [])));
+        let createdFile = !!state.createdFile || (m.changed && text === null);
+        let createdDir = !!state.createdDir || (m.changed && text === null && !p.hadDir);
+        // Env files and state first, with the old and the new hash both accepted: a failed or interrupted write loses nothing
+        const both = { ...state.hashes, ...Object.fromEntries(m.written.map((n) => [n, [...new Set([...(state.hashes[n] ?? []), m.hashes[n]!])]])) };
+        if (envNames.length || Object.keys(state.hashes).length || state.envKept.length) {
+            await saveDir(p.dir, { ...envFiles, "state.json": JSON.stringify({ hashes: both, envKept: m.keepEnv, createdFile, createdDir }) }, false);
+        }
+        if (m.changed) {
+            if (m.empty && createdFile && text !== null) {
+                if (!same(bytes, await readBytes(p.file))) continue;
+                await rm(p.file, { force: true });
+                createdFile = false;
+                if (createdDir && !(await readdir(p.cursorDir)).length) (await rmdir(p.cursorDir), (createdDir = false));
+            } else {
+                if (text === null) await mkdir(p.cursorDir, { recursive: true });
+                const guard = async () => same(bytes, await readBytes(p.file)) && (await kindOf(p.file)) !== "link";
+                if (!(await atomicWrite(p.file, m.text, mode, guard))) continue; // changed meanwhile: merge again
+            }
+        }
+        if (envNames.length) {
+            const hashes = Object.fromEntries(m.written.map((n) => [n, [m.hashes[n]!]]));
+            await saveDir(p.dir, { ...envFiles, "state.json": JSON.stringify({ hashes, envKept: m.keepEnv, createdFile, createdDir }) }, true);
+        } else await rm(p.dir, { recursive: true, force: true });
+        return { written: m.written, problems: [...problems, ...found], envVars };
+    }
+    return unchanged([".cursor/mcp.json kept changing while it was being updated. Try again."]);
 }
 
 // Brings <project>/.cursor/mcp.json in line with these servers (the ones switched on in the project, without
@@ -175,65 +383,29 @@ export async function syncCursor(
     const envVars: string[] = [];
     const want = opts.drop ? new Map<string, Planned>() : plan(servers, oauth, problems, envVars, (n) => join(dir, `${n}.env`));
     const untouched = (why: string): CursorResult => ({ written: ws.cursorServers, problems: [...problems, why], envVars });
-    const state = await stateOf(dir);
     const cursorDir = join(ws.path, ".cursor");
     const file = join(cursorDir, "mcp.json");
-    const dropDir = () => (opts.drop ? rm(dir, { recursive: true, force: true }) : Promise.resolve());
     let result: CursorResult;
     try {
-        if (!(await stat(ws.path).then((s) => s.isDirectory(), () => false))) {
-            await dropDir();
-            return untouched("The project folder no longer exists, so Cursor's file wasn't changed.");
-        }
-        const [dk, fk] = [await kindOf(cursorDir), await kindOf(file)];
-        if (dk === "link" || fk === "link") result = untouched(".cursor or .cursor/mcp.json is a symbolic link, so it wasn't touched.");
-        else if (dk === "file" || fk === "dir") result = untouched(".cursor/mcp.json can't be used (a file where a folder should be, or the reverse).");
+        const state = await stateOf(dir, problems);
+        if (!(await stat(ws.path).then((s) => s.isDirectory(), () => false))) result = untouched("The project folder no longer exists, so Cursor's file wasn't changed.");
         else {
-            if (dk === "dir") for (const f of await readdir(cursorDir)) if (/^\.mcp\.json\.agenticrouter-.*\.tmp$/.test(f)) await rm(join(cursorDir, f), { force: true });
-            result = await apply(ws, want, state, { dir, cursorDir, file, hadDir: dk === "dir" }, problems, envVars);
+            const [dk, fk] = [await kindOf(cursorDir), await kindOf(file)];
+            if (dk === "link" || fk === "link") result = untouched(".cursor or .cursor/mcp.json is a symbolic link, so it wasn't touched.");
+            else if (dk === "file" || fk === "dir") result = untouched(".cursor/mcp.json can't be used (a file where a folder should be, or the reverse).");
+            else {
+                if (dk === "dir") for (const f of await readdir(cursorDir)) if (/^\.mcp\.json\.agenticrouter-.*\.tmp$/.test(f)) await rm(join(cursorDir, f), { force: true });
+                result = await apply(ws, want, state, { dir, cursorDir, file, hadDir: dk === "dir" }, problems, envVars);
+            }
         }
     } catch (e) {
-        console.error(`Cursor file sync failed: ${(e as NodeJS.ErrnoException).code ?? (e as Error).name}`);
-        result = untouched(`Cursor's file couldn't be updated (${(e as NodeJS.ErrnoException).code ?? "error"}).`);
+        const code = (e as NodeJS.ErrnoException).code ?? (e as Error).name;
+        console.error(`Cursor file sync failed: ${code}`);
+        result = untouched(`Cursor's file couldn't be updated (${code}).`);
     }
-    await dropDir().catch(() => {});
+    if (opts.drop) {
+        if (result.written.length) result.problems.push(`Entries the app wrote to .cursor/mcp.json couldn't be removed: ${result.written.join(", ")}.`);
+        await rm(dir, { recursive: true, force: true }).catch((e) => console.error(`Cursor env files couldn't be removed: ${(e as NodeJS.ErrnoException).code}`));
+    }
     return result;
-}
-
-type Paths = { dir: string; cursorDir: string; file: string; hadDir: boolean };
-
-async function apply(ws: CursorWorkspace, want: Map<string, Planned>, state: State, p: Paths, problems: string[], envVars: string[]): Promise<CursorResult> {
-    for (let tries = 0; tries < 5; tries++) {
-        const text = await readOrNull(p.file);
-        const found: string[] = [];
-        const m = merge(text, ws, want, state, found);
-        if (!m) return { written: ws.cursorServers, problems: [...problems, ".cursor/mcp.json isn't a valid JSON object (comments aren't allowed), so it was left as it is."], envVars };
-        // Env files and the state first: a crash after this still leaves entries the app can recognise as its own
-        const envFiles = Object.fromEntries(m.written.flatMap((n) => (want.get(n)!.env ? [[`${n}.env`, want.get(n)!.env!]] : [])));
-        const created = { file: !!state.createdFile || text === null, dir: !!state.createdDir || (!p.hadDir && text === null) };
-        const mergedState: State = { hashes: { ...state.hashes, ...m.hashes }, createdFile: created.file, createdDir: created.dir };
-        if (m.written.length || Object.keys(state.hashes).length) {
-            await saveDir(p.dir, { ...envFiles, "state.json": JSON.stringify(mergedState) }, new Set());
-        }
-        if ((await readOrNull(p.file)) !== text) continue; // changed meanwhile: merge again
-        problems.push(...found);
-        let createdDir = created.dir;
-        let createdFile = created.file;
-        if (m.changed && m.text !== null) {
-            const mode = text === null ? 0o644 : (await stat(p.file)).mode & 0o777;
-            if (text === null) await mkdir(p.cursorDir, { recursive: true });
-            if (m.empty && created.file) {
-                await rm(p.file, { force: true });
-                createdFile = false;
-                if (created.dir && !(await readdir(p.cursorDir)).length) {
-                    await rm(p.cursorDir, { recursive: true });
-                    createdDir = false;
-                }
-            } else await atomicWrite(p.file, m.text, mode);
-        }
-        if (m.written.length) await saveDir(p.dir, { ...envFiles, "state.json": JSON.stringify({ hashes: m.hashes, createdFile, createdDir }) }, new Set());
-        else await rm(p.dir, { recursive: true, force: true });
-        return { written: m.written, problems, envVars };
-    }
-    return { written: ws.cursorServers, problems: [...problems, ".cursor/mcp.json kept changing while it was being updated. Try again."], envVars };
 }

@@ -546,10 +546,11 @@ test("cursor: the user's entries and other keys survive adding and removing", as
 test("cursor: no env or header value is in the file; the env file is mode 600", async () => {
     const c = await cur();
     const r = await syncCursor(c.ws(), [local("s", { KEY: "sekrit value #1" }), remote("h", { "X-Api": "sekrit-header" })], new Set(), { root: c.root });
-    expect(r.envVars).toEqual(["AGENTICROUTER_H_X_API"]);
+    expect(r.envVars).toHaveLength(1);
+    expect(r.envVars[0]).toMatch(/^AGENTICROUTER_H_X_API_[0-9A-F]{6}$/);
     const text = await fsp.readFile(c.file, "utf8");
     expect(text).not.toContain("sekrit");
-    expect((await c.read()).mcpServers.h.headers["X-Api"]).toBe("${env:AGENTICROUTER_H_X_API}");
+    expect((await c.read()).mcpServers.h.headers["X-Api"]).toBe(`\${env:${r.envVars[0]}}`);
     const envFile = join(c.root, "cursor", "w1", "s.env");
     expect((await fsp.stat(envFile)).mode & 0o777).toBe(0o600);
     expect(await fsp.readFile(envFile, "utf8")).toBe("KEY='sekrit value #1'\n");
@@ -582,4 +583,92 @@ test("cursor: a name the user already uses is reported, not replaced; an edited 
     expect(r2.written).toEqual([]);
     expect(r2.problems.join(" ")).toContain("you changed its entry");
     expect((await c.read()).mcpServers.b.url).toBe("https://mine.test");
+});
+
+test("fix round 3: shell forms are Claude's two patterns only, restrictions stay, aliases are refused", () => {
+    expect(withoutShell("Wow!`code` here").text).toBe("Wow!`code` here");
+    expect(withoutShell("run !`a\nb` now").text).toBe("run Run: `a\nb` now");
+    expect(withoutShell("```!\nls\n```").text).toBe("Run these commands:\n```\nls\n```");
+    expect(withoutShell("!` !`x` `").text).not.toMatch(/(^|\s)!`/); // a replacement can't form a new match
+    const kept = cleanMarkdown("---\narguments: [issue]\ndisallowedTools: [Bash]\ndisallowed-tools: Write\nallowed-tools: Edit\n---\n$issue", SKILL_FIELDS);
+    expect(kept.text).toContain("arguments");
+    expect(kept.text).toContain("disallowedTools");
+    expect(kept.text).toContain("disallowed-tools");
+    expect(kept.text).not.toContain("Edit");
+    const bomb = "---\nname: x\nmetadata:\n  a: &a [1,2,3,4,5,6,7,8,9]\n  b: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]\n  c: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]\n---\nFirst";
+    const t0 = Date.now();
+    const c = cleanMarkdown(bomb, SKILL_FIELDS);
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(c.fallback).toBe(true);
+    expect(c.text.length).toBeLessThan(200);
+});
+
+test("fix round 3: reference files stay, every command source is cleaned, nested openai.yaml goes, SKILL.MD is cleaned", async () => {
+    const dir = folder("r3", {
+        ".claude-plugin/plugin.json": JSON.stringify({ name: "r3", version: "1", commands: { c: { source: "./x/c.md" } } }),
+        "x/c.md": "\uFEFF\uFEFF---\nallowed-tools: Bash\ndescription: C\n---\n```!\nls\n```",
+        "skills/a/SKILL.MD": "---\nname: a\ndescription: A\nallowed-tools: Bash\n---\nbody",
+        "skills/a/refs/page.md": "---\nintro text\n---\nTitle\nallowed-tools: kept in a reference",
+        "skills/group/deep/agents/openai.yaml": "dependencies: {}",
+        "skills/group/deep/note.txt": "n",
+    });
+    const c = await installPlugin({ path: dir }, "r3");
+    expect(readFileSync(join(c.path, "x", "c.md"), "utf8")).not.toMatch(/allowed|```!/);
+    expect(readFileSync(join(c.path, "skills", "a", "SKILL.MD"), "utf8")).not.toContain("allowed");
+    expect(readFileSync(join(c.path, "skills", "a", "refs", "page.md"), "utf8")).toContain("intro text");
+    const copy = join(codexHome, "plugins", "cache", "agenticrouter", "r3", "1", "skills");
+    expect(existsSync(join(copy, "group", "deep", "agents", "openai.yaml"))).toBe(false);
+    expect(existsSync(join(copy, "group", "deep", "note.txt"))).toBe(true);
+    expect(readFileSync(join(copy, "a", "SKILL.md"), "utf8")).not.toContain("allowed");
+    await removePlugin("r3");
+});
+
+// Each file: add "z" then remove it again. Everything outside our entry must come back byte for byte.
+const SPLICES: [string, string, string?][] = [
+    ["compact", '{"mcpServers":{"u":{"command":"x"}}}'],
+    ["crlf", '{\r\n  "a": [1,\r\n    2],\r\n  "mcpServers": {\r\n    "u": {}\r\n  }\r\n}\r\n'],
+    ["duplicate keys in the user's part", '{"a":1,"a":2,"mcpServers":{"m":{"command":"one"},"m":{"command":"two"}}}'],
+    ["big numbers and integer-like keys", '{"n": 12345678901234567890, "f": 1.0, "e": 1e400, "10": 1, "2": 2, "mcpServers": {"u": {}}}'],
+    ["inline arrays, tabs, no trailing newline", '{\n\t"mcpServers": {\n\t\t"u": { "args": ["a", "b"] }\n\t}\n}'],
+    ["mcpServers missing", '{"a": 1}', '{"a": 1,"mcpServers": {}}'],
+    ["an empty file object", "{}\n", '{\n  "mcpServers": {}\n}'],
+];
+for (const [name, text, afterRemove] of SPLICES) test(`cursor: only our entry changes in the text (${name})`, async () => {
+    const c = await cur();
+    await fsp.mkdir(join(c.path, ".cursor"));
+    await fsp.writeFile(c.file, text);
+    const added = await syncCursor(c.ws(), [remote("z")], new Set(), { root: c.root });
+    expect(added.written).toEqual(["z"]);
+    const now = await fsp.readFile(c.file, "utf8");
+    expect(JSON.parse(now).mcpServers.z).toEqual({ url: "https://x.test/mcp" });
+    if (text.includes("\r\n")) expect(now).not.toMatch(/(?<!\r)\n/);
+    await syncCursor(c.ws(added.written), [], new Set(), { root: c.root });
+    const back = await fsp.readFile(c.file, "utf8");
+    // the empty-object and missing-key cases keep an empty "mcpServers" the user's file didn't have
+    if (afterRemove === undefined) expect(back).toBe(text);
+    else expect(JSON.parse(back)).toEqual(JSON.parse(afterRemove));
+});
+
+test("cursor: keys in arguments or addresses, old records, a failed write and an edited entry's env file", async () => {
+    const c = await cur();
+    const stdio = (name: string, args: string[], env: Record<string, string> = {}) => ({ name, trusted: false, config: { kind: "stdio" as const, command: "npx", args, env } });
+    const bad = [stdio("a", ["--api-key=abc"]), stdio("b", ["--token", "abc"]), stdio("c", ["TOKEN=abc"]), { ...remote("d"), config: { ...remote("d").config, url: "https://x.test/mcp?api_key=abc" } }, { ...remote("e"), config: { ...remote("e").config, url: "https://u:p@x.test/mcp" } }];
+    const old = { name: "old", trusted: false, config: { kind: "stdio" as const, command: "x", args: [] } } as never; // saved before env existed
+    const r = await syncCursor(c.ws(), [...bad, stdio("ok", ["-e", "GITHUB_TOKEN"]), old], new Set(), { root: c.root });
+    expect(r.written).toEqual(["ok", "old"]);
+    expect(r.problems).toHaveLength(5);
+    expect(JSON.stringify(r)).not.toContain("abc");
+    await fsp.chmod(join(c.path, ".cursor"), 0o555); // the write fails, and the entry stays the app's
+    const failed = await syncCursor(c.ws(r.written), [stdio("ok", ["-e", "OTHER"])], new Set(), { root: c.root });
+    await fsp.chmod(join(c.path, ".cursor"), 0o755);
+    expect(failed.written).toEqual(["ok", "old"]);
+    const again = await syncCursor(c.ws(failed.written), [stdio("ok", ["-e", "OTHER"], { K: "v1" })], new Set(), { root: c.root });
+    expect(again.written).toEqual(["ok"]);
+    const j = await c.read();
+    j.mcpServers.ok.args = ["--mine"]; // the user changes our entry: it stays theirs, and its env file stays current
+    await fsp.writeFile(c.file, JSON.stringify(j));
+    const edited = await syncCursor(c.ws(again.written), [stdio("ok", ["-e", "OTHER"], { K: "v2" })], new Set(), { root: c.root });
+    expect(edited.written).toEqual([]);
+    expect((await c.read()).mcpServers.ok.args).toEqual(["--mine"]);
+    expect(await fsp.readFile(join(c.root, "cursor", "w1", "ok.env"), "utf8")).toBe("K='v2'\n");
 });

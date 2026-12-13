@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import {
     BrowseMarketplaceSchema,
     CreateIntegrationSchema,
@@ -21,7 +21,7 @@ import { getAdapter, type RunIntegration } from "./adapters";
 import { buildConfig, fetchServer, listPlugins, runtimeOf, searchPlugins, searchServers } from "./catalog";
 import { fillServer, installPlugin, placeholders, pluginName, removePlugin, type PluginConfig } from "./plugins";
 import { accessToken, cancelSignIn, hasManualAuth, remoteOf, signInState, signOut, startSignIn, TemporaryAuthError } from "./oauth";
-import { syncCursor } from "./cursorConfig";
+import { projectKey, removeStrayCursorDirs, syncCursor } from "./cursorConfig";
 import { quoteArg, show } from "./registryConfig";
 import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
 
@@ -178,7 +178,14 @@ export async function resolveRun(workspaceId: unknown, tokens = true): Promise<{
         runs.push(run);
         const values = valuesOf(doc);
         for (const s of plugin.servers) {
-            const config = fillServer(s.config, values);
+            let config = fillServer(s.config, values);
+            // For Cursor's file: a value typed for the command, arguments or address would show in plain text there.
+            // (A placeholder that took its default was already filled in when the plugin was installed.)
+            if (config && !tokens) {
+                const t = s.config;
+                if (t.kind === "stdio" && [t.command, ...(t.args ?? [])].some((x) => x.includes("${")) && config.kind === "stdio") config = { ...config, secretArgs: true };
+                if (t.kind !== "stdio" && t.url.includes("${") && config.kind !== "stdio") config = { ...config, secretUrl: "path" };
+            }
             if (config) await add(doc, s.name, { name: runName(doc.name, s.name), trusted: doc.trusted, config });
             else unfilled.push(runName(doc.name, s.name));
         }
@@ -343,57 +350,81 @@ function testInBackground(id: unknown, announce: (m: OutgoingMessageType) => voi
 
 // ---- Cursor's file ----
 
-async function syncCursorOnce(id: string, announce: (m: OutgoingMessageType) => void) {
-    const w = await WorkspaceModel.findById(id).select("path cursorServers");
-    if (!w) return;
-    const { integrations, oauth, unfilled } = await resolveRun(id, false);
-    const ws = { id, path: w.path, cursorServers: [...w.cursorServers] };
+type Announce = (m: OutgoingMessageType) => void;
+const realPath = (p: string) => realpath(p).catch(() => resolve(p));
+
+// Projects on the same folder share one Cursor file, so they are synced together with whatever any of them
+// has switched on. `leaving`: this project is being deleted and no longer counts.
+async function syncCursorOnce(id: string, announce: Announce, leaving: boolean) {
+    const me = await WorkspaceModel.findById(id).select("path");
+    if (!me) return;
+    const real = await realPath(me.path);
+    const group = [];
+    for (const w of await WorkspaceModel.find().select("path cursorServers")) if ((await realPath(w.path)) === real) group.push(w);
+    const live = group.filter((w) => !(leaving && String(w._id) === id));
+    const servers = new Map<string, RunIntegration>();
+    const oauth = new Set<string>();
+    const extra = new Set<string>();
+    for (const w of live) {
+        try {
+            const r = await resolveRun(w._id, false);
+            for (const s of r.integrations) if (!servers.has(s.name)) servers.set(s.name, s);
+            r.oauth.forEach((n) => oauth.add(n));
+            r.unfilled.forEach((n) => extra.add(`${n}: not written to Cursor, it still needs values.`));
+        } catch (e) {
+            console.error(`Cursor sync: a project's servers couldn't be read: ${errorKind(e)}`);
+            extra.add("Some servers couldn't be read, so they weren't written to Cursor.");
+        }
+    }
+    const before = [...new Set(group.flatMap((w) => w.cursorServers))];
+    const setAll = (names: string[]) => WorkspaceModel.updateMany({ _id: { $in: live.map((w) => w._id) } }, { cursorServers: names });
     // The names go on record before the file is touched, so a crash in between leaves entries the app still knows as its own
-    const names = integrations.filter((r) => r.config.kind !== "plugin").map((r) => r.name);
-    await WorkspaceModel.updateOne({ _id: id }, { cursorServers: [...new Set([...ws.cursorServers, ...names])] });
-    const extra = unfilled.map((n) => `${n}: not written to Cursor, it still needs values.`);
-    const r = await syncCursor(ws, integrations, oauth, { extra });
-    await WorkspaceModel.updateOne({ _id: id }, { cursorServers: r.written });
-    announce({ type: "cursor-status", payload: { workspaceId: id, ...r } });
+    await setAll([...new Set([...before, ...[...servers.values()].filter((r) => r.config.kind !== "plugin").map((r) => r.name)])]);
+    const r = await syncCursor({ id: projectKey(real), path: me.path, cursorServers: before }, [...servers.values()], oauth, { extra: [...extra], drop: !live.length });
+    await setAll(r.written);
+    for (const w of leaving && r.problems.length ? group : live) announce({ type: "cursor-status", payload: { workspaceId: String(w._id), ...r } });
 }
 
-// One sync at a time per project; a call made meanwhile makes it go round again with the latest state.
-// Never throws: a Cursor problem must not fail an install, a switch or a run.
-const cursorJobs = new Map<string, { again: boolean; done: Promise<void> }>();
-export function syncCursorFor(workspaceId: unknown, announce: (m: OutgoingMessageType) => void): Promise<void> {
+// One sync at a time; a call made for a project meanwhile makes it go round again with the latest state.
+// Never throws: a Cursor problem must not fail an install, a switch or a run. Not awaited by the callers
+// that hold a project, so a slow disk never keeps the project busy.
+let cursorChain: Promise<unknown> = Promise.resolve();
+const cursorJobs = new Map<string, { again: boolean; leaving: boolean; done: Promise<void> }>();
+export function syncCursorFor(workspaceId: unknown, announce: Announce, leaving = false): Promise<void> {
     const id = String(workspaceId);
     const running = cursorJobs.get(id);
     if (running) {
         running.again = true;
+        running.leaving ||= leaving;
         return running.done;
     }
-    const job = { again: false, done: Promise.resolve() };
+    const job = { again: false, leaving, done: Promise.resolve() };
     cursorJobs.set(id, job);
     job.done = (async () => {
-        try {
-            do {
-                job.again = false;
-                await syncCursorOnce(id, announce);
-            } while (job.again);
-        } catch (e) {
-            console.error(`Cursor sync failed: ${errorKind(e)}`);
-        } finally {
-            cursorJobs.delete(id);
-        }
+        do {
+            job.again = false;
+            const turn = cursorChain.then(() => syncCursorOnce(id, announce, job.leaving));
+            cursorChain = turn.catch(() => {});
+            await turn.catch((e) => console.error(`Cursor sync failed: ${errorKind(e)}`));
+        } while (job.again);
+        cursorJobs.delete(id);
     })();
     return job.done;
 }
+export const cursorIdle = async () => {
+    while (cursorJobs.size) await Promise.all([...cursorJobs.values()].map((j) => j.done));
+};
 
-// Before a project is deleted: its entries and env files go too
-export async function dropCursor(w: { _id: unknown; path: string; cursorServers: string[] }) {
-    const id = String(w._id);
-    await cursorJobs.get(id)?.done;
-    await syncCursor({ id, path: w.path, cursorServers: [...w.cursorServers] }, [], new Set(), { drop: true }).catch((e) => console.error(`Cursor cleanup failed: ${errorKind(e)}`));
-}
+// Before a project is deleted: its entries and env files go too (what can't be removed is reported)
+export const dropCursor = (w: { _id: unknown }, announce: Announce = () => {}) => syncCursorFor(w._id, announce, true);
 
-// At startup: repairs what a crash left half-done
-export async function syncAllCursor(announce: (m: OutgoingMessageType) => void) {
-    for (const w of await WorkspaceModel.find({ "cursorServers.0": { $exists: true } }).select("_id")) await syncCursorFor(w._id, announce);
+// At startup: repairs what a crash left half-done, and removes env files no project owns
+export async function syncAllCursor(announce: Announce) {
+    const all = await WorkspaceModel.find().select("path cursorServers integrations");
+    const keep = new Set<string>();
+    for (const w of all) keep.add(projectKey(await realPath(w.path)));
+    for (const w of all) if (w.cursorServers.length || w.integrations.length) await syncCursorFor(w._id, announce);
+    await removeStrayCursorDirs(keep);
 }
 
 // The integration messages. null = not one of them. `announce` sends to every open tab,
@@ -433,7 +464,7 @@ export async function handleIntegration(
             // Switches first, then the document, so a retry after a failure still finds everything
             const affected = await switchedOn(data.id);
             await WorkspaceModel.updateMany({ _id: { $in: affected } }, { $pull: { integrations: data.id } });
-            for (const id of affected) await syncCursorFor(id, announce); // while the integration's data still exists
+            for (const id of affected) void syncCursorFor(id, announce); // after the switch is off: the sync reads nothing of the uninstalled data
             const doc = await IntegrationModel.findById(data.id).select("name config");
             // Entry and files go in the same turn of the queue: an install waiting ahead of this
             // can't have its files removed by this uninstall (and the reverse). Entry first, then
@@ -464,7 +495,7 @@ export async function handleIntegration(
                 data.enabled ? { $addToSet: { integrations: data.id } } : { $pull: { integrations: data.id } },
             );
             if (data.enabled) testInBackground(data.id, announce);
-            await syncCursorFor(data.workspaceId, announce);
+            void syncCursorFor(data.workspaceId, announce);
             return integrationsOf(data.workspaceId);
         });
     }
@@ -488,7 +519,7 @@ export async function handleIntegration(
         if (msg.type === "sign-out") {
             await signOut(data.id, server);
             lastTest.delete(testKey(data.id, server));
-            for (const id of await switchedOn(data.id)) await syncCursorFor(id, announce);
+            for (const id of await switchedOn(data.id)) void syncCursorFor(id, announce);
             return list();
         }
         const { url, host, warning } = await startSignIn(data.id, server, (r) => {
@@ -544,7 +575,7 @@ export async function handleIntegration(
                 await WorkspaceModel.updateOne({ _id: workspaceId }, { $addToSet: { integrations: String(doc._id) } });
                 announce(await integrationsOf(workspaceId));
                 testInBackground(doc._id, announce);
-                await syncCursorFor(workspaceId, announce);
+                void syncCursorFor(workspaceId, announce);
             } catch (e) {
                 // No half-done install: no entry, no switch. Each step on its own, and the original error is the one reported
                 const undo = [
@@ -578,7 +609,7 @@ export async function handleIntegration(
             try {
                 await WorkspaceModel.updateOne({ _id: workspaceId }, { $addToSet: { integrations: String(doc._id) } });
                 announce(await integrationsOf(workspaceId));
-                await syncCursorFor(workspaceId, announce);
+                void syncCursorFor(workspaceId, announce);
                 testInBackground(doc._id, announce);
             } catch (e) {
                 // No half-done install: no entry, no switch, no files
@@ -611,7 +642,7 @@ export async function handleIntegration(
             const values = { ...valuesOf(doc), ...data.values };
             const missing = [...asked].filter((k) => !Object.hasOwn(values, k));
             await IntegrationModel.updateOne({ _id: data.id }, { values: Object.entries(values), "config.missing": missing });
-            for (const id of await switchedOn(data.id)) await syncCursorFor(id, announce);
+            for (const id of await switchedOn(data.id)) void syncCursorFor(id, announce);
             return list();
         });
     }

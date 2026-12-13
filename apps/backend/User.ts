@@ -598,7 +598,7 @@ export class User {
                     const workspace = await WorkspaceModel.findById(
                         data.workspaceId,
                     );
-                    if (workspace) await dropCursor(workspace); // its Cursor entries and env files; never fails
+                    if (workspace) await dropCursor(workspace, (m) => this.broadcast(m)); // its Cursor entries and env files; never fails
                     const result = await WorkspaceModel.deleteOne({
                         _id: data.workspaceId,
                     });
