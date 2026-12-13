@@ -339,13 +339,15 @@ test("workingDiff shows tracked and new files, leaves .env files out, and is nul
     await Bun.write(join(project, "sm/.env"), "SUBSECRET=2\n");
     await Bun.write(join(project, "sm/s.txt"), "changed\n");
     await write("new.txt", "fresh\n");
+    await symlink("no-such-target", join(project, "dangling")); // shown as the link, not reported unreadable
     await write(".env.local", "SECRET=1\n");
     await write("sub/.ENV", "SECRET=2\n");
     const d = (await workingDiff(project))!;
     expect(existsSync(marker)).toBe(false);
     expect(d.diff).not.toContain("SUBSECRET");
     expect(d.diff).not.toContain("changed");
-    expect(d.files.sort()).toEqual(["a.txt", "k.dat", "new.txt"]);
+    expect(d.files.sort()).toEqual(["a.txt", "dangling", "k.dat", "new.txt"]);
+    expect(d.unreadable).toEqual([]);
     expect(d.diff).toContain("+two");
     expect(d.diff).toContain("+fresh");
     expect(d.diff).not.toContain("SECRET");
@@ -353,21 +355,22 @@ test("workingDiff shows tracked and new files, leaves .env files out, and is nul
     // A staged rename of an .env file is left out when the source lies outside the project folder, and when diff.renameLimit is low
     const g = (cwd: string, ...a: string[]) => Bun.spawn(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, stdout: "ignore", stderr: "ignore" }).exited;
     const secret = Array.from({ length: 40 }, (_, i) => `SECRET_${i}=value${i}\n`).join("");
-    for (const [name, small] of [["outer", false], ["limit", true]] as const) {
+    // " lead": a project folder whose name starts with a space
+    for (const [name, small, dir] of [["outer", false, "proj"], ["limit", true, "proj"], ["space", false, " lead"]] as const) {
         const repo = join(root, name);
-        await mkdir(join(repo, "proj"), { recursive: true });
+        await mkdir(join(repo, dir), { recursive: true });
         await g(repo, "init", "-q", ".");
         await Bun.write(join(repo, ".env"), secret);
-        for (const f of ["proj/a", "proj/b", "proj/c"]) await Bun.write(join(repo, f), `${f}\n`.repeat(30));
+        for (const f of [`${dir}/a`, `${dir}/b`, `${dir}/c`]) await Bun.write(join(repo, f), `${f}\n`.repeat(30));
         await g(repo, "add", "-f", "-A");
         await g(repo, "commit", "-qm", "i");
         if (small) await g(repo, "config", "diff.renameLimit", "1");
-        await g(repo, "mv", ".env", "proj/moved.txt");
-        for (const f of ["a", "b", "c"]) await g(repo, "mv", `proj/${f}`, `proj/${f}2`);
+        await g(repo, "mv", ".env", `${dir}/moved.txt`);
+        for (const f of ["a", "b", "c"]) await g(repo, "mv", `${dir}/${f}`, `${dir}/${f}2`);
         // changed content too, so git has to compare files (an exact copy is found without the rename limit)
-        for (const f of ["moved.txt", "a2", "b2", "c2"]) await Bun.write(join(repo, "proj", f), (await Bun.file(join(repo, "proj", f)).text()) + "one more line\n");
+        for (const f of ["moved.txt", "a2", "b2", "c2"]) await Bun.write(join(repo, dir, f), (await Bun.file(join(repo, dir, f)).text()) + "one more line\n");
         await g(repo, "add", "-A");
-        const r = (await workingDiff(join(repo, "proj")))!;
+        const r = (await workingDiff(join(repo, dir)))!;
         expect(r.leftOut).toEqual(["moved.txt"]);
         expect(r.diff).not.toContain("SECRET_");
         expect(r.files).not.toContain("moved.txt");

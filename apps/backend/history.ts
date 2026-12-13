@@ -336,7 +336,7 @@ export async function workingDiff(path: string): Promise<{ diff: string; files: 
     // Staged renames from an .env* file: git would show the new file whole. Checked over the whole repo, without a rename limit:
     // the source may lie outside the project folder, or the change may be too big for git's default limit.
     // ponytail: only staged renames are detected; an unstaged rename shows the old name as a plain deletion
-    const prefix = (await git(["rev-parse", "--show-prefix"], 10_000)).out.trim();
+    const prefix = (await git(["rev-parse", "--show-prefix"], 10_000)).out.replace(/\n$/, ""); // only the final newline: the folder name may start or end with a space
     const status = (await git(["diff", "--cached", "--name-status", "-z", "--find-renames", "-l0", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "HEAD"], 100_000_000)).out.split("\0");
     const leftOut: string[] = [];
     for (let i = 0; i < status.length; i++) {
@@ -354,7 +354,11 @@ export async function workingDiff(path: string): Promise<{ diff: string; files: 
     const candidates = untracked.out.split("\0").filter((f) => f && !f.endsWith("/") && !isEnvPath(f));
     const added: string[] = [];
     const unreadable: string[] = [];
-    for (const f of candidates) (await access(join(path, f), constants.R_OK).then(() => true, () => false) ? added : unreadable).push(f);
+    for (const f of candidates) {
+        // A symlink is shown as the link itself (even a dangling one), so only other files need to be readable
+        const link = (await lstat(join(path, f)).catch(() => null))?.isSymbolicLink();
+        (link || (await access(join(path, f), constants.R_OK).then(() => true, () => false)) ? added : unreadable).push(f);
+    }
     const files = [...names.out.split("\0").filter(Boolean), ...added];
     let diff = (await git(["diff", ...tracked], DIFF_LIMIT)).out;
     for (const file of added) {
