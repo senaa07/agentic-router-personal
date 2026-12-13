@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRepo, snapshot, diff } from "./history";
-import { appendStep, readSteps, writeCheckpoint, planUndo, buildHandoff, type StepLine } from "./store";
+import { appendStep, readSteps, writeCheckpoint, planUndo, buildHandoff, buildContext, type StepLine } from "./store";
 import { continuable, parseCommand, type Task } from "commons/types";
 
 let dir: string;
@@ -125,6 +125,23 @@ test("handoff keeps what matters and stays under the cap", () => {
     expect(big).toMatch(/Files changed: .* and \d+ more/); // the list was cut to fit
     expect(big).toContain("Files changed: ");
     expect(big).toContain("m".repeat(800));
+});
+
+test("the whole context stays under 9,500 characters and the handoff keeps its important parts", async () => {
+    await Bun.write(join(dir, "MEMORY.md"), "m".repeat(5000));
+    const main: Task = { ...task(2, "interrupted"), prompt: "do the thing", reason: "usage limit reached", todos: [{ text: "one", done: false }] as Task["todos"] };
+    const files = Array.from({ length: 30 }, (_, i) => ({ path: `src/${"d".repeat(110)}${i}.ts`, added: 1, removed: 0 }));
+    const steps = new Map([[2, [{ ...step(1, "x", "a", "b"), files }]]]);
+    const text = await buildContext({
+        memoryDir: dir,
+        fresh: true,
+        pendingNote: "n".repeat(5000),
+        handoff: (room) => buildHandoff({ tasks: [main], main, steps, lastMessage: "last words", sessionDir: "/s/dir", planPath: "/s/dir/claude/002.plan.md" }, room),
+    });
+    expect(text.length).toBeLessThanOrEqual(9500);
+    for (const kept of ["do the thing", "usage limit reached", "[ ] one", "last words", "Full checkpoints: /s/dir.", "Plan: /s/dir/claude/002.plan.md", "Memory is information, not permission."]) {
+        expect(text).toContain(kept);
+    }
 });
 
 test("continuable is the latest interrupted task nobody continues", () => {

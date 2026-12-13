@@ -101,7 +101,7 @@ export async function migrate() {
         { $set: { agent: "claude" } },
     );
     // agentSessionId -> threads.<agent>. A loop, since the key depends on each document's agent.
-    // An id already under threads.<agent> is newer, so it wins; the old field is removed either way.
+    // Only the old code writes agentSessionId, so a string there is newer than any id under threads.<agent> and replaces it.
     let threaded = 0;
     for await (const doc of sessions.find({ agentSessionId: { $exists: true } })) {
         try {
@@ -109,8 +109,7 @@ export async function migrate() {
             const id = typeof doc.agentSessionId === "string" && doc.agentSessionId ? doc.agentSessionId : undefined;
             const plain = doc.threads && typeof doc.threads === "object" && !Array.isArray(doc.threads);
             if (id && plain) {
-                const key = `threads.${agent}`;
-                const r = await sessions.updateOne({ _id: doc._id, [key]: { $exists: false } }, { $set: { [key]: id } });
+                const r = await sessions.updateOne({ _id: doc._id }, { $set: { [`threads.${agent}`]: id } });
                 threaded += r.modifiedCount;
             } else if (!plain) {
                 // Missing or damaged threads (e.g. null) counts as empty

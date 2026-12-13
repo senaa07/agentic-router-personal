@@ -75,8 +75,11 @@ async function openRepoNow(dir: string, workTree: string, sessionId: string): Pr
         await git(repo, ["init", "--bare", "-q", dir]);
     }
     await mkdir(join(dir, "info"), { recursive: true });
-    await Bun.write(join(dir, "info/exclude"), EXCLUDE.join("\n") + "\n");
-    await Bun.write(join(dir, "info/attributes"), "* -text -filter -ident -working-tree-encoding\n");
+    // Written only when different: another session's run may be reading them right now
+    for (const [name, text] of [["exclude", EXCLUDE.join("\n") + "\n"], ["attributes", "* -text -filter -ident -working-tree-encoding\n"]] as const) {
+        const file = join(dir, "info", name);
+        if ((await Bun.file(file).text().catch(() => null)) !== text) await Bun.write(file, text);
+    }
     // Callers hold the session lock, so a leftover lock is from a crash, not a live git.
     await rm(repo.index + ".lock", { force: true });
     return repo;

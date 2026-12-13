@@ -54,6 +54,7 @@ export function createPolicy(opts: {
     root: string; // canonical workspace path
     readOnlyRoots: string[]; // canonical; readable but never writable
     writableRoots: string[]; // canonical; read, write and edit without asking (project memory)
+    protectedRoots?: string[]; // canonical; never edited, except what writableRoots allows inside them (AgenticRouter's own data, when it is the workspace)
     mode: EditMode;
     trustedServers: Set<string>; // MCP servers whose tools run without asking
     ask(call: ToolCall, signal: AbortSignal): Promise<boolean>;
@@ -82,6 +83,8 @@ export function createPolicy(opts: {
             );
             if (opts.writableRoots.some((r) => isInside(r, real))) continue;
             inWritable = false;
+            if (writes && opts.protectedRoots?.some((r) => isInside(r, real)))
+                return deny(`Blocked: ${real} is AgenticRouter's own data. Only the project memory folder can be edited.`);
             if (isInside(opts.root, real)) continue;
             if (!writes && opts.readOnlyRoots.some((r) => isInside(r, real)))
                 continue;

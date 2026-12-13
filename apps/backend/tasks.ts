@@ -1,6 +1,7 @@
 // One user message = one task. Keeps the task in MongoDB and its checkpoints on disk in step.
 // Every database write is targeted ("tasks.n": n with $), since runs, renames and tool changes overlap.
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Task, TaskStep, Todo } from "commons/types";
 import { realPath, type RunResult, type Step } from "./adapters";
@@ -46,6 +47,8 @@ export async function startTask(opts: {
     const dirs = dirsFor(opts.workspace, sessionId);
     // openRepo makes folders with the default mode, so make them private first
     await mkdir(ROOT, { recursive: true, mode: 0o700 });
+    // Old code that commits the project would otherwise pick up logs and snapshots; wx keeps a .gitignore the owner changed
+    await writeFile(join(ROOT, ".gitignore"), "*\n", { flag: "wx" }).catch((e) => e?.code === "EEXIST" || console.warn("Couldn't write .AgenticRouter/.gitignore:", e?.code));
     await mkdir(dirs.history, { recursive: true, mode: 0o700 });
     await mkdir(dirs.memory, { recursive: true, mode: 0o700 });
     await ensureMemory(dirs.memory, await realPath(opts.workspace.path)); // never throws; Claude names its folders by the real path
@@ -96,8 +99,9 @@ export async function startTask(opts: {
         opts.warn(`Couldn't save a checkpoint: ${reason}. This task's later changes may not be undoable.`);
     };
 
-    async function doStep(step: Step) {
-        const line = { ...step, n: ++stepN, at: new Date().toISOString(), files: [] as { path: string; added: number; removed: number }[] } as Parameters<typeof appendStep>[2];
+    // onlyIfChanged: the step is recorded only if it changed files (the unfinished step of an interrupted task)
+    async function doStep(step: Step, onlyIfChanged = false) {
+        const line = { ...step, n: stepN + 1, at: new Date().toISOString(), files: [] as { path: string; added: number; removed: number }[] } as Parameters<typeof appendStep>[2];
         if (SNAPSHOT_KINDS.has(step.kind)) {
             try {
                 const after = await snapshot(repo);
@@ -107,8 +111,11 @@ export async function startTask(opts: {
                 prev = after;
             } catch (e) {
                 warnOnce(e);
+                if (onlyIfChanged) return;
             }
         }
+        if (onlyIfChanged && !line.files.length) return;
+        stepN++;
         try {
             await appendStep(dirs.session, task, line);
             await writeCheckpoint(dirs.session, task, thread);
@@ -139,6 +146,10 @@ export async function startTask(opts: {
         async finish(result, lastMessage) {
             await chain;
             await todoChain;
+            // Stop or an error can cut a command off after it changed files; record those so they can be undone and handed over
+            if (result.type !== "result") {
+                await doStep({ name: "Unfinished step", kind: "other", ok: true }, true).catch((e) => console.error("Couldn't record the unfinished step:", e));
+            }
             task.status = result.type === "result" ? "done" : "interrupted";
             if (result.type === "stopped") task.reason = "stopped by you";
             else if (result.type === "error") task.reason = firstLine(result.message).slice(0, 200);
@@ -169,6 +180,7 @@ export async function recoverTasks(startedBefore: Date): Promise<number> {
             const threads = plainObject(session.threads);
             const tasks = [...(session.tasks as StoredTask[])];
             const recovered: StoredTask[] = [];
+            // ponytail: no "Unfinished step" here, unlike finish(): by the restart the user may have edited files, so a diff would blame the agent for their changes
             for (const [i, t] of tasks.entries()) {
                 if (t.status !== "running" || new Date(t.startedAt) >= startedBefore) continue;
                 const reason = "AgenticRouter restarted";
@@ -279,6 +291,15 @@ export async function listSteps(sessionId: string, n: number): Promise<TaskStep[
     if (!task) throw new Error("Task not found.");
     // Without the snapshot ids and command output
     return (await readSteps(dirs.session, task)).map(({ output, before, after, kind, ...s }) => s);
+}
+
+// The latest task that isn't undone and recorded a file change: what a typed /undo means
+export async function latestChangedTask(sessionId: string): Promise<number> {
+    const { tasks, dirs } = await load(sessionId);
+    for (const t of [...tasks].reverse()) {
+        if (t.status !== "undone" && (await readSteps(dirs.session, t)).some((s) => s.before && s.after && s.files.length)) return t.n;
+    }
+    throw new Error("There are no file changes to undo.");
 }
 
 export async function previewUndo(sessionId: string, from: { n: number; step?: number }): Promise<{ path: string; changedSince: boolean }[]> {
