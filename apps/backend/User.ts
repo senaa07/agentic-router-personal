@@ -181,6 +181,9 @@ async function removeDir(path: string) {
     );
 }
 
+// A damaged document (e.g. threads: null) counts as empty
+const plainRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
 export class User {
     public id: string;
     private socket: WebSocket;
@@ -389,11 +392,14 @@ export class User {
 
                 let reply: Message;
                 let note: string | undefined;
+                const started = { value: false };
                 try {
                     // Built from the session as it was before this message's task was added
                     const memoryDir = await realPath(run.dirs.memory);
-                    note = session.pendingNote || undefined;
-                    const context = await this.contextFor(session, agent, run.dirs, memoryDir, note);
+                    // Each provider is told once; see markDelivered
+                    const told = Array.isArray(session.noteSeenBy) ? session.noteSeenBy : [];
+                    note = session.pendingNote && !told.includes(agent) ? session.pendingNote : undefined;
+                    const context = await this.contextFor(session, agent, run.dirs, memoryDir, note, data.mode === "plan");
                     reply = await this.runAgent(
                         adapter,
                         data.sessionId,
@@ -418,6 +424,7 @@ export class User {
                             },
                             context,
                             memoryDir,
+                            started,
                         },
                         controller,
                     );
@@ -450,12 +457,9 @@ export class User {
                 } catch (e) {
                     console.error("Couldn't finish the task:", e);
                 }
-                // The note reached the agent in a run that ended normally; an error run may not have used it
-                if (note && "type" in reply.payload && reply.payload.type !== "error") {
-                    await SessionModel.updateOne(
-                        { _id: data.sessionId, pendingNote: note },
-                        { $unset: { pendingNote: "", pendingPaths: "" } },
-                    ).catch((e) => console.error("Couldn't clear the undo note:", e));
+                // Delivered: the adapter really ran and ended with a result or a stop
+                if (started.value && "type" in reply.payload && reply.payload.type !== "error") {
+                    await this.markDelivered(data.sessionId, agent, run.n, note).catch((e) => console.error("Couldn't record what the agent was told:", e));
                 }
                 // matchedCount is 0 if the session was deleted mid-run; nothing to save then
                 await SessionModel.updateOne(
@@ -956,30 +960,52 @@ export class User {
         });
     }
 
+    // Records that this provider got the handoff (up to task n) and the undo note. Each write is one atomic update.
+    // The note goes away once every provider with a thread has had it; the exact-text condition keeps a newer note.
+    private async markDelivered(sessionId: string, agent: AgentId, n: number, note?: string) {
+        await SessionModel.updateOne({ _id: sessionId }, { $set: { [`seen.${agent}`]: n } });
+        if (!note) return;
+        await SessionModel.updateOne({ _id: sessionId, pendingNote: note }, { $addToSet: { noteSeenBy: agent } });
+        const session = await SessionModel.findById(sessionId).select("threads");
+        const providers = new Set([agent, ...Object.entries(plainRecord(session?.threads)).filter(([, id]) => id).map(([a]) => a)]);
+        await SessionModel.updateOne(
+            { _id: sessionId, pendingNote: note, noteSeenBy: { $all: [...providers] } },
+            { $unset: { pendingNote: "", pendingPaths: "", noteSeenBy: "" } },
+        );
+    }
+
     // What the agent is told besides the user's message. Memory is information only: nothing read here reaches the policy.
     private async contextFor(
-        session: { tasks: unknown[]; threads?: unknown; conversation: Message[] },
+        session: { tasks: unknown[]; threads?: unknown; seen?: unknown; conversation: Message[] },
         agent: AgentId,
         dirs: TaskRun["dirs"],
         memoryDir: string,
-        pendingNote?: string,
+        pendingNote: string | undefined,
+        readOnly: boolean,
     ): Promise<string> {
         const tasks = session.tasks as Task[];
-        const threads = (session.threads && typeof session.threads === "object" ? session.threads : {}) as Partial<Record<AgentId, string>>;
-        const lastOwn = tasks.findLastIndex((t) => t.agent === agent);
-        const unseen = tasks.slice(threads[agent] ? lastOwn + 1 : 0); // no thread: nothing is seen
+        const threads = plainRecord(session.threads) as Partial<Record<AgentId, string>>;
+        // seen: the last task of this agent's whose context was really delivered; other providers' later tasks are news to it
+        const seen = Number(plainRecord(session.seen)[agent]) || 0;
+        const unseen = threads[agent] ? tasks.filter((t) => t.agent !== agent && t.n > seen) : tasks; // no thread: its own tasks too
         const fresh = !threads[agent] || unseen.length > 0;
         let handoff: string | undefined;
         if (fresh && unseen.length) {
             const main = unseen.findLast((t) => t.status !== "undone") ?? unseen[unseen.length - 1]!;
-            const steps = new Map([[main.n, await readSteps(dirs.session, main).catch(() => [])]]);
+            const steps = new Map([[main.n, await readSteps(dirs.session, main).catch((e) => (console.warn("Couldn't read steps for the handoff:", e?.code ?? e?.name), []))]]);
             const i = session.conversation.findIndex((m) => m.id === main.messageId);
-            const reply = session.conversation.slice(i + 1).find((m) => m.role === "assistant");
-            handoff = buildHandoff({ tasks: unseen, main, steps, lastMessage: reply?.payload.message, sessionDir: dirs.session });
+            const reply = i < 0 ? undefined : session.conversation.slice(i + 1).find((m) => m.role === "assistant");
             const plan = join(dirs.session, main.agent, `${String(main.n).padStart(3, "0")}.plan.md`);
-            if (await Bun.file(plan).exists()) handoff += `\nPlan: ${plan}`;
+            handoff = buildHandoff({
+                tasks: unseen,
+                main,
+                steps,
+                lastMessage: reply?.payload.message,
+                sessionDir: dirs.session,
+                planPath: (await Bun.file(plan).exists()) ? plan : undefined,
+            });
         }
-        return buildContext({ memoryDir, fresh, handoff, pendingNote });
+        return buildContext({ memoryDir, fresh, handoff, pendingNote, readOnly });
     }
 
     // Runs any agent through its adapter and always resolves to a message: the reply, or
@@ -1001,6 +1027,7 @@ export class User {
             limits: { maxTurns?: number; maxBudgetUsd?: number };
             context?: string;
             memoryDir: string; // canonical
+            started: { value: boolean }; // set when adapter.run was really called
         },
         controller: AbortController,
     ): Promise<Message> {
@@ -1029,6 +1056,7 @@ export class User {
         let result: RunResult;
         try {
             // Stop pressed before the agent started: don't start it
+            if (!controller.signal.aborted) opts.started.value = true;
             result = controller.signal.aborted
                 ? { type: "stopped", message: "" }
                 : await adapter.run({

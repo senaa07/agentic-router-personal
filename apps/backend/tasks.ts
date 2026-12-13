@@ -301,7 +301,8 @@ function mergePending(current: unknown, kind: keyof Pending, done: string[]): { 
         next.rolledBack.length && `The user rolled back these files to an earlier state: ${listPaths(next.rolledBack, 30)}. Re-read them before editing.`,
         next.restored.length && `The user restored these files: ${listPaths(next.restored, 30)}. Re-read them before editing.`,
     ].filter(Boolean).join(" ");
-    return note ? { $set: { pendingPaths: next, pendingNote: note }, $unset: {} } : { $set: {}, $unset: { pendingPaths: "", pendingNote: "" } };
+    // A changed note is news to every provider again
+    return note ? { $set: { pendingPaths: next, pendingNote: note, noteSeenBy: [] }, $unset: {} } : { $set: {}, $unset: { pendingPaths: "", pendingNote: "", noteSeenBy: "" } };
 }
 
 // targets: what each undo restored a path to, to tell its own result from a later edit.

@@ -100,15 +100,18 @@ test("handoff keeps what matters and stays under the cap", () => {
     const earlier = Array.from({ length: 12 }, (_, i) => ({ ...task(i + 1), prompt: `earlier task ${i + 1} ` + "y".repeat(300) }));
     const line = (n: number, over: Partial<StepLine>): StepLine => ({ ...step(n, "src/App.tsx", "a", "b"), ...over });
     const steps = new Map([[13, [
-        line(1, { files: [{ path: "src/App.tsx", added: 3, removed: 1 }] }),
-        line(2, { name: "Bash", kind: "command", command: "bun test", ok: false, exitCode: 1, output: "SECRET", files: [] }),
+        line(1, { files: [{ path: "src/App.tsx", added: 3, removed: 1 }, ...Array.from({ length: 34 }, (_, i) => ({ path: `src/f${i}.ts`, added: 1, removed: 0 }))] }),
+        line(2, { name: "Bash", kind: "command", command: "bun test | tee `log`", ok: false, exitCode: 1, output: "SECRET", files: [] }),
         ...Array.from({ length: 8 }, (_, i) => line(i + 3, { name: "Bash", kind: "command", command: `echo ${i} ` + "z".repeat(500), files: [] })),
     ]]]);
     const text = buildHandoff({ tasks: [...earlier, main], main, steps, lastMessage: "w".repeat(2000), sessionDir: "/s/dir" });
     expect(text.length).toBeLessThanOrEqual(6000);
     expect(text).toContain("src/App.tsx");
     expect(text).toContain("+3 -1");
-    expect(text).toContain("bun test");
+    expect(text).toContain("`bun test | tee `log``"); // not rewritten for markdown
+    expect(text).toContain("The task being continued");
+    expect(text).toContain("and 5 more"); // 35 files, 30 shown
+    expect(text).toContain("Its last message"); // not pushed out by the file list
     expect(text).toContain("usage limit reached");
     expect(text).not.toContain("SECRET");
     expect(text).toContain("Full checkpoints: /s/dir.");

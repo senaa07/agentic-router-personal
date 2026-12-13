@@ -27,6 +27,10 @@ export const Session = new mongoose.Schema(
         // Files rolled back or restored by undo/redo since the last run ({ rolledBack, restored }), and the note built from them
         pendingNote: { type: String, required: false },
         pendingPaths: { type: mongoose.Schema.Types.Mixed, required: false },
+        // Providers that already got pendingNote; reset whenever the note changes
+        noteSeenBy: { type: [String], required: false },
+        // Agent -> number of the last task whose context was delivered to it
+        seen: { type: mongoose.Schema.Types.Mixed, required: false },
         redo: { type: mongoose.Schema.Types.Mixed, required: false },
         name: { type: String, required: false },
         // Skill names to load; empty = all discovered skills
