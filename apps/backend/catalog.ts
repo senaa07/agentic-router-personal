@@ -1,4 +1,6 @@
-import { z, type CatalogServer, type MarketplacePlugin } from "commons/types";
+import { z, str, registryEntry, registryPage, registryServer, type CatalogServer, type MarketplacePlugin, type RegistryServer } from "commons/types";
+
+export type { RegistryServer };
 import { toCatalogServer } from "./registryConfig";
 
 export { buildConfig, runtimeOf } from "./registryConfig";
@@ -10,55 +12,9 @@ const PAGE = 30;
 
 // ---- Registry shapes (everything optional is nullish: the registry sends null now and then) ----
 
-const str = z.string().nullish();
-const variable = z.object({
-    description: str,
-    isRequired: z.boolean().nullish(),
-    isSecret: z.boolean().nullish(),
-    default: str,
-    value: str,
-    choices: z.array(z.string()).nullish(),
-});
-const input = variable.extend({ variables: z.record(z.string(), variable).nullish() });
-const argument = input.extend({
-    type: z.enum(["positional", "named"]),
-    name: str,
-    valueHint: str,
-    format: str,
-    isRepeated: z.boolean().nullish(),
-});
-const named = input.extend({ name: z.string().min(1) });
-const pkg = z.object({
-    registryType: z.string(),
-    identifier: z.string().min(1),
-    version: str,
-    transport: z.object({ type: z.string() }).nullish(),
-    runtimeArguments: z.array(argument).nullish(),
-    packageArguments: z.array(argument).nullish(),
-    environmentVariables: z.array(named).nullish(),
-});
-const remote = z.object({
-    type: z.string(),
-    url: z.string().min(1),
-    headers: z.array(named).nullish(),
-    variables: z.record(z.string(), variable).nullish(),
-});
-const server = z.object({
-    name: z.string().min(1),
-    version: z.string().min(1),
-    title: str,
-    description: str,
-    websiteUrl: str,
-    packages: z.array(pkg).nullish(),
-    remotes: z.array(remote).nullish(),
-});
-export type RegistryServer = z.infer<typeof server>;
-const entry = z.object({ server, _meta: z.record(z.string(), z.unknown()).nullish() });
-const page = z.object({
-    servers: z.array(z.unknown()),
-    metadata: z.object({ nextCursor: str }).nullish(),
-});
-
+const server = registryServer;
+const entry = registryEntry;
+const page = registryPage;
 const statusOf = (meta: unknown): string | undefined =>
     (meta as Record<string, { status?: string } | undefined> | null | undefined)?.["io.modelcontextprotocol.registry/official"]?.status;
 

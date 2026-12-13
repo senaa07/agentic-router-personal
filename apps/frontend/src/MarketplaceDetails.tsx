@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ArrowLeft, Loader2, Plus, TriangleAlert } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Link, NAME_OK, Problem, TrustSwitch, clean, httpsUrl } from "./MarketplaceParts";
-import { defaultsOf, pairsToShow, previewLines, valuesToSend } from "./marketplaceFlow";
+import { defaultsOf, previewOf, valuesToSend } from "./marketplaceFlow";
 
 // What the user has typed for one item; kept while they look at another, dropped when the dialog closes or the install worked
 export type Draft = { idx: number; vals: Record<string, string>; label: string; trusted: boolean };
@@ -72,8 +72,8 @@ export function McpDetail({ server, draft, set, busy, installing, error, note, v
     useEffect(() => head.current?.focus(), [server.name]);
     const missing = (o?.inputs ?? []).filter((i) => i.required && !draft.vals[i.key]?.trim());
     const blocked = !o || !!o.unsupported || !!server.unsupported;
-    const lines = o && !blocked ? previewLines(o, draft.vals) : [];
-    const pairs = o && !blocked ? pairsToShow(o, draft.vals) : [];
+    const preview = o && !blocked ? previewOf(o, draft.vals) : { lines: [], pairs: [] };
+    const { lines, pairs } = preview;
     return (
         <div className="space-y-4">
             <Back onBack={onBack} disabled={installing} />
@@ -151,11 +151,13 @@ export function McpDetail({ server, draft, set, busy, installing, error, note, v
                         );
                     })}
                     <div className="space-y-1">
-                        <p className="text-sm font-medium">{o.argv ? "This command will be saved" : "This address will be saved"}</p>
+                        <p className="text-sm font-medium">{o.kind === "package" ? "This command will be saved" : "This address will be saved"}</p>
+                        <Problem>{preview.error}</Problem>
+                        {/* Whole, never cut, with invisible characters as escapes; a long one scrolls */}
                         <ol className="space-y-0.5">
                             {lines.map((l, n) => (
                                 <li key={n}>
-                                    <code className="block break-all rounded bg-muted px-2 py-0.5 text-xs">{clean(l, 1000)}</code>
+                                    <code className="block overflow-x-auto whitespace-pre rounded bg-muted px-2 py-0.5 text-xs">{l}</code>
                                 </li>
                             ))}
                         </ol>
@@ -163,7 +165,7 @@ export function McpDetail({ server, draft, set, busy, installing, error, note, v
                             <ul className="space-y-0.5 text-xs">
                                 {pairs.map((p, n) => (
                                     <li key={n} className="break-all">
-                                        <span className="text-muted-foreground">{p.kind === "env" ? "env" : "header"}</span> <code>{clean(p.name, 200)}</code> = <code>{clean(p.value, 1000)}</code>
+                                        <span className="text-muted-foreground">{p.kind === "env" ? "env" : "header"}</span> <code className="whitespace-pre-wrap">{p.name}</code> = <code className="whitespace-pre-wrap">{p.value}</code>
                                     </li>
                                 ))}
                             </ul>
@@ -178,7 +180,7 @@ export function McpDetail({ server, draft, set, busy, installing, error, note, v
                     set={set}
                     installing={installing}
                     busy={busy}
-                    ready={!missing.length}
+                    ready={!missing.length && !preview.error}
                     error={error}
                     note={`${missing.length ? `Fill in: ${missing.map((m) => clean(m.key, 100)).join(", ")}. ` : ""}${note}`}
                     above={(o?.warnings?.length ?? 0) > 0 && (

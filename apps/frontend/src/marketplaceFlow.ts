@@ -1,4 +1,4 @@
-import type { CatalogOption, Integration, OutgoingMessageType } from "commons/types";
+import { quoteArg, run, show, type CatalogOption, type Integration, type OutgoingMessageType } from "commons/types";
 
 // The dialog's request bookkeeping as pure functions: every answer or error is matched on its requestId,
 // so an old answer, a broadcast, or one for a closed dialog changes nothing.
@@ -49,41 +49,21 @@ export function valuesToSend(o: CatalogOption, vals: Record<string, string>): Re
     return out;
 }
 
-const quote = (a: string) => (/^[A-Za-z0-9_@%+=:,./<>#~-]+$/.test(a) ? a : JSON.stringify(a));
-const holes = (t: string) => [...t.matchAll(/<([^<>]+)>/g)].map((m) => m[1]!);
-
-// One entry per input in a text: typed ones as typed (a repeated one once per line), secrets stay <KEY>, empty ones make the text disappear
-function fillText(t: string, o: CatalogOption, vals: Record<string, string>): string[] | null {
-    let out = [t];
-    for (const k of new Set(holes(t))) {
-        const input = o.inputs.find((i) => i.key === k);
-        if (!input) continue;
-        const v = vals[k] ?? "";
-        const lines = (input.repeated ? v.split("\n") : [v]).map((x) => x.trim()).filter(Boolean);
-        if (!lines.length) return null;
-        out = out.flatMap((x) => (input.secret ? [x] : lines.map((l) => x.split(`<${k}>`).join(l))));
+// What will be saved, by the same code the server builds it with (run in commons/registry), in mask mode: a secret and a
+// required value still missing show as <KEY>. The server builds the real command itself from what is typed.
+export type Preview = { lines: string[]; pairs: { kind: "env" | "header"; name: string; value: string }[]; error?: string };
+export function previewOf(o: CatalogOption, vals: Record<string, string>): Preview {
+    try {
+        const raw = o.raw as never;
+        const src = o.kind === "package" ? { packages: [raw] } : { remotes: [raw] };
+        const { config: c } = run(src, { kind: o.kind, index: 0 }, valuesToSend(o, vals), true);
+        if (c.kind === "plugin") return { lines: [], pairs: [] };
+        const lines = c.kind === "stdio" ? [c.command, ...c.args].map(quoteArg) : [show(c.url)];
+        const kv = c.kind === "stdio" ? c.env : c.headers;
+        return { lines, pairs: Object.entries(kv ?? {}).map(([name, value]) => ({ kind: c.kind === "stdio" ? ("env" as const) : ("header" as const), name: show(name), value: show(value) })) };
+    } catch (e) {
+        return { lines: [], pairs: [], error: (e as Error).message };
     }
-    return out;
-}
-
-// The command and each argument on its own line, as it will be saved; a remote's address is one line
-export function previewLines(o: CatalogOption, vals: Record<string, string>): string[] {
-    if (!o.argv) return fillText(o.preview, o, vals) ?? [o.preview.replace(/<[^<>]+>/g, "")];
-    const out: string[] = [];
-    for (const a of o.argv) {
-        const filled = fillText(a, o, vals);
-        if (filled) out.push(...filled.map(quote));
-        else if (/^<[^<>]+>$/.test(a) && out.at(-1)?.startsWith("-") && !out.at(-1)!.includes("=")) out.pop(); // its flag goes with it
-    }
-    return out;
-}
-
-// env and header pairs as they will be saved: one whose value waits for an empty input is left out
-export function pairsToShow(o: CatalogOption, vals: Record<string, string>) {
-    return o.pairs.flatMap((p) => {
-        const v = fillText(p.value, o, vals);
-        return v ? [{ ...p, value: v.join(" ") }] : [];
-    });
 }
 
 // What an input starts with: its default

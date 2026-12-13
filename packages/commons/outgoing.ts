@@ -219,7 +219,8 @@ export type CatalogOption = {
     label: string; // e.g. "npm @a/b 1.2.0"
     inputs: CatalogInput[];
     preview: string; // command or URL, with <KEY> where a value goes
-    argv?: string[]; // stdio: the command and each argument on its own, with <KEY> where a value goes (preview is these joined)
+    // The registry's own package or remote, so the form builds what will be saved with the same code as the server (run in commons/registry)
+    raw?: unknown;
     // Every env var and header that will be saved: fixed values as they are, typed ones as <KEY>
     pairs: { kind: "env" | "header"; name: string; value: string }[];
     // Docker arguments that widen what the container can reach, to show before Install

@@ -121,12 +121,12 @@ export function Found({ i, busy, saving, error, onSave }: { i: Integration; busy
             <p className="font-medium">Installed as {i.name}</p>
             {p && (
                 <ul className="list-disc pl-5 break-words">
-                    <li>{list("skill", p.skills)}{p.skills.length ? `: ${p.skills.map(clean).join(", ")}` : ""}</li>
-                    <li>{list("command", p.commands)}{p.commands.length ? `: ${p.commands.map(clean).join(", ")}` : ""}</li>
+                    <li>{list("skill", p.skills)}{p.skills.length ? `: ${p.skills.map((x) => clean(x)).join(", ")}` : ""}</li>
+                    <li>{list("command", p.commands)}{p.commands.length ? `: ${p.commands.map((x) => clean(x)).join(", ")}` : ""}</li>
                     <li>{list("subagent", p.agents)} (Claude only)</li>
                     <li>{p.hooks ? "Has hooks (Claude only, they run code on this computer)" : "No hooks"}</li>
                     <li>{p.lspServers?.length ? `Language servers (Claude only, they run code on this computer): ${p.lspServers.map((x) => clean(x, 60)).join(", ")}` : "No language servers"}</li>
-                    <li>{i.servers?.length ? `MCP servers: ${i.servers.map(clean).join(", ")}` : "No MCP servers"}</li>
+                    <li>{i.servers?.length ? `MCP servers: ${i.servers.map((x) => clean(x)).join(", ")}` : "No MCP servers"}</li>
                 </ul>
             )}
             {i.unsupported?.map((u) => (
@@ -139,7 +139,7 @@ export function Found({ i, busy, saving, error, onSave }: { i: Integration; busy
     );
 }
 
-export type SignIn = { url: string; host: string; warning?: string; finished?: { ok: boolean; message?: string } };
+export type SignIn = { url: string; host: string; warning?: string; finished?: { ok: boolean; message?: string }; lost?: boolean };
 export type CursorStatus = { written: string[]; problems: { server?: string; text: string }[]; envVars: { server: string; name: string }[] };
 export type Test = { ok: boolean; status: string; error?: string };
 // What the installed list needs from the dialog
@@ -150,7 +150,7 @@ export type Ctx = {
     tests: Record<string, Test>;
     signIns: Record<string, SignIn>;
     cursor: Record<string, CursorStatus>;
-    run: (key: string, msg: IncomingMessgageType, then?: () => void) => void;
+    run: (key: string, msg: IncomingMessgageType, then?: () => string | void) => void;
     forget: (id: string, server: string) => void; // drop a sign-in link
 };
 
@@ -233,7 +233,13 @@ export function InstalledCard({ i, c, onUninstall }: { i: Integration; c: Ctx; o
                             <span className="text-destructive">The sign-in address wasn't a safe link, so it isn't shown.</span>
                         )}
                         <p role="status" className="text-muted-foreground">
-                            {si.finished ? `Sign-in failed${si.finished.message ? `: ${clean(si.finished.message, 300)}` : "."}` : "Waiting for you to finish signing in..."}
+                            {si.finished
+                                ? si.finished.ok
+                                    ? "Signed in. Updating the list..."
+                                    : `Sign-in failed${si.finished.message ? `: ${clean(si.finished.message, 300)}` : "."}`
+                                : si.lost
+                                  ? "The connection was lost. If you finish signing in in the browser, this shows as signed in once the list is updated. Otherwise start the sign-in again."
+                                  : "Waiting for you to finish signing in..."}
                         </p>
                     </div>
                 ) : null;

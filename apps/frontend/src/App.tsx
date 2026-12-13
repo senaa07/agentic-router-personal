@@ -228,7 +228,8 @@ export function App() {
                     );
                     toast.success("Session skills & tools saved");
                 }
-                if (data.type === "integration-tested") {
+                // The Marketplace shows its own test results (in the dialog, or as a toast once if it was closed)
+                if (data.type === "integration-tested" && !data.requestId?.startsWith("mp")) {
                     const { id, name, ok, status, error } = data.payload;
                     // Same id as the "Testing..." toast, so it replaces it
                     const opts = { id: `test-${id}` };

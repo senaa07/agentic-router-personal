@@ -17,6 +17,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { Loader2, Store } from "lucide-react";
+import { toast } from "sonner";
 import { useContext, useEffect, useRef, useState } from "react";
 import { AddByHand, Found, InstalledCard, Problem, clean, labelFor, typeOf } from "./MarketplaceParts";
 import type { Ctx, CursorStatus, SignIn, Tab, Test } from "./MarketplaceParts";
@@ -88,7 +89,7 @@ function useBrowse<T extends { name: string }>(tab: "mcp" | "plugins", on: boole
         };
     }, [socket]);
 
-    return { q, setQ, ...b, retry: () => request(b.retryMore), loadMore: () => request(true) };
+    return { q, setQ, ...b, retry: () => request(b.retryMore), reload: () => request(false), loadMore: () => request(true) };
 }
 
 // Search box, the states of a catalogue list, and Load more
@@ -169,6 +170,7 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
     const [handKey, setHandKey] = useState(0);
     const op = useRef<{ id: string; key: string; then?: () => void; timer: number } | null>(null);
     const body = useRef<HTMLDivElement>(null);
+    const openRef = useRef(false); // a change that ends after the dialog was closed is reported as a toast, once
     const back = useRef("");
 
     const mcp = useBrowse<CatalogServer>("mcp", open && seen.mcp, socket);
@@ -197,6 +199,7 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
         if (err) {
             setErrors((e) => ({ ...e, [o.key]: err }));
             setSay(err);
+            if (!openRef.current) toast.error(err);
         }
     };
     const run: Ctx["run"] = (key, msg, then) => {
@@ -227,6 +230,7 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
                 const { id, name, ...t } = m.payload;
                 setTests((all) => ({ ...all, [id]: t }));
                 setSay(`${name}: ${t.status}`);
+                if (!openRef.current && m.requestId?.startsWith("mp")) (t.ok ? toast.success : toast.error)(`${name}: ${t.status}${t.error ? ` - ${t.error}` : ""}`);
             }
             if (m.type === "sign-in-url") {
                 const { id, server, url, host, warning } = m.payload;
@@ -243,12 +247,15 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
             const r = opHeard(o, m);
             if (!o || !r.done) return;
             end(r.error);
-            if (!r.error) o.then?.();
+            if (!r.error) {
+                const said = o.then?.();
+                if (!openRef.current) toast.success(said || "Done.");
+            }
         };
         const onClose = () => {
             if (op.current) end(LOST);
             // A sign-in that was waiting can't be finished on this connection
-            setSignIns((all) => Object.fromEntries(Object.entries(all).map(([k, v]) => [k, v.finished ? v : { ...v, finished: { ok: false, message: "The connection was lost, so this sign-in link no longer works. Start the sign-in again." } }])));
+            setSignIns((all) => Object.fromEntries(Object.entries(all).map(([k, v]) => [k, v.finished ? v : { ...v, lost: true }])));
         };
         socket.addEventListener("message", onMsg);
         socket.addEventListener("close", onClose);
@@ -258,6 +265,15 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
         };
     }, [socket]);
 
+    // "The source has changed": load the list again, and show the new source and commit in the open detail
+    useEffect(() => {
+        if (Object.values(errors).some((e) => e.includes("changed since you looked"))) plugins.reload();
+    }, [errors]);
+    useEffect(() => {
+        if (detail?.kind !== "plugin") return;
+        const fresh = plugins.items.find((p) => p.name === detail.plugin.name);
+        if (fresh && JSON.stringify(fresh.source) !== JSON.stringify(detail.plugin.source)) setDetail({ kind: "plugin", plugin: fresh });
+    }, [plugins.items]);
     // A sign-in that worked, or whose integration is gone, has nothing left to show
     useEffect(() => {
         setSignIns((all) => {
@@ -291,11 +307,13 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
     const cs = project && cursor[project.id];
     const install = (d: Detail, label: string, msg: IncomingMessgageType) =>
         run(`install:${itemKey(d)}`, msg, () => {
-            setNotice(`Installed ${label}${project ? ` and switched it on in ${project.name}` : ""}.`);
-            setSay(`Installed ${label}.`);
+            const said = `Installed ${label}${project ? ` and switched it on in ${project.name}` : ""}.`;
+            setNotice(said);
+            setSay(said);
             setDrafts(({ [itemKey(d)]: _, ...rest }) => rest); // typed values (secrets too) are not kept
             if (d.kind === "plugin") setJustInstalled((j) => ({ ...j, [itemKey(d)]: label }));
             else setDetail((cur) => (cur && itemKey(cur) === itemKey(d) ? null : cur));
+            return said;
         });
     const found = detail?.kind === "plugin" ? integrations.find((i) => i.name === justInstalled[itemKey(detail)]) : undefined;
     const cats = [...new Set(plugins.items.map((p) => p.category).filter((x): x is string => !!x))].sort();
@@ -306,9 +324,10 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
             open={open}
             onOpenChange={(o) => {
                 setOpen(o);
+                openRef.current = o;
                 if (!o) {
-                    end(); // an answer that comes later is ignored
-                    setDrafts({});
+                    setDrafts({}); // typed values (secrets too) are dropped; a change still running is reported when it ends
+
                     setJustInstalled({});
                 }
                 if (o) {
