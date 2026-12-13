@@ -87,7 +87,7 @@ export class UserManager {
                     })),
             }));
 
-            user.sendMessage({ type: "init", workspaces: response });
+            user.release({ type: "init", workspaces: response });
             // A run may be waiting for an answer this tab never saw
             for (const m of pendingRequests()) user.sendMessage(m);
             user.sendMessage({
@@ -127,6 +127,7 @@ export class UserManager {
         } catch (e) {
             // e.g. MongoDB is down; without this the rejection goes unhandled
             console.error("Failed to load workspaces:", e);
+            user.release();
             user.sendMessage({
                 type: "error",
                 payload: {

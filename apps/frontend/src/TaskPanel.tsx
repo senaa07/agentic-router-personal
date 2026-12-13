@@ -345,9 +345,9 @@ export function ProviderPicker({
         onRequestDone();
         choose(a);
     }, [request]);
+    const { settings } = useContext(AppContext);
     if (!current) return null;
     const doSwitch = (a: AgentInfo) => send(socket, { type: "switch-agent", payload: { sessionId: session.id, agent: a.id } });
-    const { settings } = useContext(AppContext);
     const use = { limits: settings?.limits.maxTurns != null || settings?.limits.maxBudgetUsd != null, skills: (session.skills?.length ?? 0) > 0 };
     const lines = (a: AgentInfo) => switchLines(current, a, mode, session.tasks.map((t) => t.agent), modeLabel, use);
     const choose = (a: AgentInfo) => (lines(a).length ? setTarget(a) : doSwitch(a));

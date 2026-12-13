@@ -162,6 +162,17 @@ async function holdSession<T>(sessionId: string, fn: () => Promise<T>): Promise<
 // ponytail: in-memory, so it only works with a single backend process
 const connected = new Set<User>();
 
+// With no tab left nobody can answer a card, so deny them rather than leave runs paused forever.
+// ponytail: after a grace period, so a reload (old socket closes, new one connects) keeps its cards: 30 seconds
+let graceTimer: ReturnType<typeof setTimeout> | undefined;
+function startGrace() {
+    clearTimeout(graceTimer);
+    graceTimer = setTimeout(() => {
+        if (!connected.size) for (const p of [...pendingApprovals.values()]) p.answer(false);
+    }, 30_000);
+    graceTimer.unref();
+}
+
 // Tool calls waiting for the user's approve/deny, by requestId. Any tab can answer.
 const pendingApprovals = new Map<
     string,
@@ -237,6 +248,8 @@ const inline = (s: string, max = 200) => "`" + s.replace(/\s+/g, " ").replace(/`
 // A damaged document (e.g. threads: null) counts as empty
 const plainRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
+const SHARED = new Set<string>(["workspace-created", "workspace-deleted", "session-deleted", "session-renamed", "session-updated"]);
+
 export class User {
     public id: string;
     private socket: WebSocket;
@@ -245,16 +258,24 @@ export class User {
         this.id = uuid();
         this.socket = socket;
         connected.add(this);
+        clearTimeout(graceTimer);
     }
 
-    // The socket closed. With no tab left nobody can answer a card, so deny them rather than leave runs paused forever.
-    // ponytail: after a grace period, so a reload (old socket closes, new one connects) keeps its cards: 30 seconds
+    // Until the first state is sent (see release), messages wait here so they can't be overtaken by an older init
+    private held: OutgoingMessageType[] | null = [];
+
+    // Sends the opening state, then whatever came in while it was being read
+    release(first?: OutgoingMessageType) {
+        const queued = this.held ?? [];
+        this.held = null;
+        if (first) this.sendMessage(first);
+        for (const m of queued) this.sendMessage(m);
+    }
+
+    // The socket closed
     close() {
         connected.delete(this);
-        if (connected.size) return;
-        setTimeout(() => {
-            if (!connected.size) for (const p of [...pendingApprovals.values()]) p.answer(false);
-        }, 30_000).unref();
+        if (!connected.size) startGrace();
     }
 
     // To every open tab; `except` gets the same message as the answer to its own request
@@ -264,11 +285,20 @@ export class User {
 
     async sendMessage(payload: OutgoingMessageType) {
         // The client may disconnect mid agent run; the result is still saved to the db
+        if (this.held) return void this.held.push(payload);
         if (this.socket.readyState !== WebSocket.OPEN) return;
         this.socket.send(JSON.stringify(payload));
     }
 
-    async handleIncomingMessage(
+    // Results that every tab needs; the tab that asked gets its copy as the answer
+    async handleIncomingMessage(msg: IncomingMessgageType): Promise<OutgoingMessageType> {
+        const r = await this.handle(msg);
+        if (r.type === "session-created") this.broadcast({ ...r, payload: { ...r.payload, fromOtherTab: true } }, this);
+        else if (SHARED.has(r.type)) this.broadcast(r, this);
+        return r;
+    }
+
+    private async handle(
         msg: IncomingMessgageType,
     ): Promise<OutgoingMessageType> {
         if (msg.type === "create-workspace") {
@@ -1218,6 +1248,7 @@ export class User {
             });
             stop.addEventListener("abort", () => answer(false), { once: true });
             this.broadcast({ type: "permission-request", payload: { sessionId, request } });
+            if (!connected.size) startGrace(); // no tab to show the card
         });
     }
 

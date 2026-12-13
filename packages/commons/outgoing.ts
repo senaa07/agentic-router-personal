@@ -19,6 +19,8 @@ export const SessionCreatedSchema = z.object({
     id: z.string(),
     workspaceId: z.string(),
     agent: z.enum(AGENT_IDS),
+    // Set on the copy sent to the other tabs: they add the session but keep what they show
+    fromOtherTab: z.boolean().optional(),
 });
 
 export type SessionCreatedSchemaType = z.infer<typeof SessionCreatedSchema>;

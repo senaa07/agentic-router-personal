@@ -269,16 +269,17 @@ export function App() {
                     if (sessionId) endRun(sessionId);
                 }
                 if (data.type === "workspace-created") {
-                    setWorkspaces((workspaces) => [
-                        { ...data.payload, sessions: [] },
-                        ...workspaces,
-                    ]);
+                    setWorkspaces((workspaces) =>
+                        workspaces.some((w) => w.id === data.payload.id)
+                            ? workspaces
+                            : [{ ...data.payload, sessions: [] }, ...workspaces],
+                    );
                 }
                 if (data.type === "session-created") {
-                    const { id, workspaceId, agent } = data.payload;
+                    const { id, workspaceId, agent, fromOtherTab } = data.payload;
                     setWorkspaces((workspaces) =>
                         workspaces.map((w) =>
-                            w.id === workspaceId
+                            w.id === workspaceId && !w.sessions.some((s) => s.id === id)
                                 ? {
                                       ...w,
                                       sessions: [
@@ -295,7 +296,7 @@ export function App() {
                                 : w,
                         ),
                     );
-                    setActiveSessionId(id);
+                    if (!fromOtherTab) setActiveSessionId(id);
                 }
                 if (data.type === "session-updated") {
                     const { id, agent, tasks, canRedo } = data.payload;
