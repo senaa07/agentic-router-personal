@@ -154,14 +154,12 @@ export async function resolveRun(workspaceId: unknown, tokens = true): Promise<{
     const skipped: string[] = [];
     const add = async (doc: IntegrationDoc, server: string, run: RunIntegration, filled = false) => {
         if (!tokens) {
-            // For Cursor's file: what could show a secret there is marked, and cursorConfig keeps it out of the file
-            // (a launcher script, or a ${env:NAME} address). Registry servers are written as they are unless they say otherwise.
-            const registry = (doc as { origin?: { catalog?: string } }).origin?.catalog === "registry";
+            // For Cursor's file (stdio servers always go through a launcher there): a remote address is written as it is only if
+            // it came from the registry with nothing typed into it, or is plainly safe; otherwise it becomes a ${env:NAME} reference
+            const o = (doc as { origin?: { catalog?: string; typedUrl?: boolean } }).origin;
             const c0 = run.config;
-            const c: IntegrationConfig =
-                c0.kind === "stdio"
-                    ? filled || (server === "" && !registry) ? { ...c0, secretArgs: true } : c0
-                    : c0.kind === "plugin" ? c0 : c0.secretUrl || filled || (!registry && !plainlySafeUrl(c0.url)) ? { ...c0, secretUrl: c0.secretUrl ?? "path" } : c0;
+            const asIs = (o?.catalog === "registry" && !o.typedUrl) || (!filled && c0.kind !== "stdio" && c0.kind !== "plugin" && plainlySafeUrl(c0.url));
+            const c: IntegrationConfig = c0.kind === "stdio" || c0.kind === "plugin" ? c0 : !c0.secretUrl && !filled && asIs ? c0 : { ...c0, secretUrl: c0.secretUrl ?? "path" };
             runs.push({ ...run, config: c });
             if ((c.kind === "http" || c.kind === "sse") && !hasManualAuth(c.headers) && (signInState(doc, server) !== "none" || wantsSignIn(String(doc._id), server))) oauth.add(run.name);
             return;
@@ -186,9 +184,8 @@ export async function resolveRun(workspaceId: unknown, tokens = true): Promise<{
         const values = valuesOf(doc);
         for (const s of plugin.servers) {
             const config = fillServer(s.config, values);
-            // A value typed for the command, arguments or address would show in plain text in Cursor's file (a default was filled in at install)
-            const t = s.config;
-            const filled = t.kind === "stdio" ? [t.command, ...(t.args ?? [])].some((x) => x.includes("${")) : t.url.includes("${");
+            // A value typed for the address would show in plain text in Cursor's file (a default was filled in at install)
+            const filled = s.config.kind !== "stdio" && s.config.url.includes("${");
             if (config) await add(doc, s.name, { name: runName(doc.name, s.name), trusted: doc.trusted, config }, filled);
             else unfilled.push(runName(doc.name, s.name));
         }
@@ -380,13 +377,14 @@ export const cursorStatuses = () => [...lastCursor.values()];
 // can't be read, the file is left alone and that is reported (nothing is removed on a guess).
 async function syncCursorOnce(me: { path: string }, id: string, real: string, announce: Announce, leaving: boolean) {
     const all = await WorkspaceModel.find().select("path cursorServers");
+    if (leaving) lastCursor.delete(id); // a deleted project keeps no status
     const group: typeof all = [];
     for (const w of all) if ((await realPath(w.path)) === real) group.push(w);
     const live = group.filter((w) => !(leaving && String(w._id) === id));
     const send = (list: typeof group, r: Omit<CursorStatus["payload"], "workspaceId">) =>
         list.forEach((w) => {
             const m: CursorStatus = { type: "cursor-status", payload: { workspaceId: String(w._id), ...r } };
-            lastCursor.set(String(w._id), m);
+            if (!(leaving && String(w._id) === id)) lastCursor.set(String(w._id), m);
             announce(m);
         });
     const servers = new Map<string, RunIntegration>();
@@ -420,7 +418,8 @@ async function cursorTurn(id: string, announce: Announce, leaving: boolean) {
     const me = await WorkspaceModel.findById(id).select("path");
     if (!me) return;
     const real = await realPath(me.path);
-    const run = (cursorChains.get(real) ?? Promise.resolve()).then(() => syncCursorOnce(me, id, real, announce, leaving));
+    // A sync queued for a project that has been deleted since ends at once when its turn comes
+    const run = (cursorChains.get(real) ?? Promise.resolve()).then(() => (!leaving && deletedProjects.has(id) ? undefined : syncCursorOnce(me, id, real, announce, leaving)));
     const tail = run.catch(() => {});
     cursorChains.set(real, tail);
     void tail.then(() => cursorChains.get(real) === tail && cursorChains.delete(real));
@@ -451,7 +450,12 @@ export const cursorIdle = async () => {
 };
 
 // Before a project is deleted: its entries and env files go too (what can't be removed is reported)
-export const dropCursor = (w: { _id: unknown }, announce: Announce = () => {}) => syncCursorFor(w._id, announce, true);
+const deletedProjects = new Set<string>();
+export const dropCursor = (w: { _id: unknown }, announce: Announce = () => {}) => {
+    const id = String(w._id);
+    deletedProjects.add(id);
+    return syncCursorFor(id, announce, true).finally(() => deletedProjects.delete(id));
+};
 
 // At startup (not waited for): repairs what a crash left half-done, and removes folders no project owns
 export async function syncAllCursor(announce: Announce) {
@@ -592,7 +596,8 @@ export async function handleIntegration(
         // The entry is fetched again here: the browser only says which one and what was typed
         const registryEntry = await fetchServer(data.name, data.version);
         const config = buildConfig(registryEntry, data.choice, data.values);
-        const origin = { catalog: "registry" as const, name: registryEntry.name, version: registryEntry.version };
+        // typedUrl: something was typed into the remote's address (a flag, never the value); the browser never sees it
+        const origin = { catalog: "registry" as const, name: registryEntry.name, version: registryEntry.version, typedUrl: data.choice.kind === "remote" && !!registryEntry.remotes?.[data.choice.index]?.url.includes("{") };
         const program = runtimeOf(config);
         if (program && !Bun.which(program)) throw new Error(`"${program}" isn't installed on this computer, and this server needs it. Install it and try again.`);
         if (data.workspaceId && !(await WorkspaceModel.exists({ _id: data.workspaceId }))) throw new Error("This project no longer exists.");

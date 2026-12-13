@@ -675,8 +675,8 @@ test("cursor: a launcher carries secret arguments exactly, and nothing secret is
 
 test("cursor: addresses, old records, a failed write and an edited entry's env file", async () => {
     const c = await cur();
-    expect(["https://x.test/mcp", "https://x.test/v1/", "http://localhost:3000/a-b"].map(plainlySafeUrl)).toEqual([true, true, true]);
-    expect(["http://x.test/mcp", "https://u:p@x.test/mcp", "https://x.test/mcp?k=1", "https://x.test/Abc", "https://x.test/mcp/abc123"].map(plainlySafeUrl)).toEqual([false, false, false, false, false]);
+    expect(["https://x.test/mcp", "https://x.test/v1/", "http://localhost:3000/api/v2/sse"].map(plainlySafeUrl)).toEqual([true, true, true]);
+    expect(["http://x.test/mcp", "https://u:p@x.test/mcp", "https://x.test/mcp?k=1", "https://x.test/Abc", "https://x.test/mcp/abc123", "https://x.test/team"].map(plainlySafeUrl)).toEqual([false, false, false, false, false, false]);
     const stdio = (name: string, args: string[], env: Record<string, string> = {}) => ({ name, trusted: false, config: { kind: "stdio" as const, command: "npx", args, env } });
     const secretUrl = { ...remote("d"), config: { ...remote("d").config, url: "https://x.test/mcp?api_key=abc", secretUrl: "path" as const } };
     const old = { name: "old", trusted: false, config: { kind: "stdio" as const, command: "x", args: [] } } as never; // saved before env existed
@@ -691,10 +691,29 @@ test("cursor: addresses, old records, a failed write and an edited entry's env f
     const again = await syncCursor(c.ws(failed.written), [stdio("ok", ["-e", "OTHER"], { K: "v1" })], new Set(), { root: c.root });
     expect(again.written).toEqual(["ok"]);
     const j = await c.read();
-    j.mcpServers.ok.args = ["--mine"]; // the user changes our entry: it stays theirs, and its env file stays current
+    j.mcpServers.ok.note = "mine"; // the user changes our entry: it stays theirs, and its env file stays current
     await fsp.writeFile(c.file, JSON.stringify(j));
     const edited = await syncCursor(c.ws(again.written), [stdio("ok", ["-e", "OTHER"], { K: "v2" })], new Set(), { root: c.root });
     expect(edited.written).toEqual([]);
-    expect((await c.read()).mcpServers.ok.args).toEqual(["--mine"]);
+    expect((await c.read()).mcpServers.ok.note).toBe("mine");
     expect(await fsp.readFile(join(c.root, "cursor", "w1", "ok.env"), "utf8")).toBe("K='v2'\n");
 });
+
+// Wherever a stdio server comes from, mcp.json holds no argument: they are all in the launcher
+const ORIGINS: [string, string[]][] = [
+    ["registry, a typed input that isn't marked secret", ["--api-key", "sk-TYPED-1"]],
+    ["plugin, a literal key in its arguments", ["--token=TOKEN-LITERAL-2"]],
+    ["hand-added, a connection string", ["postgres://user:PASS-3@db.test/app"]],
+    ["hand-added, a bare key and a header", ["sk-BARE-4", "-H", "X-Api-Key: KEY-5"]],
+];
+for (const [name, args] of ORIGINS) {
+    test(`cursor: no typed value reaches mcp.json (${name})`, async () => {
+        const c = await cur();
+        const r = await syncCursor(c.ws(), [{ name: "s", trusted: false, config: { kind: "stdio", command: "npx", args, env: {} } }], new Set(), { root: c.root });
+        expect(r.written).toEqual(["s"]);
+        const text = await fsp.readFile(c.file, "utf8");
+        for (const a of args) expect(text).not.toContain(a);
+        expect(JSON.parse(text).mcpServers.s.args).toBeUndefined();
+        expect(await fsp.readFile(join(c.root, "cursor", "w1", "s.sh"), "utf8")).toContain(args.at(-1)!);
+    });
+}

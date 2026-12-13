@@ -4,7 +4,7 @@ import { pendingRequests, User } from "./User";
 import { cursorStatuses, listIntegrations } from "./integrations";
 import { databaseReady, errorKind } from "./shared";
 import { SessionModel, WorkspaceModel } from "db/client";
-import type { AgentId, Message, Workspace } from "commons/types";
+import type { AgentId, Message, OutgoingMessageType, Workspace } from "commons/types";
 import { getAdapter, listAgents } from "./adapters";
 import { getSettings, toClientSettings } from "./settings";
 import { clientTasks, type StoredTask } from "./tasks";
@@ -21,6 +21,11 @@ export class UserManager {
             UserManager.instance = new UserManager();
         }
         return UserManager.instance;
+    }
+
+    // To every open tab
+    broadcast(m: OutgoingMessageType): void {
+        for (const u of this.users) void u.sendMessage(m);
     }
 
     async addUser(socket: WebSocket): Promise<void> {
