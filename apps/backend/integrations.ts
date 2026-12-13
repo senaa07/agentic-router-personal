@@ -155,10 +155,10 @@ export async function resolveRun(workspaceId: unknown, tokens = true): Promise<{
     const add = async (doc: IntegrationDoc, server: string, run: RunIntegration, filled = false) => {
         if (!tokens) {
             // For Cursor's file (stdio servers always go through a launcher there): a remote address is written as it is only if
-            // it came from the registry with nothing typed into it, or is plainly safe; otherwise it becomes a ${env:NAME} reference
+            // its record says it came from the registry with nothing typed into it, or it is plainly safe; otherwise it becomes a ${env:NAME} reference
             const o = (doc as { origin?: { catalog?: string; typedUrl?: boolean } }).origin;
             const c0 = run.config;
-            const asIs = (o?.catalog === "registry" && !o.typedUrl) || (!filled && c0.kind !== "stdio" && c0.kind !== "plugin" && plainlySafeUrl(c0.url));
+            const asIs = (o?.catalog === "registry" && o.typedUrl === false) || (!filled && c0.kind !== "stdio" && c0.kind !== "plugin" && plainlySafeUrl(c0.url));
             const c: IntegrationConfig = c0.kind === "stdio" || c0.kind === "plugin" ? c0 : !c0.secretUrl && !filled && asIs ? c0 : { ...c0, secretUrl: c0.secretUrl ?? "path" };
             runs.push({ ...run, config: c });
             if ((c.kind === "http" || c.kind === "sse") && !hasManualAuth(c.headers) && (signInState(doc, server) !== "none" || wantsSignIn(String(doc._id), server))) oauth.add(run.name);

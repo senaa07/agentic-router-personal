@@ -586,6 +586,20 @@ test("cursor: a name the user already uses is reported, not replaced; an edited 
     expect(r2.written).toEqual([]);
     expect(r2.problems.filter((p) => p.server === "b")).toMatchObject([{ text: expect.stringContaining("You changed its entry") }]);
     expect((await c.read()).mcpServers.b.url).toBe("https://mine.test");
+    // Another project: an entry identical to one of ours is the user's while ours is still there, and ours once that project has moved here
+    const other = await cur();
+    const on = (id: string, path: string, servers: Parameters<typeof syncCursor>[1], had: string[] = []) => syncCursor({ id, path, cursorServers: had }, servers, new Set(), { root: c.root });
+    await on("w2", other.path, [remote("r"), local("s", { K: "v" })]);
+    const copy = await cur();
+    await fsp.cp(join(other.path, ".cursor"), join(copy.path, ".cursor"), { recursive: true });
+    const r3 = await on("w3", copy.path, [remote("r"), local("s", { K: "v" })]);
+    expect(r3.written).toEqual(["s"]); // only our launcher can't be anybody else's
+    expect(r3.problems).toMatchObject([{ server: "r" }]);
+    await on("w3", copy.path, [], r3.written);
+    expect((await copy.read()).mcpServers).toEqual({ r: { url: "https://x.test/mcp" } });
+    const moved = `${other.path}-moved`;
+    await fsp.rename(other.path, moved);
+    expect(await on("w4", moved, [remote("r"), local("s", { K: "v" })])).toMatchObject({ written: ["r", "s"], problems: [] });
 });
 
 test("fix round 3: shell forms are Claude's two patterns only, restrictions stay, aliases are refused", () => {

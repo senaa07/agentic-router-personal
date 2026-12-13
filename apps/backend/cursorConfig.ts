@@ -175,7 +175,7 @@ const INVALID = ".cursor/mcp.json isn't a valid JSON object (comments aren't all
 
 // Our entries inserted, replaced or cut in the file's text; everything else is copied as it is.
 // null = the file can't be edited safely (the reason is in `problems`).
-function splice(text: string | null, ws: CursorWorkspace, want: Map<string, Planned>, state: State, problems: CursorProblem[], claims: Map<string, string[]>): Spliced | null {
+async function splice(text: string | null, ws: CursorWorkspace, want: Map<string, Planned>, state: State, problems: CursorProblem[], dir: string): Promise<Spliced | null> {
     const refuse = (why: string) => (problems.push({ text: why }), null);
     const eol = text?.includes("\r\n") ? "\r\n" : "\n";
     const t = text ?? "";
@@ -217,10 +217,9 @@ function splice(text: string | null, ws: CursorWorkspace, want: Map<string, Plan
         const cur: unknown = m ? JSON.parse(t.slice(m.vs, m.ve)) : undefined;
         const was = ws.cursorServers.includes(n) && Object.hasOwn(state.hashes, n);
         const next = want.get(n);
-        // An entry another project's record shows the app wrote, exactly as it is, was written for this project's earlier home (a moved or copied project)
-        const adopted = !!m && !was && !!next && !!claims.get(n)?.includes(hashOf(cur));
-        const owned = !!m && ((was && state.hashes[n]!.includes(hashOf(cur))) || adopted);
-        if (m && !owned && (was || state.envKept.some((f) => serverOf(f) === n))) {
+        const kept = state.envKept.some((f) => serverOf(f) === n); // the user changed it earlier
+        const owned = !!m && (await isOurs(n, cur, was ? state.hashes[n]! : kept ? [] : null, dir));
+        if (m && !owned && (was || kept)) {
             if (was) problems.push({ server: n, text: "You changed its entry in .cursor/mcp.json, so the app no longer manages it." });
             for (const f of next?.files ?? []) if (isObject(cur) && cur[f.field] === next!.entry[f.field]) keepEnv.push(f.name); // files it still points to stay up to date
         } else if (next && (!m || owned)) {
@@ -318,7 +317,7 @@ async function stateOf(dir: string, problems: CursorProblem[]): Promise<State> {
     try {
         const s = JSON.parse(raw.toString("utf8"));
         const hashes = Object.fromEntries(Object.entries(isObject(s.hashes) ? s.hashes : {}).map(([k, v]) => [k, ([] as unknown[]).concat(v).filter((x): x is string => typeof x === "string")]));
-        return { hashes, envKept: Array.isArray(s.envKept) ? s.envKept.filter((x: unknown) => typeof x === "string") : [], createdFile: !!s.createdFile, createdDir: !!s.createdDir };
+        return { hashes, envKept: Array.isArray(s.envKept) ? s.envKept.filter((x: unknown) => typeof x === "string") : [], createdFile: !!s.createdFile, createdDir: !!s.createdDir, paths: Array.isArray(s.paths) ? s.paths.filter((x: unknown) => typeof x === "string") : [] };
     } catch {
         problems.push({ text: "The app's record of what it wrote to Cursor was unreadable, so earlier entries in .cursor/mcp.json are no longer recognised as the app's." });
         return { hashes: {}, envKept: [], corrupt: true };
@@ -333,14 +332,26 @@ async function saveDir(dir: string, files: Record<string, string>, prune: boolea
     if (prune) for (const f of await readdir(dir)) if (!(f in files)) await rm(join(dir, f), { force: true, recursive: true });
 }
 
-// What the other projects' records say the app wrote, per server name
-async function claimsOf(dir: string) {
-    const out = new Map<string, string[]>();
-    for (const d of await readdir(dirname(dir)).catch(() => [])) {
-        if (d === basename(dir)) continue;
-        for (const [n, h] of Object.entries((await stateOf(join(dirname(dir), d), [])).hashes)) out.set(n, [...(out.get(n) ?? []), ...h]);
+// Is this entry the app's? With a record for this project (`record`), only if it is exactly what the app wrote. Without one:
+// our launcher form with no other field (nobody else writes that), or what another project's record says the app wrote if
+// that project is gone from its path, so it was moved here. A path that still exists means a copy, or the user's own entry.
+async function isOurs(name: string, entry: unknown, record: string[] | null, dir: string): Promise<boolean> {
+    const hash = hashOf(entry);
+    if (record) return record.includes(hash);
+    const root = dirname(dir);
+    if (isObject(entry) && typeof entry.command === "string") {
+        const at = join(root, basename(dirname(entry.command)), name);
+        const { command, envFile, ...more } = entry;
+        return command === `${at}.sh` && (envFile === undefined || envFile === `${at}.env`) && !Object.keys(more).length;
     }
-    return out;
+    for (const d of await readdir(root, { withFileTypes: true }).catch((e) => (noEntry(e) ? [] : Promise.reject(e)))) {
+        if (!d.isDirectory() || d.name === basename(dir)) continue;
+        const { hashes, paths = [] } = await stateOf(join(root, d.name), []);
+        if (!Object.hasOwn(hashes, name) || !hashes[name]!.includes(hash)) continue;
+        const gone = await Promise.all(paths.map((p) => stat(p).then(() => false, noEntry)));
+        if (gone.length && gone.every(Boolean)) return true;
+    }
+    return false;
 }
 
 // Folders of env files that belong to no project any more. A project whose folder can't be found for now
@@ -356,6 +367,19 @@ export async function removeStrayCursorDirs(keep: Set<string>, knownPaths: Set<s
         if (Array.isArray(paths) && paths.some((x) => knownPaths.has(x))) continue;
         await rm(join(root, "cursor", d), { recursive: true, force: true });
     }
+}
+
+// A file moved aside goes back, never over a newer mcp.json; if that can't be done it is kept and reported
+async function putBack(aside: string, file: string, problems: CursorProblem[]) {
+    try {
+        await link(aside, file);
+    } catch (e) {
+        if ((await kindOf(aside)) === "none") return; // a later sync has dealt with it
+        const text = `A copy of an earlier .cursor/mcp.json was kept as ${aside}; check it and delete it.`;
+        problems.push({ text });
+        return console.error(`${text} (${(e as NodeJS.ErrnoException).code})`); // after a timeout nobody reads `problems` any more
+    }
+    await rm(aside, { force: true });
 }
 
 type Paths = { dir: string; cursorDir: string; file: string; hadDir: boolean; paths: string[]; cancel: { aborted: boolean } };
@@ -376,7 +400,7 @@ async function apply(ws: CursorWorkspace, want: Map<string, Planned>, state: Sta
             return unchanged([".cursor/mcp.json isn't valid UTF-8 text, so it was left as it is."]);
         }
         const found: CursorProblem[] = [];
-        const m = splice(text, ws, want, state, found, await claimsOf(p.dir));
+        const m = await splice(text, ws, want, state, found, p.dir);
         if (!m) return unchanged(found);
         const mode = bytes ? (await stat(p.file)).mode & 0o777 : 0o644;
         if (m.changed && bytes && !(mode & 0o200)) return unchanged([...found, ".cursor/mcp.json is read-only, so it was left as it is."]);
@@ -399,8 +423,10 @@ async function apply(ws: CursorWorkspace, want: Map<string, Planned>, state: Sta
                 // Moved aside first, so a late step can never delete a newer file; what was moved is checked, then removed
                 const aside = join(p.cursorDir, `.mcp.json.agenticrouter-gone-${randomUUID()}.tmp`);
                 await rename(p.file, aside);
-                if (!same(bytes, await readBytes(aside))) {
-                    await link(aside, p.file).then(() => rm(aside), () => {}); // a newer file: put it back (the next sync checks what is left)
+                // A newer file, one that can't be read, or this call ran out of time while the rename was stuck: it goes back
+                if (!same(bytes, await readBytes(aside).catch(() => null)) || p.cancel.aborted) {
+                    await putBack(aside, p.file, problems);
+                    live();
                     continue;
                 }
                 await rm(aside, { force: true });
@@ -422,8 +448,6 @@ async function apply(ws: CursorWorkspace, want: Map<string, Planned>, state: Sta
     return unchanged([".cursor/mcp.json kept changing while it was being updated. Try again."]);
 }
 
-// Brings <project>/.cursor/mcp.json in line with these servers (the ones switched on in the project, without
-// sign-in tokens). Only entries the app wrote are touched. `written` = the entries the app now manages.
 // Leftovers of an interrupted write. A file moved aside for removal is deleted only if it is ours (nothing but our entries);
 // anything else is put back if mcp.json is gone, or kept and reported.
 async function sweep(cursorDir: string, file: string, state: State, problems: CursorProblem[]) {
@@ -441,11 +465,12 @@ async function sweep(cursorDir: string, file: string, state: State, problems: Cu
         } catch {}
         const entries = isObject(v) && isObject(v.mcpServers) ? Object.values(v.mcpServers) : null;
         if (isObject(v) && entries && Object.keys(v).length === 1 && entries.every((e) => ours.has(hashOf(e)))) await rm(path, { force: true });
-        else if (!(await link(path, file).then(() => true, () => false))) problems.push({ text: `A copy of an earlier .cursor/mcp.json was kept as .cursor/${f}; check it and delete it.` });
-        else await rm(path, { force: true });
+        else await putBack(path, file, problems);
     }
 }
 
+// Brings <project>/.cursor/mcp.json in line with these servers (the ones switched on in the project, without
+// sign-in tokens). Only entries the app wrote are touched. `written` = the entries the app now manages.
 type SyncOptions = { root?: string; extra?: CursorProblem[]; drop?: boolean; paths?: string[]; timeoutMs?: number };
 async function syncNow(ws: CursorWorkspace, servers: RunIntegration[], oauth: Set<string>, opts: SyncOptions, cancel: { aborted: boolean }): Promise<CursorResult> {
     const dir = join(opts.root ?? ROOT, "cursor", ws.id);
