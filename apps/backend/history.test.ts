@@ -86,3 +86,60 @@ test("recovers from a stale index.lock", async () => {
     await snapshot(await openRepo(dir, project, sessionId)); // doesn't throw
     expect(existsSync(repo.index + ".lock")).toBe(false);
 });
+
+test("restores files even when the process cwd is inside the project", async () => {
+    await write("sub/keep.txt", "k");
+    const c0 = await snapshot(repo);
+    await write("a.txt", "two");
+    const cwd = process.cwd();
+    process.chdir(join(project, "sub"));
+    try {
+        await restore(repo, [{ path: "a.txt", from: c0 }]);
+    } finally {
+        process.chdir(cwd);
+    }
+    expect(await read("a.txt")).toBe("one");
+});
+
+test("skips nested repos instead of failing", async () => {
+    const nested = async (name: string, commit: boolean) => {
+        await mkdir(join(project, name));
+        await write(`${name}/f.txt`, "f");
+        const run = (...a: string[]) => Bun.spawn(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: join(project, name), stdout: "ignore", stderr: "ignore" }).exited;
+        await run("init", "-q", ".");
+        if (commit) { await run("add", "-A"); await run("commit", "-qm", "n"); }
+    };
+    await nested("with commits", true);
+    const c0 = await snapshot(repo);
+    await write("with commits/g.txt", "g");
+    await Bun.spawn(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "x", "--allow-empty"], { cwd: join(project, "with commits"), stdout: "ignore", stderr: "ignore" }).exited;
+    await nested("empty", false);
+    await nested("added", true);
+    await write("a.txt", "two");
+    const c1 = await snapshot(repo);
+    expect((await diff(repo, c0, c1)).map((f) => f.path)).toEqual(["a.txt"]);
+});
+
+test("restores a file replaced by a folder and back", async () => {
+    await write("x", "file");
+    const c0 = await snapshot(repo);
+    await rm(join(project, "x"));
+    await write("x/y", "inner");
+    const c1 = await snapshot(repo);
+    const paths = (await diff(repo, c0, c1)).map((f) => f.path);
+    await restore(repo, paths.map((path) => ({ path, from: c0 })));
+    expect(await read("x")).toBe("file");
+    await restore(repo, paths.map((path) => ({ path, from: c1 })));
+    expect(await read("x/y")).toBe("inner");
+});
+
+test("keeps bytes of files with working-tree-encoding", async () => {
+    await write(".gitattributes", "*.txt working-tree-encoding=UTF-16\n");
+    const bytes = new Uint8Array([0xff, 0xfe, 0x41, 0x00, 0x42, 0x00]);
+    await Bun.write(join(project, "u.txt"), bytes);
+    const c0 = await snapshot(repo);
+    await Bun.write(join(project, "u.txt"), "edited");
+    await snapshot(repo);
+    await restore(repo, [{ path: "u.txt", from: c0 }]);
+    expect(new Uint8Array(await Bun.file(join(project, "u.txt")).arrayBuffer())).toEqual(bytes);
+});
