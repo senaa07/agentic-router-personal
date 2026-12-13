@@ -168,11 +168,26 @@ async function loadCatalog(): Promise<CatalogModel[]> {
 
 // ---- MCP servers -> Codex config ----------------------------------------------------
 
+// Puts each header value in a variable of its own and returns { header name: variable name }
+let headerCount = 0;
+function headerVars(headers: Record<string, string>, env: Record<string, string>) {
+    const names: Record<string, string> = {};
+    for (const [header, value] of Object.entries(headers)) {
+        const variable = `AGENTICROUTER_MCP_HEADER_${++headerCount}`;
+        env[variable] = value;
+        names[header] = variable;
+    }
+    return names;
+}
+
 // Codex reads MCP servers from config (`mcp_servers.<name>`). It can't ask before an MCP
 // tool runs, so only servers the user marked trusted are passed.
 function toCodexMcp(integrations: RunIntegration[]) {
     const servers: NonNullable<CodexOptions["config"]> = {};
     const skipped: string[] = [];
+    // Header values (keys, sign-in tokens) go to Codex in its environment, not as --config arguments,
+    // which anyone on this computer can read in the process list. One variable per header.
+    const env: Record<string, string> = {};
     for (const { name, trusted, config: c } of integrations) {
         if (c.kind === "plugin") continue; // passed as a plugin in run()
         if (!trusted) {
@@ -182,10 +197,14 @@ function toCodexMcp(integrations: RunIntegration[]) {
         servers[name] =
             c.kind === "stdio"
                 ? { command: c.command, args: c.args, env: c.env ?? {} }
-                : { url: c.url, http_headers: c.headers ?? {} };
+                : { url: c.url, env_http_headers: headerVars(c.headers ?? {}, env) };
     }
-    return { servers, skipped };
+    return { servers, skipped, env };
 }
+
+// The environment Codex had before (the SDK would inherit process.env), plus these variables
+const codexEnv = (extra: Record<string, string>) =>
+    ({ ...Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)), ...extra });
 
 // ---- Usage -----------------------------------------------------------------------------
 
@@ -338,7 +357,7 @@ export const codexAdapter: AgentAdapter = {
                     "Codex can't ask before each change. Switch the edit mode to Auto-accept edits (sandboxed to the workspace) or Plan only (read-only).",
             };
         }
-        const { servers, skipped } = toCodexMcp(ctx.integrations);
+        const { servers, skipped, env: headerEnv } = toCodexMcp(ctx.integrations);
         // A plugin whose Codex copy can't be made is left out; the run goes on
         const plugins: string[] = [];
         const lost: string[] = [];
@@ -358,6 +377,8 @@ export const codexAdapter: AgentAdapter = {
             apiKey, // undefined -> the CLI's own `codex login`
             // OPENAI_BASE_URL lets tests and proxies point Codex elsewhere
             baseUrl: process.env.OPENAI_BASE_URL,
+            // Giving the SDK an environment replaces the one it would inherit, so it is the app's own plus the headers
+            env: Object.keys(headerEnv).length ? codexEnv(headerEnv) : undefined,
             config: Object.keys(servers).length
                 ? { mcp_servers: servers }
                 : undefined,

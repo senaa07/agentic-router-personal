@@ -449,7 +449,7 @@ test("sign-in: parallel callers share one refresh, which a single-use refresh to
         trusted: false,
         createdAt: new Date(),
         config: { kind: "http", url, headers: {} },
-        auth: { "": { url, client: { client_id: "c" }, tokens: { access_token: "a1", token_type: "Bearer", refresh_token: "r1" }, expiresAt: Date.now() + 1000 } },
+        auth: { "": { url, client: { client_id: "c" }, tokens: { access_token: "a1", token_type: "Bearer", refresh_token: "r1", issuer: `http://127.0.0.1:${server.port}` }, expiresAt: Date.now() + 1000 } },
     });
     const got = await Promise.all([accessToken(String(doc._id), ""), accessToken(String(doc._id), ""), accessToken(String(doc._id), "")]);
     expect(got).toEqual(["a2", "a2", "a2"]);

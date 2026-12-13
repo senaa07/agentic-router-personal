@@ -20,7 +20,7 @@ import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter, type RunIntegration } from "./adapters";
 import { buildConfig, fetchServer, listPlugins, runtimeOf, searchPlugins, searchServers } from "./catalog";
 import { fillServer, installPlugin, placeholders, pluginName, removePlugin, type PluginConfig } from "./plugins";
-import { accessToken, cancelSignIn, hasManualAuth, signedIn, signOut, startSignIn, TemporaryAuthError } from "./oauth";
+import { accessToken, cancelSignIn, hasManualAuth, remoteOf, signInState, signOut, startSignIn, TemporaryAuthError } from "./oauth";
 import { syncCursor } from "./cursorConfig";
 import { quoteArg, show } from "./registryConfig";
 import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
@@ -124,7 +124,7 @@ export async function upgradePlugins() {
 // Authorization header by hand is left as it is. null = no token can be had, with the reason for the note.
 async function withSignIn(doc: IntegrationDoc, server: string, run: RunIntegration): Promise<{ run: RunIntegration } | { note: string }> {
     const c = run.config;
-    if (c.kind === "stdio" || c.kind === "plugin" || hasManualAuth(c.headers) || !signedIn(doc, server)) return { run };
+    if (c.kind === "stdio" || c.kind === "plugin" || hasManualAuth(c.headers) || signInState(doc, server) === "none") return { run };
     try {
         const token = await accessToken(String(doc._id), server);
         if (!token) return { note: `${run.name} (sign in again)` };
@@ -156,7 +156,7 @@ export async function resolveRun(workspaceId: unknown, tokens = true): Promise<{
         if (!tokens) {
             runs.push(run);
             const c = run.config;
-            if ((c.kind === "http" || c.kind === "sse") && !hasManualAuth(c.headers) && (signedIn(doc, server) || (server === "" && wantsSignIn(String(doc._id))))) oauth.add(run.name);
+            if ((c.kind === "http" || c.kind === "sse") && !hasManualAuth(c.headers) && (signInState(doc, server) !== "none" || wantsSignIn(String(doc._id), server))) oauth.add(run.name);
             return;
         }
         const r = await withSignIn(doc, server, run);
@@ -216,10 +216,20 @@ function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
 
 // How each remote server's last connection test went ("needs-auth" or a 401 = it wants a sign-in)
 // ponytail: in-memory, so it only works with a single backend process and is empty after a restart
+// Keyed by integration and server ("" = the integration itself)
 const lastTest = new Map<string, { status: string; error?: string }>();
-const wantsSignIn = (id: string) => {
-    const t = lastTest.get(id);
+const testKey = (id: string, server: string) => `${id}\0${server}`;
+const wantsSignIn = (id: string, server: string) => {
+    const t = lastTest.get(testKey(id, server));
     return !!t && (t.status === "needs-auth" || /\b401\b/.test(t.error ?? ""));
+};
+// The screen offers "Sign in": the last test wanted it and no valid sign-in is stored, or the stored one is dead.
+// The dead state is in the database, so this holds after a restart too.
+const needsSignIn = (doc: IntegrationDoc, server: string) => {
+    const remote = remoteOf(doc, server);
+    if (!remote || hasManualAuth(remote.headers)) return false;
+    const state = signInState(doc, server);
+    return state === "dead" || (state === "none" && wantsSignIn(String(doc._id), server));
 };
 
 // What the browser sees: never the env/header values, which are usually API keys
@@ -235,6 +245,7 @@ function toClientIntegration(i: IntegrationDoc): Integration {
             missing: c.missing,
             unsupported: c.unsupported,
             servers: c.servers.map((s) => s.name),
+            serversNeedingAuth: c.servers.map((s) => s.name).filter((n) => needsSignIn(i, n)),
         };
     }
     return {
@@ -242,7 +253,7 @@ function toClientIntegration(i: IntegrationDoc): Integration {
         summary: c.kind === "stdio" ? (c.secretArgs ? show(c.command) : [c.command, ...c.args].map(quoteArg).join(" ")) : remoteSummary(c),
         // ?? {}: records saved before the schema kept empty objects have no env/headers
         secretKeys: Object.keys((c.kind === "stdio" ? c.env : c.headers) ?? {}),
-        ...(c.kind === "stdio" ? {} : { needsAuth: !hasManualAuth(c.headers) && wantsSignIn(base.id) && !signedIn(i, "") }),
+        ...(c.kind === "stdio" ? {} : { needsAuth: needsSignIn(i, "") }),
     };
 }
 
@@ -294,15 +305,27 @@ function storePlugin(entry: Parameters<typeof installPlugin>[0], name: string, t
 
 const NOT_FOUND = "Integration not found. It may have been deleted.";
 
-// A connection test with the stored sign-in; remote servers' results are kept for needsAuth
-async function testIntegration(doc: IntegrationDoc & { name: string }) {
-    const run = toRunIntegration(doc);
-    const r = await withSignIn(doc, "", run);
+// Tests one remote server with the stored sign-in; the result is kept for needsAuth
+async function testRemote(doc: IntegrationDoc, server: string, run: RunIntegration) {
+    const r = await withSignIn(doc, server, run);
     const result =
         "run" in r
             ? await getAdapter("claude").test(r.run)
             : { ok: false, status: "needs-auth", error: "The stored sign-in can't be used. Sign in again." };
-    if (run.config.kind === "http" || run.config.kind === "sse") lastTest.set(String(doc._id), result);
+    if (run.config.kind === "http" || run.config.kind === "sse") lastTest.set(testKey(String(doc._id), server), result);
+    return result;
+}
+
+// A connection test. A plugin's remote servers are tested too (for their own needsAuth); the answer is the plugin's
+async function testIntegration(doc: IntegrationDoc & { name: string }) {
+    const run = toRunIntegration(doc);
+    if (run.config.kind !== "plugin") return testRemote(doc, "", run);
+    const result = await getAdapter("claude").test(run);
+    const values = valuesOf(doc);
+    for (const s of run.config.servers) {
+        const config = s.config.kind === "stdio" ? null : fillServer(s.config, values);
+        if (config) await testRemote(doc, s.name, { name: runName(doc.name, s.name), trusted: doc.trusted, config });
+    }
     return result;
 }
 
@@ -311,7 +334,8 @@ function testInBackground(id: unknown, announce: (m: OutgoingMessageType) => voi
     void (async () => {
         const doc = await IntegrationModel.findById(id);
         const c = doc && withDefaults(doc.config);
-        if (!doc || !c || c.kind === "stdio" || c.kind === "plugin" || Object.keys(c.headers ?? {}).length) return;
+        if (!doc || !c || c.kind === "stdio") return;
+        if (c.kind === "plugin" ? !c.servers.some((s) => s.config.kind !== "stdio") : Object.keys(c.headers ?? {}).length) return;
         await testIntegration(doc);
         announce({ type: "integrations", payload: { integrations: await listIntegrations() } });
     })().catch((e) => console.error(`Background test failed: ${errorKind(e)}`));
@@ -463,16 +487,16 @@ export async function handleIntegration(
         if (!(await IntegrationModel.exists({ _id: data.id }))) throw new Error(NOT_FOUND);
         if (msg.type === "sign-out") {
             await signOut(data.id, server);
-            lastTest.delete(data.id);
+            lastTest.delete(testKey(data.id, server));
             for (const id of await switchedOn(data.id)) await syncCursorFor(id, announce);
             return list();
         }
-        const { url } = await startSignIn(data.id, server, (r) => {
+        const { url, host, warning } = await startSignIn(data.id, server, (r) => {
             reply({ type: "sign-in-finished", payload: { id: data.id, server, ok: r.ok, message: r.message } });
             list().then(announce, (e) => console.error(`Couldn't send the integrations: ${errorKind(e)}`));
             switchedOn(data.id).then((ids) => ids.forEach((id) => void syncCursorFor(id, announce)), (e) => console.error(`Cursor sync failed: ${errorKind(e)}`));
         });
-        return { type: "sign-in-url", payload: { id: data.id, server, url } };
+        return { type: "sign-in-url", payload: { id: data.id, server, url, host, warning } };
     }
 
     if (msg.type === "test-integration") {
@@ -545,7 +569,7 @@ export async function handleIntegration(
         const workspaceId = data.workspaceId;
         if (workspaceId && !(await WorkspaceModel.exists({ _id: workspaceId }))) throw new Error("This project no longer exists.");
         if (!workspaceId) {
-            await storePlugin(entry, label, data.trusted);
+            testInBackground((await storePlugin(entry, label, data.trusted))._id, announce);
             return list();
         }
         // Held for the whole install, so a busy project refuses it before anything is fetched
@@ -555,6 +579,7 @@ export async function handleIntegration(
                 await WorkspaceModel.updateOne({ _id: workspaceId }, { $addToSet: { integrations: String(doc._id) } });
                 announce(await integrationsOf(workspaceId));
                 await syncCursorFor(workspaceId, announce);
+                testInBackground(doc._id, announce);
             } catch (e) {
                 // No half-done install: no entry, no switch, no files
                 const undo = [

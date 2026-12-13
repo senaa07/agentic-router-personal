@@ -1277,7 +1277,8 @@ export class User {
             role: "assistant",
             payload: {
                 type: result.type,
-                message: result.type === "stopped" ? streamed : result.message,
+                // Stopped: what was streamed already starts with the note. Otherwise it goes in front, so it stays in the saved reply
+                message: result.type === "stopped" ? streamed : (note ?? "") + result.message,
                 tools,
                 usage: result.usage,
             },

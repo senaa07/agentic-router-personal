@@ -175,7 +175,8 @@ export type OutgoingMessageType =
     | {
           // The page to open to sign in; never holds a token
           type: "sign-in-url";
-          payload: { id: string; server: string; url: string };
+          // host: where the page is, to show next to the link; warning: set when the sign-in spans several sites
+          payload: { id: string; server: string; url: string; host: string; warning?: string };
       }
     | {
           // How a sign-in ended, for the tab that asked (every tab gets the new integrations list)
@@ -257,6 +258,7 @@ export type Integration = {
     missing?: string[];
     unsupported?: string[]; // plugin parts that can't be used, and why
     needsAuth?: boolean; // a remote server that needs signing in
+    serversNeedingAuth?: string[]; // plugin: names of its remote servers that need signing in
     servers?: string[];
 };
 
