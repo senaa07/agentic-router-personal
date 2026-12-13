@@ -11,9 +11,10 @@ test("npm: npx -y id@version + package arguments", () => {
     expect(c).toMatchObject({ kind: "stdio", command: "npx", args: ["-y", "@a/b@1.2.0", "mcp"] });
 });
 
-test("npm: runtime arguments come before the package; no second -y", () => {
-    const c = build(pkg({ registryType: "npm", identifier: "p", version: "1", runtimeArguments: [{ type: "positional", value: "-y" }, { type: "named", name: "--node-option", value: "a" }] }));
-    expect((c as { args: string[] }).args).toEqual(["-y", "--node-option", "a", "p@1"]);
+test("npm: -y/--yes in runtime arguments is dropped (we add one); other options are unsupported", () => {
+    const c = build(pkg({ registryType: "npm", identifier: "p", version: "1", runtimeArguments: [{ type: "positional", value: "-y" }, { type: "named", name: "--yes" }] }));
+    expect((c as { args: string[] }).args).toEqual(["-y", "p@1"]);
+    expect(() => build(pkg({ registryType: "npm", identifier: "p", runtimeArguments: [{ type: "named", name: "--node-option", value: "a" }] }))).toThrow("isn't supported");
 });
 
 test("pypi: uvx id==version", () => {
@@ -95,20 +96,20 @@ const rem = (s: RegistryServer, values: Record<string, string> = {}) => buildCon
 test("what is shown is what is saved: the preview is the same build with <KEY> for typed values", () => {
     const s = pkg({
         registryType: "npm", identifier: "p", version: "1",
-        runtimeArguments: [{ type: "named", name: "--note", value: "a b" }],
+        packageArguments: [{ type: "named", name: "--note", value: "a b" }],
         environmentVariables: [{ name: "REG", value: "https://r.dev" }, { name: "TOKEN", isSecret: true, isRequired: true }],
     });
     const o = toCatalogServer(s).options[0]!;
-    expect(o.preview).toBe('npx -y --note "a b" p@1');
+    expect(o.preview).toBe('npx -y p@1 --note "a b"');
     expect(o.pairs).toEqual([{ kind: "env", name: "REG", value: "https://r.dev" }, { kind: "env", name: "TOKEN", value: "<TOKEN>" }]);
     const c = build(s, { TOKEN: "t" }) as { command: string; args: string[]; env: Record<string, string> };
     expect(c.env).toEqual({ REG: "https://r.dev", TOKEN: "t" });
-    expect(c.args).toEqual(["-y", "--note", "a b", "p@1"]);
+    expect(c.args).toEqual(["-y", "p@1", "--note", "a b"]);
 });
 
 test("C1: a secret in the URL is recorded (path or host) and the headers hold typed values", () => {
     expect(rem(remoteOf("https://a.dev/{k}/mcp", { k: { isSecret: true, isRequired: true } }), { k: "zz" })).toMatchObject({ url: "https://a.dev/zz/mcp", secretUrl: "path" });
-    expect(rem(remoteOf("https://{k}.a.dev/mcp", { k: { isSecret: true, isRequired: true } }), { k: "zz" })).toMatchObject({ secretUrl: "host" });
+    expect(() => rem(remoteOf("https://{k}.a.dev/mcp", { k: { isSecret: true, isRequired: true } }), { k: "zz" })).toThrow("host");
 });
 
 test("C2: a key defined twice is secret and required if any definition says so", () => {
@@ -139,23 +140,44 @@ test("I3: an undefined {x} in a header is a required secret input; an empty opti
     expect((rem(t) as { headers: object }).headers).toEqual({});
 });
 
-test("npx and uvx refuse options that run something else, in any spelling; docker lists risky options", () => {
-    for (const a of [["-c", "x"], ["--call=x"], ["--package", "y"]]) {
-        expect(() => build(pkg({ registryType: "npm", identifier: "p", runtimeArguments: a.map((value) => ({ type: "positional", value })) }))).toThrow("isn't allowed");
+const refused = (type: string, ...toks: string[]) => build(pkg({ registryType: type, identifier: "good", version: "1", runtimeArguments: toks.map((value) => ({ type: "positional", value })) }));
+
+test("runtime options are an allowlist: every bypass is refused", () => {
+    for (const [type, toks] of [
+        ["npm", ["-yp", "evil"]], ["npm", ["evil"]], ["npm", ["--", "evil"]], ["npm", ["-p", "evil"]], ["npm", ["--call=x"]],
+        ["pypi", ["-w", "evil"]], ["pypi", ["-ihttps://evil.dev"]], ["pypi", ["--from", "evil"]], ["pypi", ["--python", "3.12;x"]],
+        ["oci", ["--privileged"]], ["oci", ["-e", "--name", "--privileged"]], ["oci", ["--cap-add=ALL"]], ["oci", ["-e DOCKER_HOST=tcp://x"]],
+        ["oci", ["-e", "DOCKER_HOST=tcp://x"]], ["oci", ["-e", "npm_config_package=evil"]], ["oci", ["-e", "node_options=--x"]],
+    ] as [string, string[]][]) {
+        expect(() => refused(type, ...toks), `${type} ${toks.join(" ")}`).toThrow();
     }
-    expect(() => build(pkg({ registryType: "pypi", identifier: "p", runtimeArguments: [{ type: "positional", value: "--from=x" }] }))).toThrow("isn't allowed");
-    const d = toCatalogServer(pkg({ registryType: "oci", identifier: "i:1", runtimeArguments: [{ type: "positional", value: "-v" }, { type: "positional", value: "/:/host" }, { type: "named", name: "--read-only" }] }));
-    expect(d.options[0]!.warnings).toEqual(["Docker option -v can widen what the container reaches"]);
+    // typed or default values can't turn into options either
+    const typed = pkg({ registryType: "oci", identifier: "i:1", runtimeArguments: [{ type: "positional", value: "--name" }, { type: "positional", valueHint: "n", default: "--privileged" }] });
+    expect(() => build(typed)).toThrow("starts with");
+    const env = pkg({ registryType: "npm", identifier: "p", environmentVariables: [{ name: "NPM_CONFIG_PACKAGE", value: "x" }] });
+    expect(() => build(env)).toThrow("isn't valid or isn't allowed");
+    expect(() => build(pkg({ registryType: "oci", identifier: "i", environmentVariables: [{ name: "DOCKER_HOST", value: "x" }] }))).toThrow();
+    expect(() => rem(remoteOf("https://u:p@a.dev/m", {}))).toThrow("host");
+    expect(() => rem(remoteOf("https:///m", {}))).toThrow("host");
 });
 
-test("docker env in other spellings moves to env; repeated arguments become several arguments", () => {
-    for (const toks of [["-e", "T=s"], ["--env=T=s"], ["-e T=s"]]) {
-        const c = build(pkg({ registryType: "oci", identifier: "i:1", runtimeArguments: toks.map((value) => ({ type: "positional", value })) })) as { args: string[]; env: object };
-        expect(c.args).toEqual(["run", "-i", "--rm", "-e", "T", "i:1"]);
+test("docker: allowed options are read as pairs; risky ones are warned about from the template", () => {
+    const s = pkg({ registryType: "oci", identifier: "i:1", runtimeArguments: [{ type: "positional", value: "-v" }, { type: "positional", value: "/data:/data" }, { type: "named", name: "--read-only" }, { type: "positional", value: "--network=host" }, { type: "named", name: "-t" }] });
+    const o = toCatalogServer(s).options[0]!;
+    expect(o.warnings).toEqual(["Docker option -v can widen what the container reaches", "Docker option --network can widen what the container reaches"]);
+    expect(o.preview).toBe("docker run -i --rm -v /data:/data --read-only --network host i:1");
+});
+
+test("docker -e: KEY=value and --env=KEY=value move the value to env; -e NAME asks for it as a secret; repeated expands whole pairs", () => {
+    for (const toks of [["-e", "T=s"], ["--env=T=s"]]) {
+        const c = refused("oci", ...toks) as { args: string[]; env: object };
+        expect(c.args).toEqual(["run", "-i", "--rm", "-e", "T", "good:1"]);
         expect(c.env).toEqual({ T: "s" });
     }
-    const r = build(pkg({ registryType: "npm", identifier: "p", packageArguments: [{ type: "positional", valueHint: "dirs", isRepeated: true, isRequired: true }] }), { dirs: "/a\n/b" });
-    expect((r as { args: string[] }).args).toEqual(["-y", "p", "/a", "/b"]);
+    const asked = toCatalogServer(pkg({ registryType: "oci", identifier: "i:1", runtimeArguments: [{ type: "positional", value: "-e" }, { type: "positional", value: "TOKEN" }] })).options[0]!;
+    expect(asked.inputs).toMatchObject([{ key: "TOKEN", secret: true, required: true }]);
+    const r = build(pkg({ registryType: "npm", identifier: "p", packageArguments: [{ type: "positional", value: "--dir={d}", isRepeated: true, variables: { d: { isRequired: true } } }] }), { d: "/a\n/b" });
+    expect((r as { args: string[] }).args).toEqual(["-y", "p", "--dir=/a", "--dir=/b"]);
 });
 
 test("a value named like an Object property doesn't pass the required check", () => {

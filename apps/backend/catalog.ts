@@ -19,17 +19,15 @@ const variable = z.object({
     value: str,
     choices: z.array(z.string()).nullish(),
 });
-type Variable = z.infer<typeof variable>;
 const input = variable.extend({ variables: z.record(z.string(), variable).nullish() });
 const argument = input.extend({
     type: z.enum(["positional", "named"]),
     name: str,
     valueHint: str,
+    format: str,
     isRepeated: z.boolean().nullish(),
 });
-type Argument = z.infer<typeof argument>;
 const named = input.extend({ name: z.string().min(1) });
-type NamedInput = z.infer<typeof named>;
 const pkg = z.object({
     registryType: z.string(),
     identifier: z.string().min(1),

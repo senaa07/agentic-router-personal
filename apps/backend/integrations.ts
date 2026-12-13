@@ -16,7 +16,7 @@ import {
 import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter, type RunIntegration } from "./adapters";
 import { buildConfig, fetchServer, listPlugins, runtimeOf, searchPlugins, searchServers } from "./catalog";
-import { quoteArg } from "./registryConfig";
+import { quoteArg, show } from "./registryConfig";
 import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
 
 type IntegrationDoc = {
@@ -107,7 +107,7 @@ export async function resolveIntegrations(workspaceId: unknown): Promise<RunInte
 
 // A URL with a secret in it shows its origin only, or nothing if the secret is in the host part
 function remoteSummary(c: Extract<IntegrationConfig, { kind: "http" | "sse" }>) {
-    if (!c.secretUrl) return c.url;
+    if (!c.secretUrl) return show(c.url);
     if (c.secretUrl === "host") return "(hidden: the address holds a secret)";
     try {
         return `${new URL(c.url).origin}/ (the rest of the address is hidden)`;
@@ -140,7 +140,7 @@ function toClientIntegration(i: IntegrationDoc): Integration {
     }
     return {
         ...base,
-        summary: c.kind === "stdio" ? (c.secretArgs ? c.command : [c.command, ...c.args].map(quoteArg).join(" ")) : remoteSummary(c),
+        summary: c.kind === "stdio" ? (c.secretArgs ? show(c.command) : [c.command, ...c.args].map(quoteArg).join(" ")) : remoteSummary(c),
         // ?? {}: records saved before the schema kept empty objects have no env/headers
         secretKeys: Object.keys((c.kind === "stdio" ? c.env : c.headers) ?? {}),
     };

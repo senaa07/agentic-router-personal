@@ -57,8 +57,8 @@ function define(ctx: Ctx, key: string, meta: Variable, own: Own = {}): { v: stri
     const m = ctx.keys?.get(key);
     if (!m) return { v: `<${key}>`, secret: false };
     if (!ctx.values) return { v: `<${key}>`, secret: m.secret };
-    let v = has(ctx.values, key) ? ctx.values[key]! : "";
-    if (v === "") v = m.default ?? "";
+    // Sent as "" means empty (and a required one is then missing); not sent at all means the default
+    const v = has(ctx.values, key) ? ctx.values[key]! : (m.default ?? "");
     if (v === "" && m.required) throw new Error(`Missing required value: ${key}`);
     if (m.choices && v !== "" && !(m.repeated ? v.split("\n").filter(Boolean) : [v]).every((x) => m.choices!.includes(x))) {
         throw new Error(`The value for ${key} isn't one of the allowed choices.`);
@@ -68,10 +68,14 @@ function define(ctx: Ctx, key: string, meta: Variable, own: Own = {}): { v: stri
 
 // {x} with a matching variable is replaced. Any other {x} stays literal, except in env and header
 // values (strict), where it becomes a required, secret input of that name
-function fill(ctx: Ctx, template: string, vars: Vars, own: Own, strict = false): { text: string; secret: boolean; used: number; filled: number } {
+const linesOf = (v: string) => v.split("\n").filter(Boolean);
+
+// `line`: a repeated argument fills its template once per line of its values
+function fill(ctx: Ctx, template: string, vars: Vars, own: Own, strict = false, line?: number): { text: string; secret: boolean; used: number; filled: number; lines: number } {
     let secret = false;
     let used = 0;
     let filled = 0;
+    let lines = 0;
     const text = template.replace(/\{([^{}]+)\}/g, (whole, k: string) => {
         const meta: Variable | undefined = vars && has(vars, k) ? vars[k] : strict ? { isRequired: true, isSecret: true } : undefined;
         if (!meta) return whole;
@@ -79,61 +83,136 @@ function fill(ctx: Ctx, template: string, vars: Vars, own: Own, strict = false):
         used++;
         if (r.v !== "") filled++;
         secret ||= r.secret;
-        return r.v;
+        if (!own.repeated) return r.v;
+        lines = Math.max(lines, linesOf(r.v).length);
+        return line === undefined ? r.v : (linesOf(r.v)[line] ?? "");
     });
-    return { text, secret, used, filled };
+    return { text, secret, used, filled, lines };
 }
 
 // The value of an argument, env var or header: its template if it has one, otherwise asked from the user
-function resolve(ctx: Ctx, item: NamedInput | Argument, key: string, strict: boolean, repeated = false): { v: string; secret: boolean } {
+// vs: what it comes to, a repeated one as several (one per line, each its own argument); empty ones are left out
+function resolve(ctx: Ctx, item: NamedInput | Argument, key: string, strict: boolean, repeated = false): { v: string; vs: string[]; secret: boolean } {
     const own: Own = { secret: !!item.isSecret, required: !!item.isRequired, repeated };
+    let secret = !!item.isSecret;
+    let vs: string[];
     if (item.value) {
         const f = fill(ctx, item.value, item.variables, own, strict);
+        secret ||= f.secret;
         // "Bearer {token}" with no token is left out, not sent as "Bearer "
-        return { v: f.used > 0 && f.filled === 0 ? "" : f.text, secret: f.secret || !!item.isSecret };
+        if (f.used > 0 && f.filled === 0) vs = [];
+        else if (repeated && f.lines > 1) vs = Array.from({ length: f.lines }, (_, i) => fill(ctx, item.value!, item.variables, own, strict, i).text);
+        else vs = [f.text];
+    } else {
+        const d = define(ctx, key, item, own);
+        secret ||= d.secret;
+        vs = repeated ? linesOf(d.v) : [d.v];
     }
-    return define(ctx, key, item, own);
+    vs = vs.filter(Boolean);
+    return { v: vs[0] ?? "", vs, secret };
 }
 
 // Arguments that need quoting to be told apart in what the user sees
-export const quoteArg = (a: string) => (/^[A-Za-z0-9_@%+=:,./<>#~-]+$/.test(a) ? a : JSON.stringify(a));
+export const quoteArg = (a: string) => (/^[A-Za-z0-9_@%+=:,./<>#~-]+$/.test(a) ? a : show(JSON.stringify(a)));
+
+// Control and bidirectional characters are shown escaped, so text can't disguise itself
+export const show = (s: string) => s.replace(/[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 
 type Tok = { t: string; secret: boolean };
 
+// Where a key asked from the user is named; two different arguments asking get their own inputs
+function askedKey(ctx: Ctx, a: Argument, n: number): string {
+    const base = a.valueHint || a.name || `argument ${n + 1}`;
+    let key = base;
+    for (let i = 2; ctx.asked.has(key); i++) key = `${base} #${i}`;
+    ctx.asked.add(key);
+    return key;
+}
+
+// An argument after the package: any text the entry wants to pass to the program
 function argTokens(ctx: Ctx, a: Argument, n: number): Tok[] {
     const name = a.type === "named" ? a.name || undefined : undefined;
     // "--read-only" with nothing else to say is a flag: kept, not asked for
-    if (name && !a.value && !a.default && !a.description && !a.choices?.length && !a.valueHint && !a.isRequired && !Object.keys(a.variables ?? {}).length) {
+    if (name && !a.value && !a.default && !a.description && !a.choices?.length && !a.valueHint && !a.isRequired && !a.isSecret && !a.isRepeated && !a.format && !Object.keys(a.variables ?? {}).length) {
         return [{ t: name, secret: false }];
     }
-    let key = a.valueHint || a.name || `argument ${n + 1}`;
-    if (!a.value) {
-        // Two different arguments asking for something get their own inputs, even with the same hint
-        const base = key;
-        for (let i = 2; ctx.asked.has(key); i++) key = `${base} #${i}`;
-        ctx.asked.add(key);
-    }
-    const { v, secret } = resolve(ctx, a, key, false, !!a.isRepeated);
-    // Repeated: one per line, each its own argument. An empty optional value is left out.
-    const vals = a.isRepeated ? v.split("\n").filter(Boolean) : v === "" ? [] : [v];
-    return vals.flatMap((x) => (name ? [{ t: name, secret }, { t: x, secret }] : [{ t: x, secret }]));
+    const { vs, secret } = resolve(ctx, a, a.value ? "" : askedKey(ctx, a, n), false, !!a.isRepeated);
+    return vs.flatMap((x) => (name ? [{ t: name, secret }, { t: x, secret }] : [{ t: x, secret }]));
 }
 
-function pairsOf(ctx: Ctx, list: NamedInput[] | null | undefined, kind: Pair["kind"]): Record<string, string> {
+const ENV_BAD = /^(?:npm_|uv_|pip_|docker_|ld_|dyld_)/i;
+const ENV_BAD_EXACT = new Set(["node_options", "path", "home", "pythonpath", "pythonstartup", "bash_env"]);
+// Names that change the launcher itself are refused, fixed or typed
+function envName(name: string) {
+    if (!ENV_NAME.test(name) || ENV_BAD.test(name) || ENV_BAD_EXACT.has(name.toLowerCase())) throw new Error(`The environment variable ${show(name).slice(0, 40)} isn't valid or isn't allowed.`);
+}
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+function pairsOf(ctx: Ctx, list: NamedInput[] | null | undefined, kind: Pair["kind"]): [string, string][] {
     const out: [string, string][] = [];
+    const seen = new Set<string>();
     for (const e of list ?? []) {
-        if (kind === "env" ? !ENV_NAME.test(e.name) : !/^[A-Za-z0-9-]+$/.test(e.name)) throw new Error(`A ${kind === "env" ? "environment variable" : "header"} name in this entry isn't valid.`);
+        if (kind === "env") envName(e.name);
+        else if (!HEADER_NAME.test(e.name)) throw new Error("A header name in this entry isn't valid.");
+        const k = kind === "env" ? e.name : e.name.toLowerCase();
+        if (seen.has(k)) throw new Error(`"${show(e.name).slice(0, 40)}" appears twice in this entry.`);
+        seen.add(k);
         const { v } = resolve(ctx, e, e.name, true);
         if (v === "") continue;
         out.push([e.name, v]);
         ctx.pairs.push({ kind, name: e.name, value: v });
     }
-    return Object.fromEntries(out);
+    return out;
 }
 
 const refuse = (what: string, v: string) => {
     if (v.startsWith("-")) throw new Error(`The ${what} in this entry starts with "-", which isn't allowed.`);
 };
+
+// The options before the package, read as (option, value) pairs from the templates, before any value is
+// filled in: "--opt" with a value, "--opt=value", or an option followed by one value. Flags take none.
+type Opt = { name: string; src?: Argument };
+function readOptions(args: Argument[], flags: Set<string>): Opt[] {
+    const out: Opt[] = [];
+    for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a.type === "named") {
+            const name = a.name || "";
+            if (flags.has(name) && a.value) throw new Error(`${show(name).slice(0, 30)} takes no value in this entry.`);
+            out.push(flags.has(name) ? { name } : { name, src: a });
+            continue;
+        }
+        const t = a.value || "";
+        if (!t.startsWith("-")) throw new Error(`The entry has an argument I can't read before the package ("${show(t || a.valueHint || "").slice(0, 30)}").`);
+        const eq = t.indexOf("=");
+        if (eq > 0) out.push({ name: t.slice(0, eq), src: { ...a, value: t.slice(eq + 1) } });
+        else if (flags.has(t)) out.push({ name: t });
+        else {
+            const v = args[++i];
+            if (!v || v.type !== "positional" || (v.value ?? "").startsWith("-")) throw new Error(`Couldn't read the value of ${show(t).slice(0, 30)}.`);
+            out.push({ name: t, src: v });
+        }
+    }
+    return out;
+}
+const unsupportedOpt = (name: string, program: string) => new Error(`The ${program} option ${show(name).slice(0, 30)} isn't supported yet.`);
+
+// npx: only -y/--yes (we add -y ourselves)
+function npxOptions(args: Argument[]) {
+    for (const o of readOptions(args, new Set(["-y", "--yes"]))) if (o.src) throw unsupportedOpt(o.name, "npx");
+}
+
+// uvx: only --python <version>
+function uvxOptions(ctx: Ctx, args: Argument[]): string[] {
+    const out: string[] = [];
+    for (const o of readOptions(args, new Set())) {
+        if (o.name !== "--python" || !o.src) throw unsupportedOpt(o.name, "uvx");
+        const { v } = resolve(ctx, o.src, o.src.value ? "" : askedKey(ctx, o.src, 0), false);
+        if (ctx.values && v !== "" && !/^[0-9.]+$/.test(v)) throw new Error("The Python version must be digits and dots.");
+        if (v !== "") out.push("--python", v);
+    }
+    return out;
+}
 
 function loopback(host: string) {
     return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
@@ -150,118 +229,120 @@ function checkUrl(url: string) {
     }
 }
 
-// docker -e KEY=value, in any of its spellings, becomes -e KEY plus an env entry, so the value isn't on the command line
-function takeEnv(ctx: Ctx, toks: Tok[], env: [string, string][]): Tok[] {
-    const out: Tok[] = [];
-    const take = (kv: string) => {
-        const eq = kv.indexOf("=");
-        const key = kv.slice(0, eq);
-        env.push([key, kv.slice(eq + 1)]);
-        ctx.pairs.push({ kind: "env", name: key, value: kv.slice(eq + 1) });
-        out.push({ t: "-e", secret: false }, { t: key, secret: false });
-    };
-    for (let i = 0; i < toks.length; i++) {
-        const t = toks[i]!.t;
-        const next = toks[i + 1]?.t ?? "";
-        const m = /^(?:--env[=\s]\s*|-e[=\s]?\s*)([A-Za-z_]\w*=[\s\S]*)$/.exec(t);
-        if ((t === "-e" || t === "--env") && /^[A-Za-z_]\w*=/.test(next)) take(toks[++i]!.t);
-        else if (m) take(m[1]!);
-        else out.push(toks[i]!);
-    }
-    return out;
-}
 
-const DOCKER_OK = new Set(["-i", "--rm", "--init", "--read-only", "-e", "--env", "--name"]);
-const DOCKER_TAKES = new Set(["-e", "--env", "--name"]);
+const D_DROP = new Set(["-i", "--interactive", "-t", "--tty", "--rm"]); // we add -i --rm ourselves; no terminal
+const D_KEEP = new Set(["--init", "--read-only"]);
+const D_VALUE = new Set(["--name"]);
+const D_ENV = new Set(["-e", "--env"]);
+const D_WARN = new Set(["-v", "--volume", "--mount", "-p", "--publish", "--network"]);
 
-// Docker arguments the user should look at before installing: anything not on the short harmless list
-function dockerWarnings(toks: string[]): string[] {
+// Docker options, from the templates only: so what is warned about can't change at install
+function dockerOptions(ctx: Ctx, args: Argument[]) {
     const out: string[] = [];
-    for (let i = 0; i < toks.length; i++) {
-        const t = toks[i]!;
-        const opt = t.split("=")[0]!;
-        if (!t.startsWith("-")) {
-            out.push(`Extra docker argument "${t.slice(0, 30)}"`);
+    const env: [string, string][] = [];
+    const warnings = new Set<string>();
+    let secret = false;
+    const addEnv = (name: string, value: string) => {
+        envName(name);
+        env.push([name, value]);
+        ctx.pairs.push({ kind: "env", name, value });
+        out.push("-e", name);
+    };
+    const opts = readOptions(args.filter((a) => !(a.type === "positional" && a.value === "run")), new Set([...D_DROP, ...D_KEEP]));
+    for (const [n, o] of opts.entries()) {
+        if (D_DROP.has(o.name)) continue;
+        if (D_KEEP.has(o.name)) {
+            if (!out.includes(o.name)) out.push(o.name);
             continue;
         }
-        if (DOCKER_OK.has(opt)) {
-            if (DOCKER_TAKES.has(opt) && !t.includes("=")) i++;
-            continue;
+        const src = o.src;
+        if (!src || !(D_VALUE.has(o.name) || D_ENV.has(o.name) || D_WARN.has(o.name))) throw unsupportedOpt(o.name, "docker");
+        if (D_WARN.has(o.name)) warnings.add(`Docker option ${o.name} can widen what the container reaches`);
+        if (D_ENV.has(o.name)) {
+            // -e NAME: the value is asked for (as a secret); nothing is passed on from the user's own environment
+            if (src.value && !src.value.includes("=")) {
+                const d = define(ctx, src.value, { isRequired: true, isSecret: true });
+                if (d.v !== "") addEnv(src.value, d.v);
+                continue;
+            }
+            if (!src.value) throw new Error("A docker -e in this entry has no name to set.");
         }
-        out.push(`Docker option ${opt.slice(0, 30)} can widen what the container reaches`);
-        // Its value is the next argument, unless it carries one with "="
-        if (!t.includes("=") && toks[i + 1] && !toks[i + 1]!.startsWith("-")) i++;
+        const r = resolve(ctx, src, src.value ? "" : askedKey(ctx, src, n), false, !!src.isRepeated);
+        for (const v of r.vs) {
+            if (v.startsWith("-")) throw new Error(`A value for ${o.name} starts with "-", which isn't allowed.`);
+            if (!D_ENV.has(o.name)) {
+                secret ||= r.secret;
+                out.push(o.name, v);
+            } else if (v.indexOf("=") > 0) addEnv(v.slice(0, v.indexOf("=")), v.slice(v.indexOf("=") + 1));
+            else throw new Error("A docker -e value must look like NAME=value.");
+        }
     }
-    return out;
-}
-
-const NPX_BAD = /^(?:-[cp]|--call\b|--package\b)/;
-const UVX_BAD = /^(?:--from\b|--with|--index|--default-index|--extra-index-url|--find-links|-f$|-i$|--no-index)/;
-// On the final argument list, so typed values and defaults can't slip past
-function refuseWidening(type: "npm" | "pypi", toks: string[]) {
-    const bad = toks.find((t) => (type === "npm" ? NPX_BAD : UVX_BAD).test(t));
-    if (bad) throw new Error(`This entry passes "${bad.split("=")[0]!.slice(0, 20)}" to ${type === "npm" ? "npx" : "uvx"}, which could run something other than the package. It isn't allowed.`);
+    return { args: out, env, warnings: [...warnings], secret };
 }
 
 type Built = { config: IntegrationConfig; warnings?: string[] };
 
 function packageConfig(ctx: Ctx, p: Pkg): Built {
     const type = p.registryType;
-    if (type !== "npm" && type !== "pypi" && type !== "oci") throw new Error(`Packages of type "${type.slice(0, 20)}" aren't supported yet.`);
-    if (p.transport && p.transport.type !== "stdio") throw new Error(`Uses the "${p.transport.type.slice(0, 20)}" transport, which isn't supported yet.`);
+    if (type !== "npm" && type !== "pypi" && type !== "oci") throw new Error(`Packages of type "${show(type).slice(0, 20)}" aren't supported yet.`);
+    if (p.transport && p.transport.type !== "stdio") throw new Error(`Uses the "${show(p.transport.type).slice(0, 20)}" transport, which isn't supported yet.`);
     refuse("package name", p.identifier);
     if (p.version) refuse("version", p.version);
 
-    const docker = type === "oci";
-    // Docker gets run -i --rm from us, once, whatever the entry lists
-    const runtime = (p.runtimeArguments ?? []).filter((a) => !(docker && ["run", "-i", "--rm"].includes((a.name || a.value || "").trim()) && (a.type === "positional" || !a.value)));
-    let n = 0;
-    let rt = runtime.flatMap((a) => argTokens(ctx, a, n++));
-    const pa = (p.packageArguments ?? []).flatMap((a) => argTokens(ctx, a, n++));
-    const env: [string, string][] = [];
-    if (docker) rt = takeEnv(ctx, rt, env);
+    const rtArgs = p.runtimeArguments ?? [];
+    const pa = (p.packageArguments ?? []).flatMap((a, i) => argTokens(ctx, a, rtArgs.length + i));
+    const paT = pa.map((x) => x.t);
+    let rt: string[] = [];
+    let env: [string, string][] = [];
+    let warnings: string[] = [];
+    let secretArgs = pa.some((x) => x.secret);
+    if (type === "oci") {
+        const d = dockerOptions(ctx, rtArgs);
+        ({ args: rt, env, warnings } = d);
+        secretArgs ||= d.secret;
+    } else if (type === "npm") npxOptions(rtArgs);
+    else rt = uvxOptions(ctx, rtArgs);
     const own = pairsOf(ctx, p.environmentVariables, "env");
-    env.push(...Object.entries(own));
-    const secretArgs = [...rt, ...pa].some((x) => x.secret);
-    const rtT = rt.map((x) => x.t);
-    const out = (command: string, args: string[], warnings?: string[]): Built => ({
-        config: { kind: "stdio", command, args, env: Object.fromEntries(env), ...(secretArgs ? { secretArgs } : {}) },
-        ...(warnings?.length ? { warnings } : {}),
+    const names = [...env, ...own].map((e) => e[0]);
+    if (new Set(names).size !== names.length) throw new Error("An environment variable is set twice in this entry.");
+    const out = (command: string, args: string[], w?: string[]): Built => ({
+        config: { kind: "stdio", command, args, env: Object.fromEntries([...env, ...own]), ...(secretArgs ? { secretArgs } : {}) },
+        ...(w?.length ? { warnings: w } : {}),
     });
 
-    if (type === "npm") {
-        refuseWidening("npm", rtT);
-        const spec = p.version ? `${p.identifier}@${p.version}` : p.identifier;
-        return out("npx", [...(rtT.includes("-y") || rtT.includes("--yes") ? [] : ["-y"]), ...rtT, spec, ...pa.map((x) => x.t)]);
-    }
-    if (type === "pypi") {
-        refuseWidening("pypi", rtT);
-        return out("uvx", [...rtT, p.version ? `${p.identifier}==${p.version}` : p.identifier, ...pa.map((x) => x.t)]);
-    }
+    if (type === "npm") return out("npx", ["-y", p.version ? `${p.identifier}@${p.version}` : p.identifier, ...paT]);
+    if (type === "pypi") return out("uvx", [...rt, p.version ? `${p.identifier}==${p.version}` : p.identifier, ...paT]);
     const last = p.identifier.split("/").pop() ?? "";
     const image = p.version && !/[:@]/.test(last) ? `${p.identifier}:${p.version}` : p.identifier;
-    const done = new Set(rtT.flatMap((t, i) => (rtT[i - 1] === "-e" ? [t] : [])));
-    const more = Object.keys(own).filter((k) => !done.has(k)).flatMap((k) => ["-e", k]);
-    return out("docker", ["run", "-i", "--rm", ...rtT, ...more, image, ...pa.map((x) => x.t)], dockerWarnings(rtT));
+    return out("docker", ["run", "-i", "--rm", ...rt, ...own.flatMap(([k]) => ["-e", k]), image, ...paT], warnings);
+}
+
+// No host, or a user name or password in the address, is refused; the template is checked too
+function checkTemplate(url: string) {
+    const authority = /^https?:\/\/([^/?#]*)/i.exec(url)?.[1];
+    if (!authority || authority.startsWith(":") || authority.includes("@")) throw new Error("The remote URL needs a host and no user name or password.");
 }
 
 function remoteConfig(ctx: Ctx, r: Remote): Built {
-    if (r.type !== "streamable-http" && r.type !== "sse") throw new Error(`Uses the "${r.type.slice(0, 20)}" transport, which isn't supported yet.`);
+    if (r.type !== "streamable-http" && r.type !== "sse") throw new Error(`Uses the "${show(r.type).slice(0, 20)}" transport, which isn't supported yet.`);
+    checkTemplate(r.url);
     const url = fill(ctx, r.url, r.variables, {}).text;
     // A preview has <KEY> in place of values, which no URL parser accepts in a host
-    if (ctx.values) checkUrl(url);
-    else if (!/^https:\/\//.test(r.url) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(r.url)) {
+    if (ctx.values) {
+        checkUrl(url);
+        if (new URL(url).username || new URL(url).password) throw new Error("The remote URL needs a host and no user name or password.");
+    } else if (!/^https:\/\//.test(r.url) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(r.url)) {
         throw new Error("The remote URL must be https (http only on this computer).");
     }
-    // Which part of the URL holds a secret: userinfo and host (nothing may be shown) or only the path and query
-    let secretUrl: "path" | "host" | undefined;
+    // A variable in the host may not be secret (the address is shown); one further on is hidden
     const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(r.url)?.[0].length ?? 0;
+    let secretUrl: "path" | undefined;
     for (const m of r.url.matchAll(/\{([^{}]+)\}/g)) {
         if (!ctx.keys?.get(m[1]!)?.secret) continue;
-        secretUrl = m.index! < authority ? "host" : (secretUrl ?? "path");
-        if (secretUrl === "host") break;
+        if (m.index! < authority) throw new Error("A secret can't be part of the remote address's host.");
+        secretUrl = "path";
     }
-    return { config: { kind: r.type === "sse" ? "sse" : "http", url, headers: pairsOf(ctx, r.headers, "header"), ...(secretUrl ? { secretUrl } : {}) } };
+    return { config: { kind: r.type === "sse" ? "sse" : "http", url, headers: Object.fromEntries(pairsOf(ctx, r.headers, "header")), ...(secretUrl ? { secretUrl } : {}) } };
 }
 
 function build(ctx: Ctx, s: RegistryServer, choice: Choice): Built {
@@ -309,8 +390,9 @@ export function toCatalogServer(s: RegistryServer): CatalogServer {
         try {
             const r = run(s, o, null);
             const c = r.config;
-            const preview = c.kind === "stdio" ? [c.command, ...c.args].map(quoteArg).join(" ") : c.kind === "plugin" ? "" : c.url;
-            return { ...o, inputs: r.inputs, preview, pairs: r.pairs, ...(r.warnings ? { warnings: r.warnings } : {}) };
+            const preview = c.kind === "stdio" ? [c.command, ...c.args].map(quoteArg).join(" ") : c.kind === "plugin" ? "" : show(c.url);
+            const pairs = r.pairs.map((p) => ({ ...p, name: show(p.name), value: show(p.value) }));
+            return { ...o, inputs: r.inputs, preview, pairs, ...(r.warnings?.length ? { warnings: r.warnings.map(show) } : {}) };
         } catch (e) {
             return { ...o, inputs: [], preview: "", pairs: [], unsupported: (e as Error).message };
         }
