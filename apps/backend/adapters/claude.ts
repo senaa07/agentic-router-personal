@@ -10,12 +10,13 @@ import {
     type SDKResultMessage,
     type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { ModelOption, Usage } from "commons/types";
+import type { ModelOption, Todo, Usage } from "commons/types";
 import { getApiKey } from "../settings";
 import type {
     AgentAdapter,
     RunIntegration,
     RunResult,
+    Step,
     ToolCall,
 } from "./types";
 
@@ -98,6 +99,7 @@ function toSdkOptions(integrations: RunIntegration[]) {
 }
 
 const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+const TODO_TOOLS = ["TodoWrite", "TaskCreate", "TaskUpdate"];
 const READ_TOOLS = ["Read", "Glob", "Grep", "LS"];
 
 // Claude's tool call -> the neutral ToolCall the policy and approval cards use
@@ -152,6 +154,7 @@ function toToolCall(name: string, input: Record<string, unknown>): ToolCall {
             kind: "plan",
             paths: [],
             detail: truncate(str(input.plan)),
+            plan: str(input.plan),
         };
     const detail = truncate(JSON.stringify(input, null, 2));
     // MCP tools are named mcp__<server>__<tool>
@@ -164,6 +167,53 @@ function toToolCall(name: string, input: Record<string, unknown>): ToolCall {
             detail,
         };
     return { ...base, kind: "other", paths: [], detail };
+}
+
+const asObject = (v: unknown): Record<string, unknown> =>
+    v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+
+// A finished tool call -> a Step. tool_response is `unknown`, so nothing is assumed of it.
+function toStep(
+    name: string,
+    input: Record<string, unknown>,
+    response: { ok: true; value: unknown } | { ok: false; error: string },
+): Step {
+    const call = toToolCall(name, input);
+    const step: Step = {
+        name: call.name,
+        kind: call.kind,
+        file: call.file,
+        ok: response.ok,
+    };
+    const str = (v: unknown) => (typeof v === "string" ? v : "");
+    if (call.kind === "command") {
+        step.command =
+            typeof input.command === "string" ? input.command : undefined; // uncut
+        if (response.ok) {
+            const r = asObject(response.value);
+            // A call that hasn't finished has no exit code
+            const note = r.backgroundTaskId
+                ? "[still running in the background]"
+                : r.timedOutAfterMs
+                  ? "[timed out, still running in the background]"
+                  : r.interrupted === true
+                    ? "[interrupted]"
+                    : str(r.returnCodeInterpretation)
+                      ? `[${str(r.returnCodeInterpretation)}]`
+                      : "";
+            step.output =
+                (note ? note + "\n" : "") + str(r.stdout) + str(r.stderr);
+            if (r.interrupted === true) step.ok = false;
+            if (!note) step.exitCode = 0;
+        }
+    }
+    if (!response.ok) {
+        step.output = response.error;
+        const code =
+            call.kind === "command" && /exit code (\d+)/i.exec(response.error);
+        if (code) step.exitCode = Number(code[1]);
+    }
+    return step;
 }
 
 function toUsage(
@@ -326,6 +376,56 @@ export const claudeAdapter: AgentAdapter = {
         // shuts down gracefully (~2s, the stream keeps going). interrupt() cancels the
         // in-flight API call at once; abort stays as the fallback if the CLI doesn't answer.
         const sdkAbort = new AbortController();
+
+        // This run's todo list (per run: runs happen side by side). TodoWrite replaces it;
+        // TaskCreate/TaskUpdate edit one entry by the task's id.
+        const todos = new Map<string, Todo>();
+        const sendTodos = () =>
+            ctx.onTodos([...todos.values()].map((t) => ({ ...t })));
+        // Calls the policy refused never ran, so they aren't steps
+        const denied = new Set<string>();
+        // Todo tools update the list instead of being steps. True if it was one.
+        const trackTodos = (
+            name: string,
+            input: Record<string, unknown>,
+            response: unknown,
+        ) => {
+            if (name === "TodoWrite") {
+                todos.clear();
+                const list = Array.isArray(input.todos) ? input.todos : [];
+                // ponytail: ids are indexes, so mixing TodoWrite and TaskCreate in one run can collide
+                list.forEach((t, i) => {
+                    const o = asObject(t);
+                    todos.set(String(i), {
+                        text: String(o.content ?? ""),
+                        done: o.status === "completed",
+                    });
+                });
+            } else if (name === "TaskCreate") {
+                const id = asObject(asObject(response).task).id;
+                if (id === undefined || id === null) return true;
+                todos.set(String(id), {
+                    text: String(input.subject ?? ""),
+                    done: false,
+                });
+            } else if (name === "TaskUpdate") {
+                const id = String(input.taskId);
+                const t = todos.get(id);
+                // ponytail: a task made in an earlier run is unknown here; ignored, so a
+                // partial list never replaces the saved one
+                if (!t || asObject(response).success === false) return true;
+                if (input.status === "deleted") todos.delete(id);
+                else {
+                    if (typeof input.subject === "string")
+                        t.text = input.subject;
+                    if (typeof input.status === "string")
+                        t.done = input.status === "completed";
+                }
+            } else return false;
+            sendTodos();
+            return true;
+        };
+
         const q = query({
             prompt: ctx.prompt,
             options: {
@@ -339,6 +439,9 @@ export const claudeAdapter: AgentAdapter = {
                 maxBudgetUsd: ctx.limits.maxBudgetUsd,
                 env: await claudeEnv(),
                 permissionMode: ctx.mode,
+                // No additionalDirectories for memoryDir: the SDK loads skills (and their
+                // allowed-tools) from those folders, so memory could pre-approve tools
+                // in later runs. Reads go through allowedTools + the policy instead.
                 skills: ctx.skills,
                 mcpServers,
                 plugins,
@@ -362,6 +465,8 @@ export const claudeAdapter: AgentAdapter = {
                                         ),
                                         signal,
                                     );
+                                    if (result.decision === "deny")
+                                        denied.add(input.tool_use_id);
                                     if (result.decision === "pass") return {};
                                     return {
                                         hookSpecificOutput: {
@@ -377,22 +482,97 @@ export const claudeAdapter: AgentAdapter = {
                             ],
                         },
                     ],
+                    PostToolUse: [
+                        {
+                            hooks: [
+                                async (input) => {
+                                    if (
+                                        input.hook_event_name !==
+                                            "PostToolUse" ||
+                                        denied.has(input.tool_use_id)
+                                    )
+                                        return {};
+                                    const args = asObject(input.tool_input);
+                                    if (
+                                        !trackTodos(
+                                            input.tool_name,
+                                            args,
+                                            input.tool_response,
+                                        )
+                                    )
+                                        await ctx.onStep(
+                                            toStep(input.tool_name, args, {
+                                                ok: true,
+                                                value: input.tool_response,
+                                            }),
+                                        );
+                                    return {};
+                                },
+                            ],
+                        },
+                    ],
+                    PostToolUseFailure: [
+                        {
+                            hooks: [
+                                async (input) => {
+                                    if (
+                                        input.hook_event_name !==
+                                            "PostToolUseFailure" ||
+                                        denied.has(input.tool_use_id)
+                                    )
+                                        return {};
+                                    const args = asObject(input.tool_input);
+                                    // A failed todo call changed nothing, and isn't a step either
+                                    if (!TODO_TOOLS.includes(input.tool_name))
+                                        await ctx.onStep(
+                                            toStep(input.tool_name, args, {
+                                                ok: false,
+                                                error: String(input.error),
+                                            }),
+                                        );
+                                    return {};
+                                },
+                            ],
+                        },
+                    ],
+                    ...(ctx.context && {
+                        UserPromptSubmit: [
+                            {
+                                hooks: [
+                                    async () => ({
+                                        hookSpecificOutput: {
+                                            hookEventName:
+                                                "UserPromptSubmit" as const,
+                                            additionalContext: ctx.context,
+                                        },
+                                    }),
+                                ],
+                            },
+                        ],
+                    }),
                 },
                 abortController: sdkAbort,
-                sandbox: SANDBOX,
+                sandbox: ctx.memoryDir
+                    ? {
+                          ...SANDBOX,
+                          filesystem: {
+                              ...SANDBOX.filesystem,
+                              allowWrite: [ctx.memoryDir],
+                          },
+                      }
+                    : SANDBOX,
                 // Emits the API's raw SSE events as "stream_event", for live text
                 includePartialMessages: true,
             },
         });
         let fallback: ReturnType<typeof setTimeout> | undefined;
-        ctx.signal.addEventListener(
-            "abort",
-            () => {
-                q.interrupt().catch(() => sdkAbort.abort());
-                fallback = setTimeout(() => sdkAbort.abort(), 3000);
-            },
-            { once: true },
-        );
+        const onStop = () => {
+            q.interrupt().catch(() => sdkAbort.abort());
+            fallback = setTimeout(() => sdkAbort.abort(), 3000);
+        };
+        ctx.signal.addEventListener("abort", onStop, { once: true });
+        // An abort during the awaits above never fires the listener
+        if (ctx.signal.aborted) onStop();
         const stopped: RunResult = { type: "stopped", message: "" };
 
         try {
@@ -434,6 +614,9 @@ export const claudeAdapter: AgentAdapter = {
                         }
                     }
                 } else if (event.type === "result") {
+                    // Resuming after a cut-off background command: the SDK first reports that
+                    // command with an empty result of its own. The reply comes after it
+                    if (event.origin?.kind === "task-notification") continue;
                     const usage = toUsage(event, lastCall);
                     if (ctx.signal.aborted) return { ...stopped, usage };
                     if (event.subtype === "success") {

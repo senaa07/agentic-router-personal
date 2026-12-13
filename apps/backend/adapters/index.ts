@@ -5,7 +5,7 @@ import { cursorAdapter } from "./cursor";
 import type { AgentAdapter } from "./types";
 
 export type * from "./types";
-export { createPolicy, realPath, unsafeWorkspace } from "./policy";
+export { createPolicy, isInside, realPath, unsafeWorkspace } from "./policy";
 
 // Every agent a session can run on. Adding one = writing its adapter and listing it here.
 const adapters: Record<AgentId, AgentAdapter> = {

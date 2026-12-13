@@ -64,7 +64,8 @@ function findCodexBinary(): string | undefined {
 }
 const CODEX_BIN = findCodexBinary();
 
-// Runs the CLI with the app's OpenAI key (if any) and returns stdout
+// Runs the CLI with the app's OpenAI key (if any) and returns its output. `login status`
+// prints only to stderr, so that's the fallback when stdout is empty
 async function codexCli(args: string[], cwd?: string): Promise<string> {
     if (!CODEX_BIN) throw new Error("The Codex CLI isn't installed.");
     const key = await getApiKey("openai");
@@ -83,7 +84,7 @@ async function codexCli(args: string[], cwd?: string): Promise<string> {
         throw new Error(
             `codex ${args[0]} failed: ${err.trim() || `exit ${code}`}`,
         );
-    return out;
+    return out.trim() ? out : err;
 }
 
 // Stop: the SDK only SIGTERMs `codex`, which exits without killing the commands it
@@ -343,6 +344,7 @@ export const codexAdapter: AgentAdapter = {
             skipGitRepoCheck: true,
             sandboxMode: ctx.mode === "plan" ? "read-only" : "workspace-write",
             approvalPolicy: "never",
+            ...(ctx.memoryDir && { additionalDirectories: [ctx.memoryDir] }),
         };
         const thread = ctx.resume
             ? codex.resumeThread(ctx.resume, options)
@@ -357,6 +359,7 @@ export const codexAdapter: AgentAdapter = {
         let usage: CodexUsage | null = null;
         let failure: string | undefined;
         const warnings: string[] = [];
+        const memoryDir = ctx.memoryDir && (await realPath(ctx.memoryDir));
         const notes = skipped.length
             ? `_Skipped MCP servers not marked trusted (Codex can't ask before using them): ${skipped.join(", ")}._\n\n`
             : "";
@@ -382,6 +385,15 @@ export const codexAdapter: AgentAdapter = {
                 case "command_execution":
                     if (phase === "started")
                         ctx.onToolUse({ name: "Shell", file: item.command });
+                    if (phase === "completed")
+                        await ctx.onStep({
+                            name: "Shell",
+                            kind: "command",
+                            command: item.command,
+                            ok: item.exit_code === 0,
+                            exitCode: item.exit_code,
+                            output: item.aggregated_output,
+                        });
                     break;
                 case "file_change":
                     // Codex sends it on item.started and again on item.completed: report once
@@ -405,30 +417,63 @@ export const codexAdapter: AgentAdapter = {
                             const real = await realPath(
                                 resolve(ctx.cwd, change.path),
                             );
-                            if (!isInside(ctx.cwd, real))
+                            if (
+                                !isInside(ctx.cwd, real) &&
+                                !(memoryDir && isInside(memoryDir, real))
+                            )
                                 failure = `Codex changed a file outside the workspace (${real}); the run was stopped.`;
                         }
+                    if (phase === "completed")
+                        await ctx.onStep({
+                            name: "Edit",
+                            kind: "edit",
+                            file: item.changes.map((c) => c.path).join(", "),
+                            ok: item.status === "completed",
+                        });
                     break;
                 case "mcp_tool_call":
                     if (phase === "started")
                         ctx.onToolUse({
                             name: `mcp__${item.server}__${item.tool}`,
                         });
+                    if (phase === "completed")
+                        await ctx.onStep({
+                            name: `mcp__${item.server}__${item.tool}`,
+                            kind: "mcp",
+                            ok: item.status === "completed",
+                        });
                     break;
                 case "web_search":
                     if (phase === "started")
                         ctx.onToolUse({ name: "WebSearch", file: item.query });
+                    if (phase === "completed")
+                        await ctx.onStep({
+                            name: "WebSearch",
+                            kind: "read",
+                            file: item.query,
+                            ok: true,
+                        });
+                    break;
+                case "todo_list":
+                    ctx.onTodos(
+                        item.items.map((t) => ({
+                            text: t.text,
+                            done: t.completed,
+                        })),
+                    );
                     break;
                 case "error":
                     if (phase === "completed") warnings.push(item.message);
                     break;
-                // reasoning, todo_list: progress detail, not part of the reply
+                // reasoning: progress detail, not part of the reply
             }
         };
 
         try {
             // The SDK gets its own signal, aborted only after the process tree is killed
             const sdkAbort = new AbortController();
+            // Stopped before it began (the listener below never fires on an aborted signal)
+            if (ctx.signal.aborted) return { type: "stopped", message: "" };
             ctx.signal.addEventListener(
                 "abort",
                 () => {
@@ -443,7 +488,10 @@ export const codexAdapter: AgentAdapter = {
                 },
                 { once: true },
             );
-            const { events } = await thread.runStreamed(ctx.prompt, {
+            const prompt = ctx.context
+                ? `<context>\n${ctx.context}\n</context>\n\n${ctx.prompt}`
+                : ctx.prompt;
+            const { events } = await thread.runStreamed(prompt, {
                 signal: sdkAbort.signal,
             });
             for await (const event of events as AsyncGenerator<ThreadEvent>) {

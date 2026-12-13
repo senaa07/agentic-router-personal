@@ -21,6 +21,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { ProviderPicker, RedoConflictDialog, TaskPanel, UndoDialog, useAfterMenu, useTaskMessages } from "./TaskPanel";
+import { CommandList, runCommand, useCommandMenu, useNotice, useRestoreRefused } from "./CommandMenu";
+import { parseCommand } from "commons/types";
 import {
     Accordion,
     AccordionContent,
@@ -117,18 +120,18 @@ export function App() {
         }));
     const endRun = (sessionId: string) =>
         setLiveRuns(({ [sessionId]: _, ...rest }) => rest);
+    // A run this tab didn't start (or started before a reload) still counts: the session's latest task says it is running
+    const runOf = (s?: Session) => (s ? (liveRuns[s.id] ?? (s.tasks.at(-1)?.status === "running" ? NEW_RUN : undefined)) : undefined);
     // Model list per agent, and which agents exist / can run (for the New session picker)
     const [models, setModels] = useState<
         Partial<Record<AgentId, ModelOption[]>>
     >({});
     const [agents, setAgents] = useState<AgentInfo[]>([]);
-    const activeAgent = agents.find(
-        (a) =>
-            a.id ===
-            workspaces
-                .flatMap((w) => w.sessions)
-                .find((s) => s.id === activeSessionId)?.agent,
-    );
+    const activeSession = workspaces
+        .flatMap((w) => w.sessions)
+        .find((s) => s.id === activeSessionId);
+    // A typed /switch: ProviderPicker handles it like a pick from its menu
+    const [switchRequest, setSwitchRequest] = useState<AgentId | null>(null);
     const [integrations, setIntegrations] = useState<Integration[]>([]);
     const [skillLists, setSkillLists] = useState<Record<string, SkillInfo[]>>(
         {},
@@ -266,27 +269,47 @@ export function App() {
                     if (sessionId) endRun(sessionId);
                 }
                 if (data.type === "workspace-created") {
-                    setWorkspaces((workspaces) => [
-                        { ...data.payload, sessions: [] },
-                        ...workspaces,
-                    ]);
+                    setWorkspaces((workspaces) =>
+                        workspaces.some((w) => w.id === data.payload.id)
+                            ? workspaces
+                            : [{ ...data.payload, sessions: [] }, ...workspaces],
+                    );
                 }
                 if (data.type === "session-created") {
-                    const { id, workspaceId, agent } = data.payload;
+                    const { id, workspaceId, agent, fromOtherTab } = data.payload;
                     setWorkspaces((workspaces) =>
                         workspaces.map((w) =>
-                            w.id === workspaceId
+                            w.id === workspaceId && !w.sessions.some((s) => s.id === id)
                                 ? {
                                       ...w,
                                       sessions: [
                                           ...w.sessions,
-                                          { id, agent, messages: [] },
+                                          {
+                                              id,
+                                              agent,
+                                              messages: [],
+                                              tasks: [],
+                                              canRedo: false,
+                                          },
                                       ],
                                   }
                                 : w,
                         ),
                     );
-                    setActiveSessionId(id);
+                    if (!fromOtherTab) setActiveSessionId(id);
+                }
+                if (data.type === "session-updated") {
+                    const { id, agent, tasks, canRedo } = data.payload;
+                    setWorkspaces((workspaces) =>
+                        workspaces.map((w) => ({
+                            ...w,
+                            sessions: w.sessions.map((s) =>
+                                s.id === id
+                                    ? { ...s, agent, tasks, canRedo }
+                                    : s,
+                            ),
+                        })),
+                    );
                 }
                 if (
                     data.type === "message-added" ||
@@ -300,7 +323,8 @@ export function App() {
                                 s.id === sessionId
                                     ? {
                                           ...s,
-                                          messages: [...s.messages, message],
+                                          // Every tab gets the reply, and a reloaded one may have read it from the database already
+                                          messages: s.messages.some((m) => m.id === message.id) ? s.messages : [...s.messages, message],
                                       }
                                     : s,
                             ),
@@ -361,7 +385,8 @@ export function App() {
                     const { sessionId, request } = data.payload;
                     updateRun(sessionId, (run) => ({
                         ...run,
-                        approvals: [...run.approvals, request],
+                        // A tab can be told of a request twice: when it was sent and when this tab connected
+                        approvals: run.approvals.some((a) => a.requestId === request.requestId) ? run.approvals : [...run.approvals, request],
                     }));
                 }
                 if (data.type === "permission-resolved") {
@@ -435,11 +460,17 @@ export function App() {
                     </aside>
                     <main className="flex min-w-0 flex-1 flex-col">
                         <header className="flex items-center justify-end gap-1 border-b p-2">
-                            {activeAgent && (
-                                <span className="mr-auto flex items-center gap-1.5 px-2 text-sm text-muted-foreground">
-                                    <Bot className="size-4" />
-                                    {activeAgent.name}
-                                </span>
+                            {activeSession && (
+                                <ProviderPicker
+                                    session={activeSession}
+                                    agents={agents}
+                                    mode={mode}
+                                    running={!!runOf(activeSession)}
+                                    socket={socket}
+                                    modeLabel={(m) => EDIT_MODES.find((e) => e.value === m)?.label ?? m}
+                                    request={switchRequest}
+                                    onRequestDone={() => setSwitchRequest(null)}
+                                />
                             )}
                             <IntegrationsDialog />
                             <PromptsDialog />
@@ -460,16 +491,13 @@ export function App() {
                         </header>
                         <Conversation
                             sessionId={activeSessionId}
-                            liveRun={
-                                activeSessionId
-                                    ? liveRuns[activeSessionId]
-                                    : undefined
-                            }
+                            liveRun={runOf(activeSession)}
                             models={models}
                             modelFor={settings?.defaults.models ?? {}}
                             setModel={setModel}
                             mode={mode}
                             setMode={setMode}
+                            requestSwitch={setSwitchRequest}
                         />
                     </main>
                 </div>
@@ -1019,23 +1047,6 @@ const EDIT_MODES: { value: EditMode; label: string; description: string }[] = [
         description: "No changes; approve the plan to start",
     },
 ];
-
-// A menu keeps focus until its close animation ends; a dialog opened before that loses
-// focus to <body>. So menu items queue the dialog (openAfterMenu), and it opens once the
-// menu is gone (runAfterMenu, as the menu content's onCloseAutoFocus).
-function useAfterMenu() {
-    const afterMenu = useRef<(() => void) | null>(null);
-    return {
-        openAfterMenu: (open: () => void) => {
-            afterMenu.current = open;
-        },
-        runAfterMenu: (e: Event) => {
-            e.preventDefault(); // don't refocus the trigger
-            afterMenu.current?.();
-            afterMenu.current = null;
-        },
-    };
-}
 
 // useState that survives reloads. Storage can be blocked (private mode), so it falls back silently.
 function useStored<T>(key: string, initial: T) {
@@ -2609,6 +2620,7 @@ function Conversation({
     setModel,
     mode,
     setMode,
+    requestSwitch,
 }: {
     sessionId: string | null;
     liveRun?: LiveRun;
@@ -2617,9 +2629,13 @@ function Conversation({
     setModel: (agent: AgentId, model: string) => void;
     mode: EditMode;
     setMode: (mode: EditMode) => void;
+    requestSwitch: (agent: AgentId) => void;
 }) {
     const { workspaces, socket } = useContext(AppContext);
     const [text, setText] = useState("");
+    const remember = useRestoreRefused(socket, setText);
+    const { notice, closeNotice } = useNotice(socket);
+    const { steps, preview, setPreview, conflict, setConflict } = useTaskMessages(socket);
     const session = workspaces
         .flatMap((w) => w.sessions)
         .find((s) => s.id === sessionId);
@@ -2640,6 +2656,8 @@ function Conversation({
     const effectiveMode: EditMode = supportedModes.includes(mode)
         ? mode
         : (supportedModes[0] ?? "default");
+
+    const menu = useCommandMenu(text, setText, !!liveRun);
 
     // Follow new text as it streams, unless the user scrolled up to read
     const listRef = useRef<HTMLDivElement>(null);
@@ -2761,6 +2779,24 @@ function Conversation({
                                     {liveRun.stopping ? "Stopping..." : "Stop"}
                                 </button>
                             )}
+                            {(() => {
+                                const task = session.tasks.find((t) => t.messageId === m.id);
+                                return (
+                                    task && (
+                                        <TaskPanel
+                                            session={session}
+                                            task={task}
+                                            steps={steps[`${session.id}:${task.n}`]}
+                                            running={!!liveRun}
+                                            socket={socket}
+                                            runOptions={{
+                                                model: selected && selected.value !== "default" ? selected.value : undefined,
+                                                mode: effectiveMode,
+                                            }}
+                                        />
+                                    )
+                                );
+                            })()}
                         </div>
                     ) : (
                         <div key={m.id} className="w-fit max-w-[85%]">
@@ -2839,15 +2875,33 @@ function Conversation({
                 )}
             </div>
             <form
-                className="flex gap-2 border-t p-3"
+                className="relative flex gap-2 border-t p-3"
                 onSubmit={(e) => {
                     e.preventDefault();
-                    if (!text.trim() || liveRun) return;
+                    if (!text.trim()) return;
+                    // A command of ours is handled here; any other text goes to the agent as typed
+                    const handled = runCommand(text, {
+                        socket,
+                        session,
+                        agents,
+                        running: !!liveRun,
+                        runOptions: { model: selected && selected.value !== "default" ? selected.value : undefined, mode: effectiveMode },
+                        requestSwitch,
+                    });
+                    if (handled !== "send") {
+                        if (handled) {
+                            remember(text);
+                            setText("");
+                        }
+                        return;
+                    }
+                    if (liveRun) return;
                     const sent = send(socket, {
                         type: "add-message",
                         payload: {
                             sessionId: session.id,
                             message: text,
+                            agent: session.agent,
                             // "default" = let the SDK pick, same as not passing one
                             model:
                                 selected && selected.value !== "default"
@@ -2856,9 +2910,13 @@ function Conversation({
                             mode: effectiveMode,
                         },
                     });
-                    if (sent) setText("");
+                    if (sent) {
+                        remember(text);
+                        setText("");
+                    }
                 }}
             >
+                {menu.open && <CommandList matches={menu.matches} active={menu.active} onPick={menu.pick} />}
                 {/* Typing stays enabled during a run; only sending waits (the server allows one run per session).
                     Multi-line so dropped Markdown prompts keep their line breaks; Enter sends, Shift+Enter is a newline */}
                 <Textarea
@@ -2867,12 +2925,14 @@ function Conversation({
                     className="max-h-48 min-h-9 resize-none py-1.5"
                     placeholder={
                         liveRun
-                            ? "Agent is working... you can send when it finishes"
-                            : "Send a message..."
+                            ? "Agent is working... you can send when it finishes, or type /stop"
+                            : "Send a message... or type / for commands"
                     }
                     value={text}
                     onChange={(e) => setText(e.target.value)}
+                    {...menu.inputProps}
                     onKeyDown={(e) => {
+                        if (menu.onKeyDown(e)) return;
                         if (
                             e.key === "Enter" &&
                             !e.shiftKey &&
@@ -2949,10 +3009,36 @@ function Conversation({
                         ))}
                     </SelectContent>
                 </Select>
-                <Button type="submit" disabled={!text.trim() || !!liveRun}>
+                <Button type="submit" disabled={!text.trim() || (!!liveRun && parseCommand(text)?.name !== "stop")}>
                     Send
                 </Button>
             </form>
+            <Dialog open={!!notice} onOpenChange={(open) => !open && closeNotice()}>
+                <DialogContent aria-describedby={undefined} className="flex max-h-[80vh] flex-col">
+                    <DialogHeader>
+                        <DialogTitle>{notice?.title}</DialogTitle>
+                    </DialogHeader>
+                    <div className="min-h-0 overflow-y-auto">{notice && <ReplyText text={notice.text} />}</div>
+                </DialogContent>
+            </Dialog>
+            <RedoConflictDialog
+                conflict={conflict?.sessionId === session.id ? conflict : null}
+                onClose={() => setConflict(null)}
+                onConfirm={() => {
+                    send(socket, { type: "redo", payload: { sessionId: session.id, force: true } });
+                    setConflict(null);
+                }}
+            />
+            <UndoDialog
+                preview={preview?.sessionId === session.id ? preview : null}
+                onClose={() => setPreview(null)}
+                onConfirm={() => {
+                    if (!preview) return;
+                    const { n, step } = preview;
+                    send(socket, { type: "undo", payload: { sessionId: session.id, n, ...(step && { step }) } });
+                    setPreview(null);
+                }}
+            />
         </>
     );
 }

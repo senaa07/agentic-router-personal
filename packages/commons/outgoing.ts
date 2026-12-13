@@ -19,6 +19,8 @@ export const SessionCreatedSchema = z.object({
     id: z.string(),
     workspaceId: z.string(),
     agent: z.enum(AGENT_IDS),
+    // Set on the copy sent to the other tabs: they add the session but keep what they show
+    fromOtherTab: z.boolean().optional(),
 });
 
 export type SessionCreatedSchemaType = z.infer<typeof SessionCreatedSchema>;
@@ -74,13 +76,36 @@ export type OutgoingMessageType =
           payload: { id: string };
       }
     | {
+          type: "session-updated";
+          payload: { id: string; agent: AgentId; tasks: Task[]; canRedo: boolean };
+      }
+    | {
+          type: "task-steps";
+          payload: { sessionId: string; n: number; steps: TaskStep[] };
+      }
+    | {
+          type: "undo-preview";
+          payload: UndoPreview;
+      }
+    | {
+          // Redo changed nothing: these files changed since the undo. Send redo with force to overwrite them
+          type: "redo-conflict";
+          payload: { sessionId: string; files: string[] };
+      }
+    | {
+          // Text for the user from a command, as Markdown. Never ends a running task
+          type: "notice";
+          payload: { sessionId: string; title: string; text: string };
+      }
+    | {
           type: "session-renamed";
           payload: { id: string; name: string };
       }
     | {
           // Any failed request. sessionId is set when the request was about a session
           type: "error";
-          payload: { message: string; sessionId?: string };
+          // code "agent-changed": add-message was refused because the session was switched to another provider
+          payload: { message: string; sessionId?: string; code?: "agent-changed" };
       }
     | {
           // Sent once per connection, when the SDK's model list is ready
@@ -201,6 +226,8 @@ export type Session = {
     messages: Message[];
     skills?: string[]; // empty/absent = all skills
     integrations?: string[]; // enabled Integration ids
+    tasks: Task[];
+    canRedo: boolean;
 };
 
 export type Message =
@@ -266,4 +293,42 @@ export type ClientSettings = {
         keyHint?: string; // "…1234"
         note: string; // e.g. "Leave empty to use your Claude Code login."
     }[];
+};
+
+export type Todo = { text: string; done: boolean };
+export type FileChange = { path: string; added: number; removed: number };
+export type Task = {
+    n: number;
+    agent: AgentId;
+    prompt: string;
+    messageId: string;
+    continues?: number;
+    command?: "plan" | "code-review"; // continuing the task runs it the same way
+    status: "running" | "done" | "interrupted" | "undone";
+    reason?: string;
+    todos: Todo[];
+    undoneFrom?: number; // steps from this number on were undone
+    startedAt: string;
+    endedAt?: string; // ISO
+};
+// The latest interrupted task that no later task, not undone, continues. Undone tasks can't be continued either.
+export function continuable(tasks: Task[]): Task | undefined {
+    return tasks.findLast((t) => t.status === "interrupted" && !tasks.some((c) => c.n > t.n && c.continues === t.n && c.status !== "undone"));
+}
+// What an undo would change; changedSince = the file differs from what this session last left there
+export type UndoPreview = {
+    sessionId: string;
+    n: number;
+    step?: number;
+    files: { path: string; changedSince: boolean }[];
+};
+export type TaskStep = {
+    n: number;
+    at: string;
+    name: string;
+    file?: string;
+    command?: string;
+    ok: boolean;
+    exitCode?: number;
+    files: FileChange[];
 };

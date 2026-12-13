@@ -53,9 +53,12 @@ export async function unsafeWorkspace(
 export function createPolicy(opts: {
     root: string; // canonical workspace path
     readOnlyRoots: string[]; // canonical; readable but never writable
+    writableRoots: string[]; // canonical; read, write and edit without asking (project memory)
+    protectedRoots?: string[]; // canonical; never edited, except what writableRoots allows inside them (AgenticRouter's own data, when it is the workspace)
     mode: EditMode;
     trustedServers: Set<string>; // MCP servers whose tools run without asking
     ask(call: ToolCall, signal: AbortSignal): Promise<boolean>;
+    onPlan?: (plan: string) => void; // set for /plan: record the plan and stop
 }) {
     let mode = opts.mode; // a plan approved in "plan" mode switches to "default"
     const deny = (reason: string): ToolDecision => ({
@@ -72,11 +75,16 @@ export function createPolicy(opts: {
     ): Promise<ToolDecision> => {
         // 1. Sandbox, first: applies in every mode, even to trusted or approved tools
         const writes = call.kind === "edit";
+        let inWritable = call.paths.length > 0; // every path is inside a writable root
         for (const p of call.paths) {
             // Relative paths are relative to the workspace (the agent's cwd)
             const real = await realPath(
                 resolve(opts.root, p.replace(/^~(?=$|\/)/, homedir())),
             );
+            if (opts.writableRoots.some((r) => isInside(r, real))) continue;
+            inWritable = false;
+            if (writes && opts.protectedRoots?.some((r) => isInside(r, real)))
+                return deny(`Blocked: ${real} is AgenticRouter's own data. Only the project memory folder can be edited.`);
             if (isInside(opts.root, real)) continue;
             if (!writes && opts.readOnlyRoots.some((r) => isInside(r, real)))
                 continue;
@@ -93,6 +101,12 @@ export function createPolicy(opts: {
                     ? allow
                     : askUser(call, signal);
             case "plan": {
+                if (opts.onPlan) {
+                    opts.onPlan(call.plan ?? call.detail ?? "");
+                    return deny(
+                        "The plan is saved. Stop here; don't implement it.",
+                    );
+                }
                 const decision = await askUser(call, signal);
                 // Plan approved: the agent now implements it, asking before each change
                 if (decision.decision === "allow") mode = "default";
@@ -103,7 +117,9 @@ export function createPolicy(opts: {
                     return deny(
                         "Plan mode: no changes until the user approves a plan.",
                     );
-                return mode === "acceptEdits" ? allow : askUser(call, signal);
+                return mode === "acceptEdits" || inWritable
+                    ? allow
+                    : askUser(call, signal);
             case "command":
                 if (mode === "plan")
                     return deny(

@@ -1,10 +1,11 @@
 import { uuid } from "uuidv4";
 import WebSocket from "ws";
-import { denyApprovals, listIntegrations, User } from "./User";
+import { listIntegrations, pendingRequests, User } from "./User";
 import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Message, Workspace } from "commons/types";
 import { getAdapter, listAgents } from "./adapters";
 import { getSettings, toClientSettings } from "./settings";
+import { clientTasks, type StoredTask } from "./tasks";
 
 export class UserManager {
     private users: User[];
@@ -60,7 +61,7 @@ export class UserManager {
         });
 
         socket.on("close", () => {
-            denyApprovals(user.id);
+            user.close();
             this.removeUser(user.id);
         });
 
@@ -81,10 +82,14 @@ export class UserManager {
                         messages: s.conversation as Message[],
                         skills: s.skills,
                         integrations: s.integrations.map(String),
+                        tasks: clientTasks(s.tasks as StoredTask[]),
+                        canRedo: !!s.redo,
                     })),
             }));
 
-            user.sendMessage({ type: "init", workspaces: response });
+            user.release({ type: "init", workspaces: response });
+            // A run may be waiting for an answer this tab never saw
+            for (const m of pendingRequests()) user.sendMessage(m);
             user.sendMessage({
                 type: "integrations",
                 payload: { integrations: await listIntegrations() },
@@ -122,6 +127,7 @@ export class UserManager {
         } catch (e) {
             // e.g. MongoDB is down; without this the rejection goes unhandled
             console.error("Failed to load workspaces:", e);
+            user.release();
             user.sendMessage({
                 type: "error",
                 payload: {

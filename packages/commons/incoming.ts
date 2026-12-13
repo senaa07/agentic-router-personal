@@ -19,7 +19,7 @@ export type AgentId = (typeof AGENT_IDS)[number];
 
 export const CreateSessionSchema = z.object({
     workspaceId: objectId,
-    // Fixed for the session's lifetime: its history can only be resumed by the same agent
+    // The session's first provider; switch-agent changes it later
     agent: z.enum(AGENT_IDS).default("claude"),
 });
 
@@ -32,9 +32,29 @@ export const AddMessageSchema = z.object({
     model: z.string().trim().min(1).max(100).optional(),
     // SDK permission mode. "default" asks before edits and commands; omitted = "default"
     mode: z.enum(EDIT_MODES).optional(),
+    // The provider the sender is showing; a mismatch means the session was switched meanwhile
+    agent: z.enum(AGENT_IDS).optional(),
+    // Task number of an interrupted task this message continues; the server checks it against the stored session
+    continues: z.number().int().positive().optional(),
+    // A read-only command: the server forces plan mode and its own prompt, whatever `mode` says
+    command: z.enum(["plan", "code-review"]).optional(),
 });
 
 export type AddMessageSchemaType = z.infer<typeof AddMessageSchema>;
+
+export const CompactSessionSchema = z.object({ sessionId: objectId });
+export type CompactSessionSchemaType = z.infer<typeof CompactSessionSchema>;
+
+// What /status and /memory show
+export const SessionInfoSchema = z.object({ sessionId: objectId, what: z.enum(["status", "memory"]) });
+export type SessionInfoSchemaType = z.infer<typeof SessionInfoSchema>;
+
+export const SwitchAgentSchema = z.object({
+    sessionId: objectId,
+    agent: z.enum(AGENT_IDS),
+});
+
+export type SwitchAgentSchemaType = z.infer<typeof SwitchAgentSchema>;
 
 export const DeleteWorkspaceSchema = z.object({
     workspaceId: objectId,
@@ -74,6 +94,23 @@ export const PermissionResponseSchema = z.object({
 export type PermissionResponseSchemaType = z.infer<
     typeof PermissionResponseSchema
 >;
+
+// Task n of a session; step (1-based) = undo from that step on, omitted = the whole task
+const taskRef = z.object({
+    sessionId: objectId,
+    n: z.number().int().positive(),
+});
+
+export const ListStepsSchema = taskRef;
+export type ListStepsSchemaType = z.infer<typeof ListStepsSchema>;
+
+// n 0 = the server picks the latest task, not undone, that changed files (the typed /undo)
+export const UndoSchema = taskRef.extend({ n: z.number().int().nonnegative(), step: z.number().int().positive().optional() });
+export type UndoSchemaType = z.infer<typeof UndoSchema>;
+
+// force: redo even over files that changed since the undo
+export const RedoSchema = z.object({ sessionId: objectId, force: z.boolean().optional() });
+export type RedoSchemaType = z.infer<typeof RedoSchema>;
 
 // Skills the agent can use in this session's workspace
 export const ListSkillsSchema = z.object({
@@ -281,4 +318,11 @@ export type IncomingMessgageType =
     | {
           type: "verify-provider";
           payload: VerifyProviderSchemaType;
-      };
+      }
+    | { type: "list-steps"; payload: ListStepsSchemaType }
+    | { type: "undo-preview"; payload: UndoSchemaType }
+    | { type: "undo"; payload: UndoSchemaType }
+    | { type: "redo"; payload: RedoSchemaType }
+    | { type: "switch-agent"; payload: SwitchAgentSchemaType }
+    | { type: "compact-session"; payload: CompactSessionSchemaType }
+    | { type: "session-info"; payload: SessionInfoSchemaType };
