@@ -1,6 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { Bot, ChevronDown } from "lucide-react";
+import { continuable } from "commons/types";
 import type {
+    AgentInfo,
     IncomingMessgageType,
     OutgoingMessageType,
     Session,
@@ -20,6 +23,7 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 // Same as App.tsx's send; App imports this file, so it can't be shared from there
 function send(socket: WebSocket | null, msg: IncomingMessgageType): boolean {
@@ -71,12 +75,14 @@ export function TaskPanel({
     steps,
     running,
     socket,
+    runOptions,
 }: {
     session: Session;
     task: Task;
     steps?: TaskStep[];
     running: boolean;
     socket: WebSocket | null;
+    runOptions: { model?: string; mode: "default" | "acceptEdits" | "plan" }; // what a message from the composer would send
 }) {
     const [open, setOpen] = useState(false);
     const undone = task.status === "undone";
@@ -116,6 +122,17 @@ export function TaskPanel({
                 >
                     {open ? "Hide steps" : "Steps"}
                 </Button>
+                {continuable(session.tasks)?.n === task.n && (
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => send(socket, { type: "add-message", payload: { sessionId: session.id, message: "Continue", continues: task.n, ...runOptions } })}
+                    >
+                        Continue
+                    </Button>
+                )}
                 {!undone && (
                     <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => preview()}>
                         Undo
@@ -236,5 +253,95 @@ export function RedoConflictDialog({
                 </AlertDialogFooter>
             </AlertDialogContent>
         </AlertDialog>
+    );
+}
+
+// The header's provider name as a picker. Same mode rule as the composer: keep the mode if the new provider supports it, else its first.
+export function ProviderPicker({
+    session,
+    agents,
+    mode,
+    running,
+    socket,
+    modeLabel,
+}: {
+    session: Session;
+    agents: AgentInfo[];
+    mode: string; // the saved default mode
+    running: boolean;
+    socket: WebSocket | null;
+    modeLabel(mode: string): string;
+}) {
+    const [target, setTarget] = useState<AgentInfo | null>(null);
+    const chosen = useRef<AgentInfo | null>(null);
+    const current = agents.find((a) => a.id === session.agent);
+    if (!current) return null;
+    const effective = (a: AgentInfo) => (a.capabilities.modes.includes(mode as never) ? mode : (a.capabilities.modes[0] ?? "default"));
+    const doSwitch = (a: AgentInfo) => send(socket, { type: "switch-agent", payload: { sessionId: session.id, agent: a.id } });
+    const lines = (a: AgentInfo) => {
+        const ran = new Set(session.tasks.map((t) => t.agent));
+        return [
+            ran.size === 1 && !ran.has(a.id) &&
+                `${a.name} will receive a summary of this session and the project memory. It can also open this session's step logs, which include command output.`,
+            effective(current) === "default" && !a.capabilities.modes.includes("default") &&
+                `${a.name} can't ask before each change. It will run in "${modeLabel(effective(a))}" mode.`,
+        ].filter(Boolean) as string[];
+    };
+    return (
+        <>
+            <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="sm" disabled={running || session.tasks.some((t) => t.status === "running")} className="mr-auto text-muted-foreground" aria-label={`Provider: ${current.name}. Change provider`}>
+                        <Bot className="size-4" />
+                        {current.name}
+                        <ChevronDown className="size-3.5" />
+                    </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                    align="start"
+                    className="w-64"
+                    // The dialog opens once the menu has given focus back, or it would lose focus to <body>
+                    onCloseAutoFocus={(e) => {
+                        if (!chosen.current) return;
+                        e.preventDefault();
+                        setTarget(chosen.current);
+                        chosen.current = null;
+                    }}
+                >
+                    <DropdownMenuLabel>Run with</DropdownMenuLabel>
+                    {agents.map((a) => (
+                        <DropdownMenuItem
+                            key={a.id}
+                            disabled={!a.available || a.id === current.id}
+                            className="items-start"
+                            onSelect={() => (lines(a).length ? (chosen.current = a) : doSwitch(a))}
+                        >
+                            <Bot className="mt-0.5" />
+                            <span className="flex flex-col">
+                                <span>
+                                    {a.name}
+                                    {a.id === current.id && <span className="ml-1.5 text-xs text-muted-foreground">current</span>}
+                                </span>
+                                {!a.available && <span className="text-xs text-muted-foreground">{a.reason}</span>}
+                            </span>
+                        </DropdownMenuItem>
+                    ))}
+                </DropdownMenuContent>
+            </DropdownMenu>
+            <AlertDialog open={!!target} onOpenChange={(open) => !open && setTarget(null)}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Switch to {target?.name}?</AlertDialogTitle>
+                        <AlertDialogDescription asChild>
+                            <div className="space-y-2">{target && lines(target).map((l) => <p key={l}>{l}</p>)}</div>
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+                        <AlertDialogAction onClick={() => target && doSwitch(target)}>Switch</AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+        </>
     );
 }

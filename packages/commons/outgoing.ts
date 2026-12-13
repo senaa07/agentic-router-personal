@@ -302,6 +302,10 @@ export type Task = {
     startedAt: string;
     endedAt?: string; // ISO
 };
+// The latest interrupted task that no later task, not undone, continues. Undone tasks can't be continued either.
+export function continuable(tasks: Task[]): Task | undefined {
+    return tasks.findLast((t) => t.status === "interrupted" && !tasks.some((c) => c.n > t.n && c.continues === t.n && c.status !== "undone"));
+}
 // What an undo would change; changedSince = the file differs from what this session last left there
 export type UndoPreview = {
     sessionId: string;

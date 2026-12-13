@@ -19,7 +19,7 @@ export type AgentId = (typeof AGENT_IDS)[number];
 
 export const CreateSessionSchema = z.object({
     workspaceId: objectId,
-    // Fixed for the session's lifetime: its history can only be resumed by the same agent
+    // The session's first provider; switch-agent changes it later
     agent: z.enum(AGENT_IDS).default("claude"),
 });
 
@@ -32,9 +32,18 @@ export const AddMessageSchema = z.object({
     model: z.string().trim().min(1).max(100).optional(),
     // SDK permission mode. "default" asks before edits and commands; omitted = "default"
     mode: z.enum(EDIT_MODES).optional(),
+    // Task number of an interrupted task this message continues; the server checks it against the stored session
+    continues: z.number().int().positive().optional(),
 });
 
 export type AddMessageSchemaType = z.infer<typeof AddMessageSchema>;
+
+export const SwitchAgentSchema = z.object({
+    sessionId: objectId,
+    agent: z.enum(AGENT_IDS),
+});
+
+export type SwitchAgentSchemaType = z.infer<typeof SwitchAgentSchema>;
 
 export const DeleteWorkspaceSchema = z.object({
     workspaceId: objectId,
@@ -301,4 +310,5 @@ export type IncomingMessgageType =
     | { type: "list-steps"; payload: ListStepsSchemaType }
     | { type: "undo-preview"; payload: UndoSchemaType }
     | { type: "undo"; payload: UndoSchemaType }
-    | { type: "redo"; payload: RedoSchemaType };
+    | { type: "redo"; payload: RedoSchemaType }
+    | { type: "switch-agent"; payload: SwitchAgentSchemaType };

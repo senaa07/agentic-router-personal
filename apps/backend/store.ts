@@ -175,9 +175,11 @@ export function buildHandoff(h: { tasks: Task[]; main: Task; steps: Map<number, 
     const label = (t: Task) => `Task ${t.n} (${t.agent}, ${t.status}${t.reason ? `: ${flat(t.reason, 200)}` : ""})`;
     const first = (t: Task) => flat(t.prompt.trim().split("\n")[0] ?? "");
     const more = (shown: string[], total: number) => shown.join(", ") + (total > shown.length ? ` and ${total - shown.length} more` : "");
+    const undoneNote = (t: Task) => (t.undoneFrom && t.status !== "undone" ? ` Steps from ${t.undoneFrom} on were undone.` : "");
     const earlierAll = h.tasks.filter((t) => t.n !== main.n).slice(-10);
 
-    function build(earlier: Task[], withCommands: boolean): string {
+    // fileRoom: characters the file list may take; it shrinks so the last message survives the cut
+    function build(earlier: Task[], withCommands: boolean, fileRoom = Infinity): string {
         const out: string[] = [];
         if (main.status === "undone") {
             out.push(`${label(main)}: ${first(main)}`);
@@ -186,7 +188,7 @@ export function buildHandoff(h: { tasks: Task[]; main: Task; steps: Map<number, 
             out.push(`${main.status === "interrupted" ? "The task being continued" : "Latest task"}: ${label(main)}`, `Request: ${flat(main.prompt, 1500)}`);
             // Todos and the last message describe the state before the undo
             const partlyUndone = !!main.undoneFrom;
-            if (partlyUndone) out.push(`Steps from ${main.undoneFrom} on were undone.`);
+            if (partlyUndone) out.push(undoneNote(main).trim());
             else if (main.todos.length) {
                 const done = main.todos.filter((t) => t.done).length;
                 out.push(`Todos (${done} of ${main.todos.length} done): ` + more(main.todos.slice(0, 20).map((t) => `[${t.done ? "x" : " "}] ${flat(t.text)}`), main.todos.length));
@@ -198,7 +200,13 @@ export function buildHandoff(h: { tasks: Task[]; main: Task; steps: Map<number, 
                     changed.set(f.path, { added: c.added + f.added, removed: c.removed + f.removed });
                 }
             }
-            if (changed.size) out.push("Files changed: " + more([...changed].slice(0, 30).map(([f, c]) => `${flat(f, 120)} +${c.added} -${c.removed}`), changed.size));
+            if (changed.size) {
+                const all = [...changed].slice(0, 30).map(([f, c]) => `${flat(f, 120)} +${c.added} -${c.removed}`);
+                let shown = all.length;
+                const line = () => "Files changed: " + more(all.slice(0, shown), changed.size);
+                while (shown > 0 && line().length > fileRoom) shown--;
+                if (shown > 0) out.push(line());
+            }
             if (withCommands) {
                 const commands = steps.filter((s) => s.kind === "command" && s.command);
                 const exit = (s: StepLine) => (s.exitCode ? ` exit ${s.exitCode}` : !s.ok ? " failed" : "");
@@ -209,13 +217,17 @@ export function buildHandoff(h: { tasks: Task[]; main: Task; steps: Map<number, 
             }
             if (h.lastMessage && !partlyUndone) out.push(`Its last message: "${flat(h.lastMessage.slice(-800), 800)}"`);
         }
-        if (earlier.length) out.push("Earlier tasks:", ...earlier.map((t) => `- ${label(t)}: ${first(t)}`));
+        if (earlier.length) out.push("Earlier tasks:", ...earlier.map((t) => `- ${label(t)}: ${first(t)}${undoneNote(t)}`));
         return out.join("\n");
     }
 
     // Over the cap: earlier tasks go first, then commands, then the end of the text
     const room = HANDOFF_CAP - tail.length - 2;
-    const body = [build(earlierAll, true), build([], true), build([], false)].find((t) => t.length <= room) ?? build([], false).slice(0, room);
+    const noFiles = build([], false, 0);
+    const body =
+        [build(earlierAll, true), build([], true), build([], false)].find((t) => t.length <= room) ??
+        // Still too long: keep the last message and give the file list what is left
+        build([], false, room - noFiles.length - 1).slice(0, room);
     return body + "\n\n" + tail;
 }
 

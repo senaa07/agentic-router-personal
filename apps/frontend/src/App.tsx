@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { RedoConflictDialog, TaskPanel, UndoDialog, useTaskMessages } from "./TaskPanel";
+import { ProviderPicker, RedoConflictDialog, TaskPanel, UndoDialog, useTaskMessages } from "./TaskPanel";
 import {
     Accordion,
     AccordionContent,
@@ -123,13 +123,9 @@ export function App() {
         Partial<Record<AgentId, ModelOption[]>>
     >({});
     const [agents, setAgents] = useState<AgentInfo[]>([]);
-    const activeAgent = agents.find(
-        (a) =>
-            a.id ===
-            workspaces
-                .flatMap((w) => w.sessions)
-                .find((s) => s.id === activeSessionId)?.agent,
-    );
+    const activeSession = workspaces
+        .flatMap((w) => w.sessions)
+        .find((s) => s.id === activeSessionId);
     const [integrations, setIntegrations] = useState<Integration[]>([]);
     const [skillLists, setSkillLists] = useState<Record<string, SkillInfo[]>>(
         {},
@@ -455,11 +451,15 @@ export function App() {
                     </aside>
                     <main className="flex min-w-0 flex-1 flex-col">
                         <header className="flex items-center justify-end gap-1 border-b p-2">
-                            {activeAgent && (
-                                <span className="mr-auto flex items-center gap-1.5 px-2 text-sm text-muted-foreground">
-                                    <Bot className="size-4" />
-                                    {activeAgent.name}
-                                </span>
+                            {activeSession && (
+                                <ProviderPicker
+                                    session={activeSession}
+                                    agents={agents}
+                                    mode={mode}
+                                    running={!!liveRuns[activeSession.id]}
+                                    socket={socket}
+                                    modeLabel={(m) => EDIT_MODES.find((e) => e.value === m)?.label ?? m}
+                                />
                             )}
                             <IntegrationsDialog />
                             <PromptsDialog />
@@ -2792,6 +2792,10 @@ function Conversation({
                                             steps={steps[`${session.id}:${task.n}`]}
                                             running={!!liveRun}
                                             socket={socket}
+                                            runOptions={{
+                                                model: selected && selected.value !== "default" ? selected.value : undefined,
+                                                mode: effectiveMode,
+                                            }}
                                         />
                                     )
                                 );

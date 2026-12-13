@@ -21,6 +21,8 @@ import {
     ListStepsSchema,
     UndoSchema,
     RedoSchema,
+    SwitchAgentSchema,
+    continuable,
     type AgentId,
     type Integration,
     type IntegrationConfig,
@@ -181,6 +183,19 @@ async function removeDir(path: string) {
     );
 }
 
+// The prompt of the first task in a chain of continued tasks; a loop in the data stops the walk
+function originalPrompt(tasks: Task[], from: Task): string {
+    const visited = new Set<number>();
+    let t = from;
+    while (t.continues && !visited.has(t.n)) {
+        visited.add(t.n);
+        const prev = tasks.find((x) => x.n === t.continues);
+        if (!prev) break;
+        t = prev;
+    }
+    return t.prompt;
+}
+
 // A damaged document (e.g. threads: null) counts as empty
 const plainRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
@@ -282,8 +297,13 @@ export class User {
                 throw invalid(msg.type, error);
             }
 
+            // A refused Continue comes back without a sessionId: with one the UI would end a task that is running
+            const refuse = (text: string): OutgoingMessageType => {
+                if (!data.continues) throw new Error(text);
+                return { type: "error", payload: { message: text } };
+            };
             if (runningSessions.has(data.sessionId)) {
-                throw new Error(
+                return refuse(
                     "The agent is still working on this session. Wait for it to finish.",
                 );
             }
@@ -313,9 +333,13 @@ export class User {
                 }
                 // Held by an undo or redo (which refuse while we are in runningSessions)
                 if (busyWorkspaces.has(String(workspace._id))) {
-                    throw new Error(
-                        "An undo is in progress. Try again in a moment.",
-                    );
+                    return refuse("An undo is in progress. Try again in a moment.");
+                }
+                // The server decides what can be continued, not the browser
+                const tasks = session.tasks as Task[];
+                const continued = data.continues ? tasks.find((t) => t.n === data.continues) : undefined;
+                if (data.continues && (!continued || continuable(tasks)?.n !== continued.n)) {
+                    return refuse("That task can't be continued.");
                 }
                 // Without this agents fail with misleading errors (Claude: "binary failed to launch (ENOENT)")
                 const folder = await stat(workspace.path).catch(() => null);
@@ -336,6 +360,8 @@ export class User {
                 });
                 const settings = await getSettings();
 
+                // A continued task keeps the first task's prompt, so lists don't show "Continue" over and over
+                const original = continued && originalPrompt(tasks, continued);
                 const message = {
                     id: crypto.randomUUID(),
                     role: "user" as const,
@@ -350,8 +376,9 @@ export class User {
                         path: workspace.path,
                     },
                     agent,
-                    prompt: data.message,
+                    prompt: original ?? data.message,
                     messageId: message.id,
+                    continues: continued?.n,
                     // No sessionId: the UI would take it as the end of the running task
                     warn: (text) =>
                         this.sendMessage({
@@ -399,13 +426,17 @@ export class User {
                     // Each provider is told once; see markDelivered
                     const told = Array.isArray(session.noteSeenBy) ? session.noteSeenBy : [];
                     note = session.pendingNote && !told.includes(agent) ? session.pendingNote : undefined;
-                    const context = await this.contextFor(session, agent, run.dirs, memoryDir, note, data.mode === "plan");
+                    const context = await this.contextFor(session, agent, run.dirs, memoryDir, note, data.mode === "plan", continued);
                     reply = await this.runAgent(
                         adapter,
                         data.sessionId,
                         run,
                         {
-                            prompt: data.message,
+                            prompt: continued
+                                ? `Continue this interrupted task from where it stopped: ${original}` +
+                                  (continued.reason ? `\n\nIt stopped because: ${continued.reason}` : "") +
+                                  (data.message === "Continue" ? "" : `\n\n${data.message}`)
+                                : data.message,
                             cwd: workspace.path,
                             resume: session.threads?.[agent] ?? undefined,
                             model: data.model,
@@ -475,6 +506,8 @@ export class User {
             } finally {
                 runningSessions.delete(data.sessionId);
             }
+        } else if (msg.type === "switch-agent") {
+            return this.switchAgent(msg);
         } else if (msg.type === "delete-workspace") {
             const { success, data, error } = DeleteWorkspaceSchema.safeParse(
                 msg.payload,
@@ -861,6 +894,34 @@ export class User {
         }
     }
 
+    // Same checks as undo: not while the session runs or an undo holds the project. Errors come back without a
+    // sessionId, like undo's, so they can't end a running task in the UI.
+    private async switchAgent(msg: Extract<IncomingMessgageType, { type: "switch-agent" }>): Promise<OutgoingMessageType> {
+        let claimed: string | undefined;
+        try {
+            const { success, data, error } = SwitchAgentSchema.safeParse(msg.payload);
+            if (!success) throw invalid(msg.type, error);
+            if (runningSessions.has(data.sessionId)) throw new Error("Stop the running task before switching provider.");
+            // Claimed before the first await, so a message can't start between the checks and the update
+            runningSessions.set(data.sessionId, new AbortController());
+            claimed = data.sessionId;
+            const session = await SessionModel.findById(data.sessionId).select("workspace agent");
+            if (!session) throw new Error("Session not found. It may have been deleted.");
+            if (busyWorkspaces.has(String(session.workspace))) throw new Error("An undo is in progress. Try again in a moment.");
+            if (session.agent !== data.agent) {
+                await requireAvailable(data.agent);
+                const r = await SessionModel.updateOne({ _id: data.sessionId }, { $set: { agent: data.agent } });
+                if (r.matchedCount === 0) throw new Error("Session not found. It may have been deleted.");
+            }
+            return { type: "session-updated", payload: await sessionState(data.sessionId) };
+        } catch (e) {
+            console.error("switch-agent failed:", e);
+            return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
+        } finally {
+            if (claimed) runningSessions.delete(claimed);
+        }
+    }
+
     // Errors come back without a sessionId: with one the UI would end that session's running task
     private async handleUndoMessage(
         msg: Extract<IncomingMessgageType, { type: "list-steps" | "undo-preview" | "undo" | "redo" }>,
@@ -982,6 +1043,7 @@ export class User {
         memoryDir: string,
         pendingNote: string | undefined,
         readOnly: boolean,
+        continued?: Task,
     ): Promise<string> {
         const tasks = session.tasks as Task[];
         const threads = plainRecord(session.threads) as Partial<Record<AgentId, string>>;
@@ -991,8 +1053,16 @@ export class User {
         const fresh = !threads[agent] || unseen.length > 0;
         let handoff: string | undefined;
         if (fresh && unseen.length) {
-            const main = unseen.findLast((t) => t.status !== "undone") ?? unseen[unseen.length - 1]!;
-            const steps = new Map([[main.n, await readSteps(dirs.session, main).catch((e) => (console.warn("Couldn't read steps for the handoff:", e?.code ?? e?.name), []))]]);
+            const read = (t: Task) => readSteps(dirs.session, t).catch((e) => (console.warn("Couldn't read steps for the handoff:", e?.code ?? e?.name), [] as Awaited<ReturnType<typeof readSteps>>));
+            // The task being continued is the main task even if this provider ran or saw it; otherwise the latest with steps
+            let main = continued;
+            let mainSteps = continued ? await read(continued) : [];
+            for (let i = unseen.length - 1; !main && i >= 0; i--) {
+                const found = await read(unseen[i]!);
+                if (found.length) [main, mainSteps] = [unseen[i]!, found];
+            }
+            main ??= unseen[unseen.length - 1]!;
+            const steps = new Map([[main.n, mainSteps]]);
             const i = session.conversation.findIndex((m) => m.id === main.messageId);
             const reply = i < 0 ? undefined : session.conversation.slice(i + 1).find((m) => m.role === "assistant");
             const plan = join(dirs.session, main.agent, `${String(main.n).padStart(3, "0")}.plan.md`);

@@ -52,7 +52,7 @@ export async function startTask(opts: {
     const repo = await openRepo(dirs.history, await realPath(opts.workspace.path), sessionId);
     const base = await snapshot(repo); // throws: without a base there's nothing to undo to
 
-    const session = await SessionModel.findById(sessionId).select("tasks threads");
+    const session = await SessionModel.findById(sessionId).select("tasks threads pendingPaths");
     if (!session) throw new Error("Session not found. It may have been deleted.");
     const existing = session.tasks as StoredTask[];
     const n = existing.reduce((max, t) => Math.max(max, t.n), 0) + 1;
@@ -78,6 +78,8 @@ export async function startTask(opts: {
     );
     if (pushed.matchedCount === 0) throw new Error("Session not found. It may have been deleted.");
 
+    // Paths of an undo's note this run hasn't touched yet; undo can't run meanwhile, so nothing is added
+    const pending = new Set<string>([...(session.pendingPaths?.rolledBack ?? []), ...(session.pendingPaths?.restored ?? [])]);
     let prev = base;
     let stepN = 0;
     let warned = false;
@@ -110,6 +112,12 @@ export async function startTask(opts: {
             await writeCheckpoint(dirs.session, task, thread);
         } catch (e) {
             warnOnce(e);
+        }
+        // Only a step that changes a path the note names costs a write
+        const touched = line.files.map((f) => f.path).filter((p) => pending.has(p));
+        if (touched.length) {
+            touched.forEach((p) => pending.delete(p));
+            await dropPending(sessionId, touched).catch((e) => console.error("Couldn't update the undo note:", e));
         }
     }
 
@@ -289,6 +297,27 @@ export async function previewUndo(sessionId: string, from: { n: number; step?: n
 
 type Pending = { rolledBack?: string[]; restored?: string[] };
 
+const noteText = (p: Required<Pending>) =>
+    [
+        p.rolledBack.length && `The user rolled back these files to an earlier state: ${listPaths(p.rolledBack, 30)}. Re-read them before editing.`,
+        p.restored.length && `The user restored these files: ${listPaths(p.restored, 30)}. Re-read them before editing.`,
+    ].filter(Boolean).join(" ");
+
+// A later step changed these files, so the note no longer needs to name them. The update only applies if the note is still
+// the one we read; a concurrent change makes us read again. ponytail: gives up after 3 tries and leaves the longer note.
+async function dropPending(sessionId: string, paths: string[]) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const s = await SessionModel.findById(sessionId).select("pendingPaths pendingNote");
+        const cur = (s?.pendingPaths ?? {}) as Pending;
+        if (!s?.pendingNote) return;
+        const next: Required<Pending> = { rolledBack: (cur.rolledBack ?? []).filter((p) => !paths.includes(p)), restored: (cur.restored ?? []).filter((p) => !paths.includes(p)) };
+        if (next.rolledBack.length === (cur.rolledBack ?? []).length && next.restored.length === (cur.restored ?? []).length) return;
+        const note = noteText(next);
+        const update = note ? { $set: { pendingPaths: next, pendingNote: note, noteSeenBy: [] } } : { $unset: { pendingPaths: "", pendingNote: "", noteSeenBy: "" } };
+        if ((await SessionModel.updateOne({ _id: sessionId, pendingNote: s.pendingNote }, update)).matchedCount) return;
+    }
+}
+
 // One note for everything rolled back or restored since the last run; a path counts for its latest action only.
 // Fields: session.pendingPaths ({ rolledBack, restored }) is the source, session.pendingNote the text built from it.
 function mergePending(current: unknown, kind: keyof Pending, done: string[]): { $set: Record<string, unknown>; $unset: Record<string, ""> } {
@@ -297,10 +326,7 @@ function mergePending(current: unknown, kind: keyof Pending, done: string[]): { 
     const next: Required<Pending> = { rolledBack: [], restored: [] };
     next[kind] = [...new Set([...(cur[kind] ?? []), ...done])];
     next[other] = (cur[other] ?? []).filter((p) => !done.includes(p));
-    const note = [
-        next.rolledBack.length && `The user rolled back these files to an earlier state: ${listPaths(next.rolledBack, 30)}. Re-read them before editing.`,
-        next.restored.length && `The user restored these files: ${listPaths(next.restored, 30)}. Re-read them before editing.`,
-    ].filter(Boolean).join(" ");
+    const note = noteText(next);
     // A changed note is news to every provider again
     return note ? { $set: { pendingPaths: next, pendingNote: note, noteSeenBy: [] }, $unset: {} } : { $set: {}, $unset: { pendingPaths: "", pendingNote: "", noteSeenBy: "" } };
 }

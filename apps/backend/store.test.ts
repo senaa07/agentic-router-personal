@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRepo, snapshot, diff } from "./history";
 import { appendStep, readSteps, writeCheckpoint, planUndo, buildHandoff, type StepLine } from "./store";
-import type { Task } from "commons/types";
+import { continuable, type Task } from "commons/types";
 
 let dir: string;
 beforeEach(async () => {
@@ -97,7 +97,7 @@ test("handoff keeps what matters and stays under the cap", () => {
         reason: "usage limit reached",
         todos: [{ text: "one", done: true }, { text: "two", done: false }] as Task["todos"],
     };
-    const earlier = Array.from({ length: 12 }, (_, i) => ({ ...task(i + 1), prompt: `earlier task ${i + 1} ` + "y".repeat(300) }));
+    const earlier = Array.from({ length: 12 }, (_, i) => ({ ...task(i + 1), prompt: `earlier task ${i + 1} ` + "y".repeat(300), ...(i === 11 && { status: "interrupted" as const, undoneFrom: 3 }) }));
     const line = (n: number, over: Partial<StepLine>): StepLine => ({ ...step(n, "src/App.tsx", "a", "b"), ...over });
     const steps = new Map([[13, [
         line(1, { files: [{ path: "src/App.tsx", added: 3, removed: 1 }, ...Array.from({ length: 34 }, (_, i) => ({ path: `src/f${i}.ts`, added: 1, removed: 0 }))] }),
@@ -115,4 +115,23 @@ test("handoff keeps what matters and stays under the cap", () => {
     expect(text).toContain("usage limit reached");
     expect(text).not.toContain("SECRET");
     expect(text).toContain("Full checkpoints: /s/dir.");
+    expect(text).toContain("earlier task 12"); // the partly undone one says so
+    expect(text).toContain("Steps from 3 on were undone.");
+
+    // Still too long without earlier tasks and commands: the file list shrinks, the last message stays whole
+    const manyFiles = Array.from({ length: 30 }, (_, i) => ({ path: `src/${"d".repeat(110)}${i}.ts`, added: 1, removed: 0 }));
+    const big = buildHandoff({ tasks: [main], main, steps: new Map([[13, [line(1, { files: manyFiles })]]]), lastMessage: "m".repeat(800), sessionDir: "/s/dir" });
+    expect(big.length).toBeLessThanOrEqual(6000);
+    expect(big).toMatch(/Files changed: .* and \d+ more/); // the list was cut to fit
+    expect(big).toContain("Files changed: ");
+    expect(big).toContain("m".repeat(800));
+});
+
+test("continuable is the latest interrupted task nobody continues", () => {
+    const t = (n: number, status: Task["status"], continues?: number): Task => ({ ...task(n, status), continues });
+    expect(continuable([t(1, "done")])).toBeUndefined();
+    expect(continuable([t(1, "interrupted")])?.n).toBe(1);
+    expect(continuable([t(1, "interrupted"), t(2, "interrupted", 1)])?.n).toBe(2);
+    expect(continuable([t(1, "interrupted"), t(2, "done", 1)])).toBeUndefined();
+    expect(continuable([t(1, "interrupted"), t(2, "undone", 1)])?.n).toBe(1); // the continuation was undone
 });
