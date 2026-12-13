@@ -34,7 +34,7 @@ import {
     type ToolUse,
 } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
-import { handleIntegration, resolveIntegrations, resolveRun, skippedNote } from "./integrations";
+import { dropCursor, handleIntegration, resolveIntegrations, resolveRun, skippedNote } from "./integrations";
 import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
 import {
     createPolicy,
@@ -598,6 +598,7 @@ export class User {
                     const workspace = await WorkspaceModel.findById(
                         data.workspaceId,
                     );
+                    if (workspace) await dropCursor(workspace); // its Cursor entries and env files; never fails
                     const result = await WorkspaceModel.deleteOne({
                         _id: data.workspaceId,
                     });

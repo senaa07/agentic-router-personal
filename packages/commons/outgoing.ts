@@ -183,6 +183,11 @@ export type OutgoingMessageType =
           payload: { id: string; server: string; ok: boolean; message?: string };
       }
     | {
+          // How a project's Cursor file stands after a sync: names only, never values
+          type: "cursor-status";
+          payload: { workspaceId: string; written: string[]; problems: string[]; envVars: string[] };
+      }
+    | {
           type: "integration-tested";
           payload: {
               id: string;
