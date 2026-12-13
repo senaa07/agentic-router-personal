@@ -10,8 +10,10 @@ import {
     type Usage as CodexUsage,
 } from "@openai/codex-sdk";
 import type { ModelOption, SkillInfo, Usage } from "commons/types";
+import { codexPluginOverride, ensureCodexCopy } from "../plugins";
 import { getApiKey } from "../settings";
 import { isInside, realPath } from "./policy";
+import { errorKind } from "../shared";
 import type { AgentAdapter, RunIntegration, RunResult } from "./types";
 
 // OpenAI Codex, via @openai/codex-sdk (which drives the bundled `codex exec` CLI).
@@ -167,12 +169,12 @@ async function loadCatalog(): Promise<CatalogModel[]> {
 // ---- MCP servers -> Codex config ----------------------------------------------------
 
 // Codex reads MCP servers from config (`mcp_servers.<name>`). It can't ask before an MCP
-// tool runs, so only servers the user marked trusted are passed; plugins are Claude-only.
+// tool runs, so only servers the user marked trusted are passed.
 function toCodexMcp(integrations: RunIntegration[]) {
     const servers: NonNullable<CodexOptions["config"]> = {};
     const skipped: string[] = [];
     for (const { name, trusted, config: c } of integrations) {
-        if (c.kind === "plugin") continue;
+        if (c.kind === "plugin") continue; // passed as a plugin in run()
         if (!trusted) {
             skipped.push(name);
             continue;
@@ -252,9 +254,16 @@ export const codexAdapter: AgentAdapter = {
     },
 
     // What Codex lists to the model as available skills, for this folder
-    async listCommands(cwd): Promise<SkillInfo[]> {
+    async listCommands(cwd, integrations): Promise<SkillInfo[]> {
+        const ready: string[] = [];
+        for (const p of integrations) {
+            if (p.config.kind !== "plugin") continue;
+            // A plugin whose copy can't be made just has no skills here; run() reports it
+            if (await ensureCodexCopy(p.name, p.config).then(() => true, () => false)) ready.push(p.name);
+        }
+        const override = codexPluginOverride(ready);
         const out = await codexCli(
-            ["debug", "prompt-input", "list skills"],
+            [...(override ? ["-c", override] : []), "debug", "prompt-input", "list skills"],
             cwd,
         );
         // The dump is the model's input as JSON; the skills are one text block in it
@@ -270,11 +279,11 @@ export const codexAdapter: AgentAdapter = {
             text.indexOf("<skills_instructions>"),
             text.indexOf("</skills_instructions>"),
         );
-        // Lines like: "- name: description (file: r0/name/SKILL.md)"
+        // Lines like: "- name: description (file: r0/name/SKILL.md)"; a plugin's skills are "plugin:name"
         return block
             .split("\n")
             .map((l) =>
-                /^- ([^:]+): (.*?)(?: \(file: [^)]*\))?$/.exec(l.trim()),
+                /^- (\S+?): (.*?)(?: \(file: [^)]*\))?$/.exec(l.trim()),
             )
             .filter((m): m is RegExpExecArray => !!m)
             .map((m) => ({ name: m[1]!.trim(), description: m[2]!.trim() }))
@@ -284,12 +293,14 @@ export const codexAdapter: AgentAdapter = {
     // Codex has no "test this server" API. A stdio server needs its command; URLs are probed.
     async test(integration) {
         const c = integration.config;
-        if (c.kind === "plugin")
-            return {
-                ok: false,
-                status: "unsupported",
-                error: "Plugins are Claude-only.",
-            };
+        if (c.kind === "plugin") {
+            try {
+                await ensureCodexCopy(integration.name, c);
+                return { ok: true, status: "Codex copy ready" };
+            } catch (e) {
+                return { ok: false, status: "failed", error: e instanceof Error ? e.message : String(e) };
+            }
+        }
         if (c.kind === "stdio")
             return Bun.which(c.command)
                 ? { ok: true, status: "command found" }
@@ -328,6 +339,20 @@ export const codexAdapter: AgentAdapter = {
             };
         }
         const { servers, skipped } = toCodexMcp(ctx.integrations);
+        // A plugin whose Codex copy can't be made is left out; the run goes on
+        const plugins: string[] = [];
+        const lost: string[] = [];
+        for (const p of ctx.integrations) {
+            if (p.config.kind !== "plugin") continue;
+            try {
+                await ensureCodexCopy(p.name, p.config);
+                plugins.push(p.name);
+            } catch (e) {
+                console.error(`Codex copy of plugin "${p.name}" failed: ${errorKind(e)}`);
+                lost.push(`${p.name} (${e instanceof Error ? e.message : "copy failed"})`);
+            }
+        }
+        const pluginOverride = codexPluginOverride(plugins);
         const apiKey = await getApiKey("openai");
         const codex = new Codex({
             apiKey, // undefined -> the CLI's own `codex login`
@@ -336,6 +361,7 @@ export const codexAdapter: AgentAdapter = {
             config: Object.keys(servers).length
                 ? { mcp_servers: servers }
                 : undefined,
+            configOverrides: pluginOverride ? [pluginOverride] : undefined,
         });
         const options: ThreadOptions = {
             model: ctx.model,
@@ -363,7 +389,8 @@ export const codexAdapter: AgentAdapter = {
         const notes = skipped.length
             ? `_Skipped MCP servers not marked trusted (Codex can't ask before using them): ${skipped.join(", ")}._\n\n`
             : "";
-        if (notes) ctx.onText(notes);
+        const lostNote = lost.length ? `_Skipped plugins Codex couldn't get: ${lost.join(", ")}._\n\n` : "";
+        if (notes + lostNote) ctx.onText(notes + lostNote);
 
         const onItem = async (
             item: ThreadItem,

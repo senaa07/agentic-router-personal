@@ -194,6 +194,8 @@ export type IntegrationConfig =
               hooks: boolean;
           };
           missing: string[];
+          // Parts that can't be used (an MCP bundle, an unreadable server entry, a missing folder)
+          unsupported?: string[];
       };
 
 // Adding by hand: a plugin is just its folder (the rest is filled in on install)
@@ -254,6 +256,22 @@ export const InstallServerSchema = z.object({
     workspaceId: objectId.optional(), // switch it on here too
 });
 export type InstallServerSchemaType = z.infer<typeof InstallServerSchema>;
+
+// Install a plugin from the catalogue (the backend fetches the entry again by name)
+export const InstallPluginSchema = z.object({
+    name: z.string().min(1).max(200), // catalogue name
+    label: integrationName.optional(), // the name it is saved under; default: the catalogue name made valid
+    trusted: z.boolean(),
+    workspaceId: objectId.optional(), // switch it on here too
+});
+export type InstallPluginSchemaType = z.infer<typeof InstallPluginSchema>;
+
+// Values for the ${NAME} a plugin's servers still ask for (stored with the integration, never shown again)
+export const SetPluginValuesSchema = z.object({
+    id: objectId,
+    values: z.record(z.string().min(1).max(200), z.string().max(10_000)),
+});
+export type SetPluginValuesSchemaType = z.infer<typeof SetPluginValuesSchema>;
 
 // API-key providers. Each agent authenticates with one (claude -> anthropic, codex -> openai)
 export const PROVIDER_IDS = ["anthropic", "openai", "cursor"] as const;
@@ -392,6 +410,14 @@ export type IncomingMessgageType =
     | {
           type: "install-server";
           payload: InstallServerSchemaType;
+      }
+    | {
+          type: "install-plugin";
+          payload: InstallPluginSchemaType;
+      }
+    | {
+          type: "set-plugin-values";
+          payload: SetPluginValuesSchemaType;
       }
     | {
           type: "update-settings";

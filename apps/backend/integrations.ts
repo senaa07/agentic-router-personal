@@ -3,10 +3,12 @@ import { stat } from "node:fs/promises";
 import {
     BrowseMarketplaceSchema,
     CreateIntegrationSchema,
+    InstallPluginSchema,
     InstallServerSchema,
     IntegrationIdSchema,
     integrationName,
     SetIntegrationSchema,
+    SetPluginValuesSchema,
     TrustIntegrationSchema,
     type Integration,
     type IncomingMessgageType,
@@ -16,6 +18,7 @@ import {
 import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter, type RunIntegration } from "./adapters";
 import { buildConfig, fetchServer, listPlugins, runtimeOf, searchPlugins, searchServers } from "./catalog";
+import { fillServer, installPlugin, placeholders, pluginName, removePlugin, type PluginConfig } from "./plugins";
 import { quoteArg, show } from "./registryConfig";
 import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
 
@@ -24,9 +27,12 @@ type IntegrationDoc = {
     name: string;
     trusted: boolean;
     config: unknown;
+    values?: unknown; // [name, value] pairs a plugin's servers asked for
 };
 
-type PluginConfig = Extract<IntegrationConfig, { kind: "plugin" }>;
+// Pairs, not an object: a name may hold a "." that Mongo doesn't allow in a key
+const valuesOf = (doc: IntegrationDoc): Record<string, string> =>
+    Object.fromEntries(Array.isArray(doc.values) ? (doc.values as [string, string][]) : []);
 
 // Plugins stored before the marketplace hold only { kind, path }
 const withDefaults = (config: unknown): IntegrationConfig => {
@@ -39,6 +45,7 @@ const withDefaults = (config: unknown): IntegrationConfig => {
         servers: c.servers ?? [],
         parts: c.parts ?? { skills: [], commands: [], agents: [], hooks: false },
         missing: c.missing ?? [],
+        unsupported: c.unsupported ?? [],
     };
 };
 
@@ -80,21 +87,53 @@ export async function assertNamesFree(names: string[]) {
     }
 }
 
+// A plugin stored before the marketplace holds only its folder. It is installed the same way as any
+// other (a copy in .AgenticRouter, servers taken out) on first use or at startup; if the folder is gone
+// that is recorded on it and shown, and the run goes on without it.
+const isLegacy = (c: IntegrationConfig) => c.kind === "plugin" && (c as { version?: string }).version === undefined;
+
+async function upgradeLegacy(doc: IntegrationDoc & { _id: unknown }): Promise<PluginConfig | null> {
+    const old = doc.config as PluginConfig;
+    try {
+        const config = await oneAtATime(() => installPlugin({ path: old.path }, doc.name, { existing: true }));
+        await IntegrationModel.updateOne({ _id: doc._id }, { config });
+        return config;
+    } catch (e) {
+        console.error(`Plugin "${doc.name}" couldn't be brought up to date: ${errorKind(e)}`);
+        const note = e instanceof Error ? e.message : "it couldn't be installed";
+        await IntegrationModel.updateOne({ _id: doc._id }, { config: { ...old, unsupported: [`Not installed: ${note}`] } });
+        return null;
+    }
+}
+
+export async function upgradePlugins() {
+    for (const doc of await IntegrationModel.find()) if (isLegacy(doc.config as IntegrationConfig)) await upgradeLegacy(doc);
+}
+
 // What a run gets for a project: its switched-on integrations, a plugin as its own entry
-// plus its servers as "<plugin>-<server>" (trusted together with the plugin)
+// plus its servers as "<plugin>-<server>" (trusted together with the plugin). A server still
+// missing a value is left out, and so is a plugin that couldn't be installed; neither stops the run.
 export async function resolveIntegrations(workspaceId: unknown): Promise<RunIntegration[]> {
     const workspace = await WorkspaceModel.findById(workspaceId).select("integrations");
     if (!workspace?.integrations.length) return [];
     const docs = await IntegrationModel.find({ _id: { $in: workspace.integrations } }).sort({ createdAt: 1 });
-    const runs = docs.flatMap((doc) => {
-        const run = toRunIntegration(doc);
+    const runs: RunIntegration[] = [];
+    for (const doc of docs) {
+        let run = toRunIntegration(doc);
+        if (isLegacy(doc.config as IntegrationConfig)) {
+            const upgraded = await upgradeLegacy(doc);
+            if (!upgraded) continue;
+            run = toRunIntegration({ ...doc.toObject(), config: upgraded });
+        }
+        runs.push(run);
         const plugin = run.config as PluginConfig;
-        if (plugin.kind !== "plugin") return [run];
-        return [
-            run,
-            ...plugin.servers.map((s) => ({ name: runName(doc.name, s.name), trusted: doc.trusted, config: s.config })),
-        ];
-    });
+        if (plugin.kind !== "plugin") continue;
+        const values = valuesOf(doc);
+        for (const s of plugin.servers) {
+            const config = fillServer(s.config, values);
+            if (config) runs.push({ name: runName(doc.name, s.name), trusted: doc.trusted, config });
+        }
+    }
     // Backstop: a trusted plugin's server must never run under an untrusted entry's name (or the other way round)
     const seen = new Map<string, string>();
     for (const r of runs) {
@@ -131,10 +170,11 @@ function toClientIntegration(i: IntegrationDoc): Integration {
     if (c.kind === "plugin") {
         return {
             ...base,
-            summary: c.path,
+            summary: c.source || c.path,
             secretKeys: [],
             parts: c.parts,
             missing: c.missing,
+            unsupported: c.unsupported,
             servers: c.servers.map((s) => s.name),
         };
     }
@@ -179,6 +219,19 @@ async function integrationsOf(workspaceId: unknown): Promise<OutgoingMessageType
     return { type: "workspace-updated", payload: { id: String(w._id), integrations: w.integrations.map(String) } };
 }
 
+// Installs a plugin and stores it, one at a time with other name checks. If storing fails, the files go too.
+function storePlugin(entry: Parameters<typeof installPlugin>[0], name: string, trusted: boolean) {
+    return oneAtATime(async () => {
+        const config = await installPlugin(entry, name);
+        try {
+            return await IntegrationModel.create({ name, trusted, config, createdAt: new Date() });
+        } catch (e) {
+            await removePlugin(name).catch((r) => console.error(`plugin cleanup failed: ${errorKind(r)}`));
+            throw e;
+        }
+    });
+}
+
 const NOT_FOUND = "Integration not found. It may have been deleted.";
 
 // The integration messages. null = not one of them. `announce` sends to every open tab,
@@ -196,16 +249,12 @@ export async function handleIntegration(
         const { success, data, error } = CreateIntegrationSchema.safeParse(msg.payload);
         if (!success) throw invalid(msg.type, error);
 
-        let config: IntegrationConfig;
         if (data.config.kind === "plugin") {
-            const path = resolve(data.config.path);
-            const info = await stat(path).catch(() => null);
-            if (!info?.isDirectory()) throw new Error(`Plugin folder not found: ${path}`);
-            // A folder added by hand: Claude loads it as it is; the marketplace fills in the rest
-            config = withDefaults({ kind: "plugin", path });
-        } else {
-            config = data.config;
+            // A folder added by hand is installed like a catalogue plugin: a copy, with its servers taken out
+            await storePlugin({ path: resolve(data.config.path) }, data.name, data.trusted);
+            return list();
         }
+        const config: IntegrationConfig = data.config;
         await oneAtATime(async () => {
             await assertNamesFree([data.name]);
             await IntegrationModel.create({ name: data.name, trusted: data.trusted, config, createdAt: new Date() });
@@ -221,9 +270,12 @@ export async function handleIntegration(
             // Switches first, then the document, so a retry after a failure still finds everything
             const affected = await switchedOn(data.id);
             await WorkspaceModel.updateMany({ _id: { $in: affected } }, { $pull: { integrations: data.id } });
+            const doc = await IntegrationModel.findById(data.id).select("name config");
             const result = await IntegrationModel.deleteOne({ _id: data.id });
             if (result.deletedCount === 0) throw new Error(NOT_FOUND);
             for (const id of affected) announce(await integrationsOf(id));
+            // Files go after the entry is gone: a failure here leaves files, never an entry without them
+            if ((doc?.config as IntegrationConfig | undefined)?.kind === "plugin") await removePlugin(doc!.name);
             return list();
         });
     }
@@ -310,6 +362,54 @@ export async function handleIntegration(
                 for (const r of await Promise.allSettled(undo)) if (r.status === "rejected") console.error(`install-server rollback failed: ${errorKind(r.reason)}`);
                 throw e;
             }
+            return list();
+        });
+    }
+
+    if (msg.type === "install-plugin") {
+        const { success, data, error } = InstallPluginSchema.safeParse(msg.payload);
+        if (!success) throw invalid(msg.type, error);
+
+        const entry = (await listPlugins()).find((p) => p.name === data.name);
+        if (!entry) throw new Error("This plugin isn't in the catalogue.");
+        if (entry.unsupported) throw new Error(entry.unsupported);
+        const label = data.label ?? pluginName(data.name);
+        const workspaceId = data.workspaceId;
+        if (workspaceId && !(await WorkspaceModel.exists({ _id: workspaceId }))) throw new Error("This project no longer exists.");
+        const doc = await storePlugin(entry, label, data.trusted);
+        if (!workspaceId) return list();
+        return holdProjects(async () => [workspaceId], "installing a plugin", async () => {
+            try {
+                await WorkspaceModel.updateOne({ _id: workspaceId }, { $addToSet: { integrations: String(doc._id) } });
+                announce(await integrationsOf(workspaceId));
+            } catch (e) {
+                // No half-done install: no entry, no switch, no files
+                const undo = [
+                    IntegrationModel.deleteOne({ _id: doc._id }),
+                    WorkspaceModel.updateOne({ _id: workspaceId }, { $pull: { integrations: String(doc._id) } }),
+                ];
+                for (const r of await Promise.allSettled(undo)) if (r.status === "rejected") console.error(`install-plugin rollback failed: ${errorKind(r.reason)}`);
+                await removePlugin(label).catch((r) => console.error(`install-plugin rollback failed: ${errorKind(r)}`));
+                throw e;
+            }
+            return list();
+        });
+    }
+
+    if (msg.type === "set-plugin-values") {
+        const { success, data, error } = SetPluginValuesSchema.safeParse(msg.payload);
+        if (!success) throw invalid(msg.type, error);
+
+        return holdProjects(() => switchedOn(data.id), "changing a plugin's values", async () => {
+            const doc = await IntegrationModel.findById(data.id);
+            const config = doc && withDefaults(doc.config);
+            if (!doc || config?.kind !== "plugin") throw new Error(NOT_FOUND);
+            const asked = new Set(config.servers.flatMap((s) => placeholders(s.config)));
+            const unknown = Object.keys(data.values).find((k) => !asked.has(k));
+            if (unknown) throw new Error(`This plugin doesn't ask for a value named "${unknown.slice(0, 60)}".`);
+            const values = { ...valuesOf(doc), ...data.values };
+            const missing = [...asked].filter((k) => !Object.hasOwn(values, k));
+            await IntegrationModel.updateOne({ _id: data.id }, { values: Object.entries(values), "config.missing": missing });
             return list();
         });
     }

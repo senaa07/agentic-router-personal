@@ -240,6 +240,7 @@ export type Integration = {
     // Plugins: what they contain, what is missing, their servers' names
     parts?: { skills: string[]; commands: string[]; agents: string[]; hooks: boolean };
     missing?: string[];
+    unsupported?: string[]; // plugin parts that can't be used, and why
     needsAuth?: boolean; // a remote server that needs signing in
     servers?: string[];
 };

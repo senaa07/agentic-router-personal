@@ -184,3 +184,100 @@ test("a value named like an Object property doesn't pass the required check", ()
     const s = pkg({ registryType: "npm", identifier: "p", packageArguments: [{ type: "positional", valueHint: "toString", isRequired: true }] });
     expect(() => build(s)).toThrow("Missing required value: toString");
 });
+
+// ---- Plugins (a throwaway database; every folder is a temp one) ----
+
+import { afterAll, beforeAll } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import mongoose from "mongoose";
+import { IntegrationModel } from "db/client";
+import { codexPluginOverride, fillServer, installPlugin, removePlugin } from "./plugins";
+
+const sandbox = mkdtempSync(join(tmpdir(), "ar-plugins-"));
+const codexHome = join(sandbox, "codex");
+const dbName = `ar-task3-${process.pid}`;
+beforeAll(async () => {
+    process.env.AGENTICROUTER_ROOT = join(sandbox, "app");
+    process.env.CODEX_HOME = codexHome;
+    await mongoose.connect(`mongodb://127.0.0.1:27098/${dbName}`);
+});
+afterAll(async () => {
+    await mongoose.connection.dropDatabase();
+    await mongoose.disconnect();
+});
+
+const folder = (name: string, files: Record<string, string>) => {
+    const dir = join(sandbox, "src", name);
+    for (const [f, text] of Object.entries(files)) {
+        mkdirSync(join(dir, f, ".."), { recursive: true });
+        writeFileSync(join(dir, f), text);
+    }
+    return dir;
+};
+const leftovers = () => [join(sandbox, "app", "plugins"), join(sandbox, "app", "plugins-data"), join(codexHome, "plugins", "cache", "agenticrouter")].flatMap((d) => (existsSync(d) ? readdirSync(d) : []));
+
+test("plugin: servers come out of the copy, ${CLAUDE_PLUGIN_ROOT} is the final path, ${TOKEN} is asked for", async () => {
+    const dir = folder("p1", {
+        ".claude-plugin/plugin.json": JSON.stringify({ name: "p1", version: "1.0.0" }),
+        ".mcp.json": JSON.stringify({ mcpServers: { db: { command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/s.js"], env: { KEY: "${TOKEN}", MODE: "${MODE:-fast}" } } } }),
+        "skills/a/SKILL.md": "---\nname: a\ndescription: A\n---\nbody",
+    });
+    const c = await installPlugin({ path: dir }, "p1");
+    expect(c.path.endsWith(join("plugins", "p1", "1.0.0"))).toBe(true);
+    expect(c.servers).toEqual([{ name: "db", config: { kind: "stdio", command: "node", args: [`${c.path}/s.js`], env: { KEY: "${TOKEN}", MODE: "fast" } } }]);
+    expect(c.missing).toEqual(["TOKEN"]);
+    expect(existsSync(join(c.path, ".mcp.json"))).toBe(false);
+    expect(readFileSync(join(c.path, ".claude-plugin", "plugin.json"), "utf8")).not.toContain("mcpServers");
+    expect(fillServer(c.servers[0]!.config, {})).toBeNull();
+    expect(fillServer(c.servers[0]!.config, { TOKEN: "t" })).toMatchObject({ env: { KEY: "t" } });
+    await removePlugin("p1");
+    expect(leftovers()).toEqual([]);
+});
+
+test("plugin: a path that leaves the plugin and a symlink to outside are refused, and nothing is left behind", async () => {
+    const bad = folder("p2", { ".claude-plugin/plugin.json": JSON.stringify({ name: "p2", skills: "../x" }) });
+    await expect(installPlugin({ path: bad }, "p2")).rejects.toThrow("leaves the plugin");
+    const outside = folder("outside", { "secret.txt": "s" });
+    const link = folder("p3", { ".claude-plugin/plugin.json": JSON.stringify({ name: "p3" }) });
+    symlinkSync(join(outside, "secret.txt"), join(link, "leak"));
+    await expect(installPlugin({ path: link }, "p3")).rejects.toThrow("symlink that leaves");
+    const entry = { name: "p4", source: { source: "git-subdir", url: "https://github.com/a/b", path: "../x" } };
+    await expect(installPlugin(entry as never, "p4")).rejects.toThrow("leaves the repository");
+    await expect(installPlugin({ source: { source: "url", url: "git@github.com:a/b.git" }, name: "p5" } as never, "p5")).rejects.toThrow("valid https");
+    expect(leftovers().filter((n) => !n.startsWith(".tmp"))).toEqual([]);
+});
+
+test("plugin: the Codex copy has commands as skills and no hooks, agents or commands", async () => {
+    const dir = folder("p6", {
+        ".claude-plugin/plugin.json": JSON.stringify({ name: "p6", version: "2" }),
+        "commands/fix.md": "---\ndescription: Fix it\nallowed-tools: Bash\n---\nFix $ARGUMENTS now",
+        "commands/git/ship.md": "Ship it\n\nmore",
+        "commands/a.md": "from the command",
+        "skills/a/SKILL.md": "---\nname: a\ndescription: the skill\n---\nskill body",
+        "hooks/hooks.json": "{}",
+        "agents/x.md": "agent",
+    });
+    const c = await installPlugin({ path: dir }, "p6");
+    const copy = join(codexHome, "plugins", "cache", "agenticrouter", "p6", "2");
+    const fix = readFileSync(join(copy, "skills", "fix", "SKILL.md"), "utf8");
+    expect(fix).toContain('description: "Fix it"');
+    expect(fix).toContain("Fix the user's request now");
+    expect(fix).not.toContain("allowed-tools");
+    expect(readFileSync(join(copy, "skills", "git-ship", "SKILL.md"), "utf8")).toContain('description: "Ship it"');
+    expect(readFileSync(join(copy, "skills", "a", "SKILL.md"), "utf8")).toContain("skill body");
+    for (const gone of ["hooks", "agents", "commands"]) expect(existsSync(join(copy, gone))).toBe(false);
+    expect(c.parts.hooks).toBe(true); // Claude's copy keeps them
+    expect(existsSync(join(c.path, "hooks", "hooks.json"))).toBe(true);
+    await removePlugin("p6");
+    expect(leftovers()).toEqual([]);
+});
+
+test("plugin: a taken name is refused, and the override turns plugins on as an inline table", async () => {
+    const dir = folder("p7", { ".claude-plugin/plugin.json": JSON.stringify({ name: "p7" }) });
+    await IntegrationModel.create({ name: "p7", trusted: false, config: { kind: "http", url: "https://x.test", headers: {} }, createdAt: new Date() });
+    await expect(installPlugin({ path: dir }, "P7")).rejects.toThrow("already used");
+    expect(codexPluginOverride(["a", "b"])).toBe('plugins={"a@agenticrouter"={enabled=true},"b@agenticrouter"={enabled=true}}');
+    expect(codexPluginOverride([])).toBeUndefined();
+});
