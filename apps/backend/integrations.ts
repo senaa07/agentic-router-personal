@@ -93,15 +93,21 @@ export async function assertNamesFree(names: string[]) {
 const isLegacy = (c: IntegrationConfig) => c.kind === "plugin" && (c as { version?: string }).version === undefined;
 
 async function upgradeLegacy(doc: IntegrationDoc & { _id: unknown }): Promise<PluginConfig | null> {
-    const old = doc.config as PluginConfig;
     try {
-        const config = await oneAtATime(() => installPlugin({ path: old.path }, doc.name, { existing: true }));
-        await IntegrationModel.updateOne({ _id: doc._id }, { config });
-        return config;
+        return await oneAtATime(async () => {
+            // Read again inside the queue: another caller may have done it, or the entry may be gone
+            const now = await IntegrationModel.findById(doc._id).select("config");
+            if (!now) throw new Error("The integration was removed.");
+            if (!isLegacy(now.config as IntegrationConfig)) return now.config as PluginConfig;
+            const config = await installPlugin({ path: (now.config as PluginConfig).path }, doc.name, { existing: true });
+            await IntegrationModel.updateOne({ _id: doc._id }, { config });
+            return config;
+        });
     } catch (e) {
         console.error(`Plugin "${doc.name}" couldn't be brought up to date: ${errorKind(e)}`);
         const note = e instanceof Error ? e.message : "it couldn't be installed";
-        await IntegrationModel.updateOne({ _id: doc._id }, { config: { ...old, unsupported: [`Not installed: ${note}`] } });
+        const old = (await IntegrationModel.findById(doc._id).select("config"))?.config as PluginConfig | undefined;
+        if (old && isLegacy(old)) await IntegrationModel.updateOne({ _id: doc._id }, { config: { ...old, unsupported: [`Not installed: ${note}`] } });
         return null;
     }
 }
@@ -275,7 +281,7 @@ export async function handleIntegration(
             if (result.deletedCount === 0) throw new Error(NOT_FOUND);
             for (const id of affected) announce(await integrationsOf(id));
             // Files go after the entry is gone: a failure here leaves files, never an entry without them
-            if ((doc?.config as IntegrationConfig | undefined)?.kind === "plugin") await removePlugin(doc!.name);
+            if ((doc?.config as IntegrationConfig | undefined)?.kind === "plugin") await oneAtATime(() => removePlugin(doc!.name));
             return list();
         });
     }
@@ -376,9 +382,13 @@ export async function handleIntegration(
         const label = data.label ?? pluginName(data.name);
         const workspaceId = data.workspaceId;
         if (workspaceId && !(await WorkspaceModel.exists({ _id: workspaceId }))) throw new Error("This project no longer exists.");
-        const doc = await storePlugin(entry, label, data.trusted);
-        if (!workspaceId) return list();
+        if (!workspaceId) {
+            await storePlugin(entry, label, data.trusted);
+            return list();
+        }
+        // Held for the whole install, so a busy project refuses it before anything is fetched
         return holdProjects(async () => [workspaceId], "installing a plugin", async () => {
+            const doc = await storePlugin(entry, label, data.trusted);
             try {
                 await WorkspaceModel.updateOne({ _id: workspaceId }, { $addToSet: { integrations: String(doc._id) } });
                 announce(await integrationsOf(workspaceId));
@@ -387,9 +397,9 @@ export async function handleIntegration(
                 const undo = [
                     IntegrationModel.deleteOne({ _id: doc._id }),
                     WorkspaceModel.updateOne({ _id: workspaceId }, { $pull: { integrations: String(doc._id) } }),
+                    oneAtATime(() => removePlugin(label)),
                 ];
                 for (const r of await Promise.allSettled(undo)) if (r.status === "rejected") console.error(`install-plugin rollback failed: ${errorKind(r.reason)}`);
-                await removePlugin(label).catch((r) => console.error(`install-plugin rollback failed: ${errorKind(r)}`));
                 throw e;
             }
             return list();
@@ -405,6 +415,7 @@ export async function handleIntegration(
             const config = doc && withDefaults(doc.config);
             if (!doc || config?.kind !== "plugin") throw new Error(NOT_FOUND);
             const asked = new Set(config.servers.flatMap((s) => placeholders(s.config)));
+            if (Object.values(data.values).some((v) => v.includes("${"))) throw new Error("A value can't contain \"${\".");
             const unknown = Object.keys(data.values).find((k) => !asked.has(k));
             if (unknown) throw new Error(`This plugin doesn't ask for a value named "${unknown.slice(0, 60)}".`);
             const values = { ...valuesOf(doc), ...data.values };

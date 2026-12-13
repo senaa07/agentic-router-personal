@@ -6,6 +6,7 @@ import { UserManager } from "./UserManager";
 import { recoverTasks } from "./tasks";
 import { originAllowed } from "./origin";
 import { upgradePlugins } from "./integrations";
+import { clearPluginTemp } from "./plugins";
 import { markDatabaseFailed, markDatabaseReady } from "./shared";
 
 const processStart = new Date();
@@ -71,6 +72,7 @@ await mongoose
     .then((r) => console.log("Migrations:", r))
     .then(() => recoverTasks(processStart))
     .then((n) => console.log("Interrupted tasks recovered:", n))
+    .then(clearPluginTemp) // folders a crash left half-built
     .then(upgradePlugins) // plugins added before the marketplace get their installed copy
     .then(markDatabaseReady)
     .catch((err) => {

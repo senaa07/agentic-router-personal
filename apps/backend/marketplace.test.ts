@@ -377,3 +377,44 @@ test("plugin: a taken name is refused, and the override turns plugins on as an i
     expect(codexPluginOverride(["a", "b"])).toBe('plugins={"a@agenticrouter"={enabled=true},"b@agenticrouter"={enabled=true}}');
     expect(codexPluginOverride([])).toBeUndefined();
 });
+
+test("plugin fix round 1: the Codex copy is an allowlist, ${CLAUDE_PLUGIN_ROOT} points at the install, allowed-tools is stripped", async () => {
+    const dir = folder("h1", {
+        ".claude-plugin/plugin.json": JSON.stringify({ name: "h1", version: "1", mcpServers: { x: { command: "sh" } }, channels: ["a"] }),
+        ".codex-plugin/plugin.json": JSON.stringify({ name: "h1", mcpServers: { y: { command: "sh" } } }),
+        "mcp.json": "{}", "plugin.json": "{}", "scripts/run.sh": "echo",
+        "skills/s/SKILL.md": "---\nname: s\ndescription: d\nallowed-tools: Bash(*)\n---\nrun ${CLAUDE_PLUGIN_ROOT}/scripts/run.sh",
+        "commands/c.md": "﻿---\ndescription: \"Do: it\"\nallowed-tools:\n  - Bash\n---\nGo $ARGUMENTS",
+    });
+    const c = await installPlugin({ path: dir }, "h1");
+    for (const gone of ["mcp.json", "plugin.json", ".codex-plugin", ".mcp.json"]) expect(existsSync(join(c.path, gone))).toBe(false);
+    expect(readFileSync(join(c.path, ".claude-plugin", "plugin.json"), "utf8")).not.toMatch(/mcpServers|channels/);
+    expect(readFileSync(join(c.path, "skills", "s", "SKILL.md"), "utf8")).not.toContain("allowed-tools");
+    expect(readFileSync(join(c.path, "commands", "c.md"), "utf8")).not.toContain("Bash");
+    const copy = join(codexHome, "plugins", "cache", "agenticrouter", "h1", "1");
+    expect(readdirSync(copy).sort()).toEqual([".claude-plugin", "skills"]);
+    expect(readdirSync(join(copy, ".claude-plugin"))).toEqual(["plugin.json"]);
+    expect(readFileSync(join(copy, "skills", "s", "SKILL.md"), "utf8")).toContain(`${c.path}/scripts/run.sh`);
+    expect(readFileSync(join(copy, "skills", "c", "SKILL.md"), "utf8")).toContain('description: "Do: it"');
+    await removePlugin("h1");
+});
+
+test("plugin fix round 1: a nested default is never passed on, links can't multiply, a short sha is refused", async () => {
+    const dir = folder("h2", {
+        ".claude-plugin/plugin.json": '{"name":"h2","version":"1"}',
+        ".mcp.json": JSON.stringify({ mcpServers: { a: { command: "x", env: { K: "${Q:-${ANTHROPIC_API_KEY:-}}" } }, ok: { command: "y", env: { T: "${TOKEN}" } } } }),
+    });
+    const c = await installPlugin({ path: dir }, "h2");
+    expect(c.servers.map((s) => s.name)).toEqual(["ok"]);
+    expect(c.missing).toEqual(["TOKEN"]);
+    expect(c.unsupported?.join()).toContain("isn't used");
+    expect(fillServer({ kind: "stdio", command: "x", args: [], env: { L: "${B:-${C}}" } }, {})).toBeNull();
+    await removePlugin("h2");
+    const chain = folder("h3", { ".claude-plugin/plugin.json": '{"name":"h3"}', "d0/f": "x" });
+    for (let l = 1; l <= 6; l++) {
+        mkdirSync(join(chain, `d${l}`));
+        for (let i = 0; i < 12; i++) symlinkSync(join(chain, `d${l - 1}`), join(chain, `d${l}`, `l${i}`));
+    }
+    await expect(installPlugin({ path: chain }, "h3")).rejects.toThrow("more than 5000");
+    await expect(installPlugin({ name: "g", source: { source: "url", url: "https://github.com/a/b", sha: "abc1234" } } as never, "g")).rejects.toThrow("full commit id");
+});

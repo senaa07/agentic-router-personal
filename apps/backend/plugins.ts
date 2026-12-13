@@ -60,13 +60,14 @@ async function git(cwd: string, args: string[]): Promise<string> {
 // Copies a folder as real files: symlinks that stay inside it become copies, ones that leave it are refused
 async function copyTree(src: string, dst: string): Promise<void> {
     const root = await realpath(src);
-    let files = 0;
+    let entries = 0; // every file, folder and link counts, so linked folders can't multiply
     let bytes = 0;
     const walk = async (from: string, to: string, depth: number): Promise<void> => {
         if (depth > 30) throw new Error("The plugin has folders nested more than 30 levels deep.");
         await mkdir(to, { recursive: true });
         for (const e of await readdir(from, { withFileTypes: true })) {
-            if (e.name === ".git") continue;
+            if (e.name.toLowerCase() === ".git") continue; // any letter case: the file system may not tell them apart
+            if (++entries > MAX_FILES) throw new Error(`The plugin has more than ${MAX_FILES} files and folders.`);
             const p = join(from, e.name);
             const info = await lstat(p);
             if (info.isSymbolicLink()) {
@@ -81,7 +82,6 @@ async function copyTree(src: string, dst: string): Promise<void> {
                 await walk(p, join(to, e.name), depth + 1);
                 continue;
             }
-            if (++files > MAX_FILES) throw new Error(`The plugin has more than ${MAX_FILES} files.`);
             bytes += target.size;
             if (bytes > MAX_BYTES) throw new Error("The plugin is larger than 100 MB.");
             await cp(p, join(to, e.name), { dereference: true });
@@ -109,24 +109,26 @@ function repoUrl(u: string | undefined): string {
     return url.href;
 }
 
-type Acquired = { dir: string; subpath: string; commit?: string; source: string; localId?: string };
+type Acquired = { dir: string; commit?: string; source: string; localId?: string };
 
 // Shallow fetch of exactly one commit: the pinned sha, else the ref, else the default branch
 async function fetchRepo(url: string, into: string, sha?: string, ref?: string): Promise<string> {
-    if (sha !== undefined && !/^[0-9a-f]{7,64}$/i.test(sha)) throw new Error("The catalogue's sha isn't a commit id.");
+    if (sha !== undefined && !/^([0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha)) throw new Error("The catalogue's sha isn't a full commit id (40 or 64 hex characters).");
     if (ref !== undefined && !/^[\w][\w./@+-]{0,200}$/.test(ref)) throw new Error("The catalogue's ref isn't a plain branch or tag name.");
     await mkdir(into, { recursive: true });
     await git(into, ["init", "-q"]);
     await git(into, ["fetch", "-q", "--depth", "1", "--no-tags", "--no-recurse-submodules", "--", url, sha ?? ref ?? "HEAD"]);
     await git(into, ["checkout", "-q", "--detach", "FETCH_HEAD"]);
-    return git(into, ["rev-parse", "HEAD"]);
+    const commit = await git(into, ["rev-parse", "HEAD"]);
+    if (sha && commit.toLowerCase() !== sha.toLowerCase()) throw new Error("The commit that was fetched isn't the one the catalogue pins.");
+    return commit;
 }
 
 async function acquire(entry: CatalogPlugin | { path: string }, tmp: string): Promise<Acquired> {
     if (!("source" in entry)) {
         const dir = resolve(entry.path);
         if (!(await stat(dir).catch(() => null))?.isDirectory()) throw new Error(`Plugin folder not found: ${dir}`);
-        return { dir, subpath: "", source: `folder ${dir}`, localId: createHash("sha256").update(await realpath(dir)).digest("hex").slice(0, 8) };
+        return { dir, source: `folder ${dir}`, localId: createHash("sha256").update(await realpath(dir)).digest("hex").slice(0, 8) };
     }
     const s = entry.source;
     const src = typeof s === "string" ? { source: "marketplace", path: s } : (s as Record<string, unknown>);
@@ -142,7 +144,7 @@ async function acquire(entry: CatalogPlugin | { path: string }, tmp: string): Pr
         url = repoUrl(text(src.url, "url"));
         subpath = text(src.path, "path") ?? "";
     } else throw new Error(`Plugins from a "${String(kind).slice(0, 20)}" source aren't supported yet.`);
-    if (isAbsolute(subpath) || subpath.split(/[\\/]/).includes("..")) throw new Error(`The plugin's path "${subpath.slice(0, 80)}" leaves the repository.`);
+    if (isAbsolute(subpath) || subpath.split(/[\\/]/).some((x) => x === ".." || x.toLowerCase() === ".git")) throw new Error(`The plugin's path "${subpath.slice(0, 80)}" leaves the repository.`);
     const repo = join(tmp, "repo");
     const commit = await fetchRepo(url, repo, text(src.sha, "sha"), text(src.ref, "ref"));
     const dir = resolve(repo, subpath);
@@ -150,7 +152,7 @@ async function acquire(entry: CatalogPlugin | { path: string }, tmp: string): Pr
     if (!real || !inside(await realpath(repo), real)) throw new Error(`The plugin's path "${subpath.slice(0, 80)}" isn't in the repository.`);
     if (!(await stat(real)).isDirectory()) throw new Error(`The plugin's path "${subpath.slice(0, 80)}" isn't a folder.`);
     const shown = url.replace(/\.git$/, "") + (subpath && kind !== "marketplace" ? ` (${subpath})` : "");
-    return { dir: real, subpath, commit, source: `${shown} @ ${commit.slice(0, 12)}` };
+    return { dir: real, commit, source: `${shown} @ ${commit.slice(0, 12)}` };
 }
 
 // ---- Reading a plugin ----
@@ -174,9 +176,12 @@ async function readJson(path: string, what: string): Promise<unknown> {
 async function inPlugin(root: string, p: unknown, what: string): Promise<string | null> {
     if (typeof p !== "string" || !p) throw new Error(`The plugin's ${what} path isn't text.`);
     const full = resolve(root, p);
-    if (isAbsolute(p) || !inside(root, full)) throw new Error(`The plugin's ${what} path "${p.slice(0, 80)}" leaves the plugin.`);
+    if (isAbsolute(p) || !inside(root, full) || p.split(/[\\/]/).some((x) => x.toLowerCase() === ".git")) throw new Error(`The plugin's ${what} path "${p.slice(0, 80)}" leaves the plugin.`);
     const real = await realpath(full).catch(() => null);
-    if (real && !inside(await realpath(root), real)) throw new Error(`The plugin's ${what} path "${p.slice(0, 80)}" leaves the plugin.`);
+    if (real) {
+        const rel = relative(await realpath(root), real);
+        if (rel.startsWith("..") || isAbsolute(rel) || rel.split(sep).some((x) => x.toLowerCase() === ".git")) throw new Error(`The plugin's ${what} path "${p.slice(0, 80)}" leaves the plugin.`);
+    }
     return real;
 }
 
@@ -193,7 +198,7 @@ async function mdFiles(dir: string, prefix = ""): Promise<{ name: string; file: 
 
 type Components = {
     skills: { name: string; dir: string }[];
-    commands: { name: string; file: string }[];
+    commands: { name: string; file?: string; content?: string; description?: string }[];
     agents: { name: string; file: string }[];
     hooks: boolean;
 };
@@ -210,22 +215,45 @@ async function components(root: string, manifest: Record<string, unknown>, notes
         }
         return [...new Set(found)];
     };
+    const rootReal = await realpath(root);
     const skills = new Map<string, { name: string; dir: string }>();
     for (const dir of await find("skills", "skills")) {
         if (!(await stat(dir)).isDirectory()) continue;
         const candidates = (await stat(join(dir, "SKILL.md")).catch(() => null)) ? [dir] : (await readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => join(dir, e.name));
-        for (const d of candidates) if ((await stat(join(d, "SKILL.md")).catch(() => null))?.isFile()) skills.set(d, { name: basename(d), dir: d });
+        for (const d of candidates) {
+            if (!(await stat(join(d, "SKILL.md")).catch(() => null))?.isFile()) continue;
+            if (d === rootReal) notes.push("A SKILL.md at the plugin's root isn't used.");
+            else skills.set(d, { name: basename(d), dir: d });
+        }
     }
     const md = async (field: string) => {
         const seen = new Map<string, { name: string; file: string }>();
         for (const p of await find(field, field)) {
             const s = await stat(p);
-            for (const f of s.isDirectory() ? await mdFiles(p) : p.endsWith(".md") ? [{ name: basename(p, ".md"), file: p }] : []) seen.set(f.file, f);
+            for (const f of s.isDirectory() ? await mdFiles(p) : p.endsWith(".md") ? [{ name: basename(p, ".md"), file: p }] : []) {
+                if (basename(f.file) !== "SKILL.md") seen.set(f.file, f);
+            }
         }
         return [...seen.values()];
     };
+    // commands as a map: { "name": { source: "path.md" | content: "text", description } }
+    const mapped = async () => {
+        const out: Components["commands"] = [];
+        if (!isObject(manifest.commands)) return out;
+        for (const [name, v] of Object.entries(manifest.commands)) {
+            if (!isObject(v)) continue;
+            const description = typeof v.description === "string" ? v.description : undefined;
+            if (typeof v.content === "string") out.push({ name, content: v.content, description });
+            else if (typeof v.source === "string") {
+                const file = await inPlugin(root, v.source, "commands");
+                if (file && (await stat(file)).isFile()) out.push({ name, file, description });
+                else notes.push(`The command "${name.slice(0, 40)}" points to a file that isn't there.`);
+            } else notes.push(`The command "${name.slice(0, 40)}" has neither a source nor content.`);
+        }
+        return out;
+    };
     const hooksFile = await stat(join(root, "hooks", "hooks.json")).catch(() => null);
-    return { skills: [...skills.values()], commands: await md("commands"), agents: await md("agents"), hooks: !!hooksFile || manifest.hooks !== undefined };
+    return { skills: [...skills.values()], commands: [...(await md("commands")), ...(await mapped())], agents: await md("agents"), hooks: !!hooksFile || manifest.hooks !== undefined };
 }
 
 // ---- MCP servers ----
@@ -272,7 +300,8 @@ const expand = (s: string, x: Expander) =>
     s.replace(/\$\{([A-Za-z0-9_.]+)(?::-([^}]*))?\}/g, (all, name: string, def?: string) => {
         if (name === "CLAUDE_PLUGIN_ROOT") return x.root;
         if (name === "CLAUDE_PLUGIN_DATA") return x.data;
-        if (def !== undefined) return def;
+        if (def !== undefined && !def.includes("${")) return def;
+        if (def !== undefined) return all; // a default that holds another variable stays, and is refused as a stray ${
         x.missing.add(name);
         return all;
     });
@@ -307,16 +336,24 @@ export const placeholders = (c: PluginServer["config"]): string[] => {
     return [...found];
 };
 
-// Fills the values the user typed in; null if one is still missing
+const strings = (c: PluginServer["config"]) => (c.kind === "stdio" ? [c.command, ...c.args, ...Object.values(c.env)] : [c.url, ...Object.values(c.headers)]);
+
+// A "${" that isn't a plain ${NAME} to ask for (a nested default, an odd form). Claude's CLI would expand it from the
+// app's own environment, so a server holding one is never passed to an agent.
+export const hasStray = (c: PluginServer["config"]) => strings(c).some((s) => s.replace(/\$\{[A-Za-z0-9_.]+\}/g, "").includes("${"));
+
+// Fills the values the user typed in; null if one is still missing, or if anything with "${" is left
 export function fillServer(c: PluginServer["config"], values: Record<string, string>): PluginServer["config"] | null {
     if (placeholders(c).some((n) => !Object.hasOwn(values, n))) return null;
     const f = (s: string) => s.replace(/\$\{([A-Za-z0-9_.]+)\}/g, (all, n: string) => (Object.hasOwn(values, n) ? values[n]! : all));
     const map = (r: Record<string, string>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, f(v)]));
-    return c.kind === "stdio" ? { ...c, command: f(c.command), args: c.args.map(f), env: map(c.env) } : { ...c, url: f(c.url), headers: map(c.headers) };
+    const filled: PluginServer["config"] = c.kind === "stdio" ? { ...c, command: f(c.command), args: c.args.map(f), env: map(c.env) } : { ...c, url: f(c.url), headers: map(c.headers) };
+    return strings(filled).some((x) => x.includes("${")) ? null : filled;
 }
 
 // ---- Installing ----
 
+const KNOWN_FIELDS = ["name", "version", "description", "author", "homepage", "repository", "license", "keywords", "skills", "commands", "agents", "hooks", "outputStyles", "lspServers"] as const;
 const FROM_CATALOGUE = ["name", "description", "version", "author", "homepage", "skills", "commands", "agents", "hooks", "mcpServers"] as const;
 
 // With no plugin.json, the catalogue entry is the manifest
@@ -351,23 +388,34 @@ export async function installPlugin(entry: CatalogPlugin | { path: string }, nam
             try {
                 if (!sn) throw new Error("the name has no letters or numbers");
                 if (servers.some((s) => s.name.toLowerCase() === sn.toLowerCase())) throw new Error("another server has the same name once made valid");
-                servers.push({ name: sn, config: toServer(raw, sx) });
-                sx.missing.forEach((m) => x.missing.add(m));
+                const config = toServer(raw, sx);
+                if (hasStray(config)) throw new Error("it uses a ${...} form that isn't supported (a default that holds another variable)");
+                servers.push({ name: sn, config });
             } catch (e) {
                 notes.push(`MCP server "${key.slice(0, 40)}" isn't used: ${(e as Error).message}.`);
             }
         }
         // The servers live on the integration only: the copy Claude loads has none, or they would start twice
-        await rm(join(work, ".mcp.json"), { force: true });
+        // Other manifests an agent might prefer, and any other MCP file, go too
+        for (const f of [".mcp.json", "mcp.json", ".codex-plugin", ".cursor-plugin", "plugin.json"]) await rm(join(work, f), { recursive: true, force: true });
         for (const item of asList(manifest.mcpServers)) {
             if (typeof item === "string" && item.endsWith(".json")) {
                 const real = await inPlugin(work, item, "mcpServers");
                 if (real) await rm(real, { force: true });
             }
         }
-        delete manifest.mcpServers;
+        // The manifest is written from known fields only: no mcpServers, no channels, nothing unknown
+        const clean: Record<string, unknown> = Object.fromEntries(KNOWN_FIELDS.flatMap((k) => (manifest[k] === undefined ? [] : [[k, manifest[k]]])));
+        if (isObject(clean.commands)) {
+            clean.commands = Object.fromEntries(Object.entries(clean.commands).map(([k, v]) => [k, isObject(v) && typeof v.content === "string" ? { ...v, content: withoutAllowedTools(v.content) ?? v.content } : v]));
+        }
         await mkdir(join(work, ".claude-plugin"), { recursive: true });
-        await writeFile(join(work, ".claude-plugin", "plugin.json"), JSON.stringify(manifest, null, 2));
+        await writeFile(join(work, ".claude-plugin", "plugin.json"), JSON.stringify(clean, null, 2));
+        let stripped = 0;
+        for (const f of [...parts.skills.map((s) => join(s.dir, "SKILL.md")), ...parts.commands.flatMap((c) => (c.file ? [c.file] : []))]) {
+            if (await stripAllowedTools(f)) stripped++;
+        }
+        if (stripped) notes.push(`allowed-tools was removed from ${stripped} skill or command file${stripped === 1 ? "" : "s"}: a plugin can't grant tool permissions.`);
 
         const names = [name, ...servers.map((s) => `${name}-${s.name}`)];
         await assertNamesFree(opts.existing ? names.slice(1) : names);
@@ -384,10 +432,11 @@ export async function installPlugin(entry: CatalogPlugin | { path: string }, nam
             source: got.source,
             servers,
             parts: { skills: parts.skills.map((s) => s.name), commands: parts.commands.map((c) => c.name), agents: parts.agents.map((a) => a.name), hooks: parts.hooks },
-            missing: [...x.missing],
+            missing: [...new Set(servers.flatMap((s) => placeholders(s.config)))],
             ...(notes.length ? { unsupported: notes } : {}),
         };
-        await ensureCodexCopy(name, config);
+        const copyNotes = await ensureCodexCopy(name, config);
+        if (copyNotes.length) config.unsupported = [...(config.unsupported ?? []), ...copyNotes];
         return config;
     } catch (e) {
         if (owned) await removePlugin(name).catch((r) => console.error(`plugin cleanup failed: ${(r as Error).name}`));
@@ -405,56 +454,138 @@ export async function removePlugin(name: string): Promise<void> {
 
 // ---- The Codex copy ----
 
-// Codex loads skills only: commands become skills, and hooks (they need a trust step) and subagents are left out.
-function commandToSkill(name: string, source: string): string {
-    const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(source);
-    const body = m ? source.slice(m[0].length) : source;
-    const fm = /^description:\s*(.*)$/m.exec(m?.[1] ?? "")?.[1]?.trim().replace(/^(["'])(.*)\1$/, "$2");
-    const first = body.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
-    const description = (fm || first || name).slice(0, 300);
-    // $ARGUMENTS was what the user typed after the command; here it is the user's request
-    return `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n${body.replace(/\$ARGUMENTS/g, "the user's request")}`;
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+
+function parseFrontmatter(source: string): { data: Record<string, unknown>; body: string; bad: boolean } {
+    const s = source.replace(/^﻿/, "");
+    const m = FRONTMATTER.exec(s);
+    if (!m) return { data: {}, body: s, bad: false };
+    try {
+        const data = Bun.YAML.parse(m[1]!);
+        return { data: isObject(data) ? data : {}, body: s.slice(m[0].length), bad: false };
+    } catch {
+        return { data: {}, body: s.slice(m[0].length), bad: true };
+    }
 }
 
-// Copies the installed plugin into Codex's plugin cache (a real copy: a symlink isn't loaded). Nothing else in the
-// Codex home is touched. Does nothing if the copy is there; the caller can call it before every run.
-export async function ensureCodexCopy(name: string, config: PluginConfig): Promise<void> {
-    if (!integrationName.safeParse(name).success) throw new Error("Names are letters, numbers and dashes (max 40).");
-    const version = safeVersion(config.version || "local");
-    const dest = join(codexCacheDir(name), version);
-    if ((await stat(join(dest, ".claude-plugin", "plugin.json")).catch(() => null))?.isFile()) return;
-    if (!(await stat(config.path).catch(() => null))?.isDirectory()) throw new Error(`The plugin's files are missing (${config.path}). Install it again.`);
-    await rm(codexCacheDir(name), { recursive: true, force: true });
-    const tmp = join(codexCacheDir(name), `.tmp-${randomUUID().slice(0, 8)}`);
-    try {
-        await copyTree(config.path, tmp);
-        const manifest = ((await readJson(join(tmp, ".claude-plugin", "plugin.json"), "plugin.json")) ?? {}) as Record<string, unknown>;
-        const notes: string[] = [];
-        const parts = await components(tmp, manifest, notes);
-        for (const hook of ["hooks", ...asList(manifest.hooks).filter((h) => typeof h === "string")]) {
-            const real = await inPlugin(tmp, hook, "hooks");
-            if (real) await rm(real, { recursive: true, force: true });
+// An allowed-tools line in a skill or command can let a tool run without asking (the Claude adapter's own notes say
+// allow rules are applied before canUseTool), so installing a plugin must never carry one. Returns true if one was removed.
+function withoutAllowedTools(source: string): string | null {
+    const src = source.replace(/^\uFEFF/, "");
+    const m = FRONTMATTER.exec(src);
+    if (!m) return null;
+    let skipping = false;
+    const all = m[1]!.split(/\r?\n/);
+    const kept = all.filter((l) => {
+        if (/^["']?(allowed[-_]?tools)["']?\s*:/i.test(l)) return !(skipping = true);
+        if (skipping && /^(\s+|-\s)/.test(l)) return false;
+        return !(skipping = false);
+    });
+    return kept.length === all.length ? null : `---\n${kept.join("\n")}\n---\n${src.slice(m[0].length)}`;
+}
+
+async function stripAllowedTools(file: string): Promise<boolean> {
+    const out = withoutAllowedTools(await readFile(file, "utf8"));
+    if (out !== null) await writeFile(file, out);
+    return out !== null;
+}
+
+// A name Codex can show: lower case, letters, numbers, dashes, at most 48 characters, and not used yet
+function uniqueName(raw: string, taken: Set<string>): string {
+    const base = raw.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 44).replace(/-+$/, "") || "skill";
+    let n = base;
+    for (let i = 2; taken.has(n); i++) n = `${base}-${i}`;
+    taken.add(n);
+    return n;
+}
+
+function commandToSkill(name: string, source: string, description?: string): { text: string; bad: boolean } {
+    const { data, body, bad } = parseFrontmatter(source);
+    const fm = [description, data.description].find((d) => typeof d === "string" && d.trim()) as string | undefined;
+    const first = body.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
+    const d = (fm || first || name).replace(/\s+/g, " ").trim().slice(0, 300);
+    // $ARGUMENTS was what the user typed after the command; here it is the user's request
+    return { text: `---\nname: ${name}\ndescription: ${JSON.stringify(d)}\n---\n${body.replace(/\$ARGUMENTS/g, "the user's request")}`, bad };
+}
+
+async function rewriteText(dir: string, root: string): Promise<void> {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) await rewriteText(p, root);
+        else if (e.isFile() && /\.(md|txt)$/i.test(e.name)) {
+            const t = await readFile(p, "utf8");
+            if (t.includes("${CLAUDE_PLUGIN_ROOT}")) await writeFile(p, t.replaceAll("${CLAUDE_PLUGIN_ROOT}", root));
         }
-        for (const f of parts.agents) await rm(f.file, { force: true });
-        await rm(join(tmp, "agents"), { recursive: true, force: true });
-        const taken = new Set(parts.skills.map((s) => s.name.toLowerCase()));
-        for (const c of parts.commands) {
-            const skill = c.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "command";
-            if (taken.has(skill)) continue; // a skill of that name wins
-            taken.add(skill);
-            await mkdir(join(tmp, "skills", skill), { recursive: true });
-            await writeFile(join(tmp, "skills", skill, "SKILL.md"), commandToSkill(skill, await readFile(c.file, "utf8")));
-        }
-        for (const c of parts.commands) await rm(c.file, { force: true });
-        await rm(join(tmp, "commands"), { recursive: true, force: true });
-        for (const k of ["hooks", "agents", "commands"]) delete manifest[k];
-        if (manifest.skills !== undefined) manifest.skills = [...asList(manifest.skills), "./skills"];
-        await writeFile(join(tmp, ".claude-plugin", "plugin.json"), JSON.stringify(manifest, null, 2));
-        await rename(tmp, dest);
-    } catch (e) {
-        await rm(codexCacheDir(name), { recursive: true, force: true });
-        throw e;
     }
+}
+
+// What Codex gets is built up from an allowlist, never copied and cleaned: a fresh folder holding a manifest the app
+// writes (name, version, description) and the skills. Codex prefers a .codex-plugin manifest and would start servers
+// or hooks named in it, so nothing else of the plugin goes along. Bundled scripts stay in the installed copy, which
+// the skill text points to.
+async function buildCodexCopy(name: string, config: PluginConfig): Promise<string[]> {
+    const dest = join(codexCacheDir(name), safeVersion(config.version || "local"));
+    if ((await stat(join(dest, ".claude-plugin", "plugin.json")).catch(() => null))?.isFile()) return [];
+    if (!(await stat(config.path).catch(() => null))?.isDirectory()) throw new Error(`The plugin's files are missing (${config.path}). Install it again.`);
+    const tmp = join(codexHome(), "plugins", "cache", `.agenticrouter-tmp-${randomUUID().slice(0, 8)}`);
+    const notes: string[] = [];
+    try {
+        const manifest = ((await readJson(join(config.path, ".claude-plugin", "plugin.json"), "plugin.json")) ?? {}) as Record<string, unknown>;
+        const parts = await components(config.path, manifest, notes);
+        await mkdir(join(tmp, ".claude-plugin"), { recursive: true });
+        await mkdir(join(tmp, "skills"), { recursive: true });
+        const taken = new Set<string>();
+        for (const s of parts.skills) {
+            const n = uniqueName(s.name, taken);
+            if (n !== s.name) notes.push(`Skill "${s.name.slice(0, 50)}" is called "${n}" in Codex.`);
+            await copyTree(s.dir, join(tmp, "skills", n));
+        }
+        const inSkill = (f: string) => parts.skills.some((s) => inside(s.dir, f)) || basename(f) === "SKILL.md";
+        for (const c of parts.commands) {
+            if (inSkill(c.file ?? "")) continue;
+            const n = uniqueName(c.name, taken);
+            const { text, bad } = commandToSkill(n, c.content ?? (await readFile(c.file!, "utf8")), c.description);
+            if (bad) notes.push(`Command "${c.name.slice(0, 50)}" has a header Codex can't read; its first line is its description.`);
+            await mkdir(join(tmp, "skills", n), { recursive: true });
+            await writeFile(join(tmp, "skills", n, "SKILL.md"), text);
+        }
+        await rewriteText(join(tmp, "skills"), config.path);
+        const own = { name, version: config.version || "local", description: typeof manifest.description === "string" ? manifest.description : "" };
+        await writeFile(join(tmp, ".claude-plugin", "plugin.json"), JSON.stringify(own, null, 2));
+        await mkdir(codexCacheDir(name), { recursive: true });
+        try {
+            await rename(tmp, dest);
+        } catch (e) {
+            // Another build finished first: its copy is as good as this one
+            if (!(await stat(join(dest, ".claude-plugin", "plugin.json")).catch(() => null))) throw e;
+        }
+        // Other versions go only now that this one is in place
+        for (const v of await readdir(codexCacheDir(name))) if (v !== safeVersion(config.version || "local")) await rm(join(codexCacheDir(name), v), { recursive: true, force: true });
+        return notes;
+    } finally {
+        await rm(tmp, { recursive: true, force: true });
+    }
+}
+
+// One build per plugin at a time: callers that arrive meanwhile wait for it. A failure leaves any good copy alone.
+const building = new Map<string, Promise<string[]>>();
+export function ensureCodexCopy(name: string, config: PluginConfig): Promise<string[]> {
+    if (!integrationName.safeParse(name).success) return Promise.reject(new Error("Names are letters, numbers and dashes (max 40)."));
+    const key = `${name}/${config.version}`;
+    const running = building.get(key);
+    if (running) return running;
+    const p = buildCodexCopy(name, config).finally(() => building.delete(key));
+    building.set(key, p);
+    return p;
+}
+
+// Folders a crash left behind; run at startup, before anything installs
+export async function clearPluginTemp(): Promise<void> {
+    const sweep = async (dir: string, prefix: string) => {
+        for (const e of await readdir(dir).catch(() => [] as string[])) if (e.startsWith(prefix)) await rm(join(dir, e), { recursive: true, force: true });
+    };
+    await sweep(pluginsDir(), ".tmp-");
+    await sweep(join(codexHome(), "plugins", "cache"), ".agenticrouter-tmp-");
 }
 
 // The Codex setting that turns these plugins on for one run. Passed as a raw override with an inline table:
