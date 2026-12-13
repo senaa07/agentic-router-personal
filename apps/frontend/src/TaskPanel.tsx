@@ -128,7 +128,7 @@ export function TaskPanel({
                         variant="outline"
                         size="sm"
                         disabled={busy}
-                        onClick={() => send(socket, { type: "add-message", payload: { sessionId: session.id, message: "Continue", continues: task.n, ...runOptions } })}
+                        onClick={() => send(socket, { type: "add-message", payload: { sessionId: session.id, message: "Continue", continues: task.n, agent: session.agent, ...runOptions } })}
                     >
                         Continue
                     </Button>
@@ -256,6 +256,39 @@ export function RedoConflictDialog({
     );
 }
 
+// A menu keeps focus until its close animation ends; a dialog opened before that loses
+// focus to <body>. So menu items queue the dialog (openAfterMenu), and it opens once the
+// menu is gone (runAfterMenu, as the menu content's onCloseAutoFocus).
+export function useAfterMenu() {
+    const afterMenu = useRef<(() => void) | null>(null);
+    return {
+        openAfterMenu: (open: () => void) => {
+            afterMenu.current = open;
+        },
+        runAfterMenu: (e: Event) => {
+            e.preventDefault(); // don't refocus the trigger
+            afterMenu.current?.();
+            afterMenu.current = null;
+        },
+    };
+}
+
+// What to warn about before switching from one provider to another; no lines, no dialog.
+export function switchLines(from: AgentInfo, to: AgentInfo, mode: string, ran: string[], modeLabel: (mode: string) => string): string[] {
+    const effective = (a: AgentInfo) => (a.capabilities.modes.includes(mode as never) ? mode : (a.capabilities.modes[0] ?? "default"));
+    const cur = effective(from);
+    const asks = (a: AgentInfo) => a.capabilities.modes.includes("default");
+    const only = new Set(ran);
+    return [
+        only.size === 1 && !only.has(to.id) &&
+            `${to.name} will receive a summary of this session and the project memory. It can also open this session's step logs, which include command output.`,
+        cur === "default" && !asks(to) && `${to.name} can't ask before each change. It will run in "${modeLabel(effective(to))}" mode.`,
+        // Claude asks before every command in acceptEdits; Codex's sandbox (workspace-write, approvalPolicy never) doesn't
+        cur === "acceptEdits" && asks(from) && !asks(to) &&
+            `${to.name} runs commands without asking in this mode. Its sandbox limits file changes to the project folder and the project memory.`,
+    ].filter(Boolean) as string[];
+}
+
 // The header's provider name as a picker. Same mode rule as the composer: keep the mode if the new provider supports it, else its first.
 export function ProviderPicker({
     session,
@@ -273,25 +306,17 @@ export function ProviderPicker({
     modeLabel(mode: string): string;
 }) {
     const [target, setTarget] = useState<AgentInfo | null>(null);
-    const chosen = useRef<AgentInfo | null>(null);
+    const { openAfterMenu, runAfterMenu } = useAfterMenu();
+    const trigger = useRef<HTMLButtonElement>(null);
     const current = agents.find((a) => a.id === session.agent);
     if (!current) return null;
-    const effective = (a: AgentInfo) => (a.capabilities.modes.includes(mode as never) ? mode : (a.capabilities.modes[0] ?? "default"));
     const doSwitch = (a: AgentInfo) => send(socket, { type: "switch-agent", payload: { sessionId: session.id, agent: a.id } });
-    const lines = (a: AgentInfo) => {
-        const ran = new Set(session.tasks.map((t) => t.agent));
-        return [
-            ran.size === 1 && !ran.has(a.id) &&
-                `${a.name} will receive a summary of this session and the project memory. It can also open this session's step logs, which include command output.`,
-            effective(current) === "default" && !a.capabilities.modes.includes("default") &&
-                `${a.name} can't ask before each change. It will run in "${modeLabel(effective(a))}" mode.`,
-        ].filter(Boolean) as string[];
-    };
+    const lines = (a: AgentInfo) => switchLines(current, a, mode, session.tasks.map((t) => t.agent), modeLabel);
     return (
         <>
             <DropdownMenu modal={false}>
                 <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="sm" disabled={running || session.tasks.some((t) => t.status === "running")} className="mr-auto text-muted-foreground" aria-label={`Provider: ${current.name}. Change provider`}>
+                    <Button ref={trigger} variant="ghost" size="sm" disabled={running || session.tasks.some((t) => t.status === "running")} className="mr-auto text-muted-foreground" aria-label={`Provider: ${current.name}. Change provider`}>
                         <Bot className="size-4" />
                         {current.name}
                         <ChevronDown className="size-3.5" />
@@ -300,13 +325,7 @@ export function ProviderPicker({
                 <DropdownMenuContent
                     align="start"
                     className="w-64"
-                    // The dialog opens once the menu has given focus back, or it would lose focus to <body>
-                    onCloseAutoFocus={(e) => {
-                        if (!chosen.current) return;
-                        e.preventDefault();
-                        setTarget(chosen.current);
-                        chosen.current = null;
-                    }}
+                    onCloseAutoFocus={runAfterMenu}
                 >
                     <DropdownMenuLabel>Run with</DropdownMenuLabel>
                     {agents.map((a) => (
@@ -314,7 +333,7 @@ export function ProviderPicker({
                             key={a.id}
                             disabled={!a.available || a.id === current.id}
                             className="items-start"
-                            onSelect={() => (lines(a).length ? (chosen.current = a) : doSwitch(a))}
+                            onSelect={() => (lines(a).length ? openAfterMenu(() => setTarget(a)) : doSwitch(a))}
                         >
                             <Bot className="mt-0.5" />
                             <span className="flex flex-col">
@@ -329,7 +348,12 @@ export function ProviderPicker({
                 </DropdownMenuContent>
             </DropdownMenu>
             <AlertDialog open={!!target} onOpenChange={(open) => !open && setTarget(null)}>
-                <AlertDialogContent>
+                <AlertDialogContent
+                    onCloseAutoFocus={(e) => {
+                        e.preventDefault(); // the menu's focus return was skipped, so go back to the picker ourselves
+                        trigger.current?.focus();
+                    }}
+                >
                     <AlertDialogHeader>
                         <AlertDialogTitle>Switch to {target?.name}?</AlertDialogTitle>
                         <AlertDialogDescription asChild>

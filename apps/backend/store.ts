@@ -237,7 +237,7 @@ export async function buildContext(c: { memoryDir: string; fresh: boolean; hando
     if (c.pendingNote) parts.push(c.pendingNote);
     const index = await Bun.file(join(c.memoryDir, "MEMORY.md")).text().catch(soft("", "ENOENT"));
     if (c.fresh && index) parts.push("# Project memory\n\n" + index.slice(0, MEMORY_INDEX_CAP));
-    if (c.fresh && c.handoff) parts.push("# Earlier work in this session\n\n" + c.handoff);
+    if (c.handoff) parts.push("# Earlier work in this session\n\n" + c.handoff);
     const imported = await readdir(join(c.memoryDir, "imported")).catch(soft([] as string[], "ENOENT"));
     if (imported.length && index === MEMORY_TEMPLATE && !c.readOnly) {
         parts.push(`Notes from Claude's own memory are in ${c.memoryDir}/imported. Sort what still matters into the memory files first.`);

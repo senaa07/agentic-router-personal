@@ -183,17 +183,21 @@ async function removeDir(path: string) {
     );
 }
 
-// The prompt of the first task in a chain of continued tasks; a loop in the data stops the walk
-function originalPrompt(tasks: Task[], from: Task): string {
-    const visited = new Set<number>();
-    let t = from;
-    while (t.continues && !visited.has(t.n)) {
-        visited.add(t.n);
-        const prev = tasks.find((x) => x.n === t.continues);
-        if (!prev) break;
-        t = prev;
-    }
-    return t.prompt;
+// The continued task, then the one it continued, and so on back to the first; a loop in the data ends the walk
+function chainOf(tasks: Task[], from: Task): Task[] {
+    const chain: Task[] = [];
+    for (let t: Task | undefined = from; t && !chain.includes(t); t = t.continues ? tasks.find((x) => x.n === t!.continues) : undefined) chain.push(t);
+    return chain;
+}
+
+// The first task's prompt, and what the user typed along with each Continue (oldest first)
+function originalPrompt(chain: Task[], conversation: Message[]): { prompt: string; added: string[] } {
+    const added = chain
+        .filter((t) => t.continues)
+        .map((t) => conversation.find((m) => m.id === t.messageId)?.payload.message.trim() ?? "")
+        .filter((text) => text && text !== "Continue")
+        .reverse();
+    return { prompt: chain[chain.length - 1]!.prompt, added };
 }
 
 // A damaged document (e.g. threads: null) counts as empty
@@ -319,6 +323,14 @@ export class User {
                     );
                 }
                 const agent = session.agent as AgentId;
+                // A tab that hasn't seen a switch would send the old provider's mode and model
+                if (data.agent && data.agent !== agent) {
+                    await this.sendSessionState(data.sessionId);
+                    return {
+                        type: "error",
+                        payload: { message: `This session now uses ${getAdapter(agent).name}. Check the mode and send again.` },
+                    };
+                }
 
                 // Re-checked per message: the agent may have been uninstalled since
                 const adapter = await requireAvailable(agent);
@@ -361,7 +373,8 @@ export class User {
                 const settings = await getSettings();
 
                 // A continued task keeps the first task's prompt, so lists don't show "Continue" over and over
-                const original = continued && originalPrompt(tasks, continued);
+                const chain = continued && chainOf(tasks, continued);
+                const original = chain && originalPrompt(chain, session.conversation as Message[]);
                 const message = {
                     id: crypto.randomUUID(),
                     role: "user" as const,
@@ -376,7 +389,7 @@ export class User {
                         path: workspace.path,
                     },
                     agent,
-                    prompt: original ?? data.message,
+                    prompt: original?.prompt ?? data.message,
                     messageId: message.id,
                     continues: continued?.n,
                     // No sessionId: the UI would take it as the end of the running task
@@ -426,14 +439,15 @@ export class User {
                     // Each provider is told once; see markDelivered
                     const told = Array.isArray(session.noteSeenBy) ? session.noteSeenBy : [];
                     note = session.pendingNote && !told.includes(agent) ? session.pendingNote : undefined;
-                    const context = await this.contextFor(session, agent, run.dirs, memoryDir, note, data.mode === "plan", continued);
+                    const context = await this.contextFor(session, agent, run.dirs, memoryDir, note, data.mode === "plan", chain);
                     reply = await this.runAgent(
                         adapter,
                         data.sessionId,
                         run,
                         {
                             prompt: continued
-                                ? `Continue this interrupted task from where it stopped: ${original}` +
+                                ? `Continue this interrupted task from where it stopped: ${original!.prompt}` +
+                                  original!.added.map((text) => `\n\nThe user added: ${text}`).join("") +
                                   (continued.reason ? `\n\nIt stopped because: ${continued.reason}` : "") +
                                   (data.message === "Continue" ? "" : `\n\n${data.message}`)
                                 : data.message,
@@ -1043,7 +1057,7 @@ export class User {
         memoryDir: string,
         pendingNote: string | undefined,
         readOnly: boolean,
-        continued?: Task,
+        chain?: Task[], // the continued task and those it continued
     ): Promise<string> {
         const tasks = session.tasks as Task[];
         const threads = plainRecord(session.threads) as Partial<Record<AgentId, string>>;
@@ -1052,16 +1066,19 @@ export class User {
         const unseen = threads[agent] ? tasks.filter((t) => t.agent !== agent && t.n > seen) : tasks; // no thread: its own tasks too
         const fresh = !threads[agent] || unseen.length > 0;
         let handoff: string | undefined;
-        if (fresh && unseen.length) {
+        // Continuing always brings the continued task's handoff, even to a provider that is caught up
+        if (chain || (fresh && unseen.length)) {
             const read = (t: Task) => readSteps(dirs.session, t).catch((e) => (console.warn("Couldn't read steps for the handoff:", e?.code ?? e?.name), [] as Awaited<ReturnType<typeof readSteps>>));
-            // The task being continued is the main task even if this provider ran or saw it; otherwise the latest with steps
-            let main = continued;
-            let mainSteps = continued ? await read(continued) : [];
-            for (let i = unseen.length - 1; !main && i >= 0; i--) {
-                const found = await read(unseen[i]!);
-                if (found.length) [main, mainSteps] = [unseen[i]!, found];
+            // Main task: when continuing, the nearest task of the chain with steps (a continuation that failed at once has none),
+            // else the continued one; otherwise the latest unseen task with steps, else the latest unseen
+            let main: Task | undefined;
+            let mainSteps: Awaited<ReturnType<typeof readSteps>> = [];
+            for (const t of chain ?? [...unseen].reverse()) {
+                const found = await read(t);
+                if (found.length) [main, mainSteps] = [t, found];
+                if (main) break;
             }
-            main ??= unseen[unseen.length - 1]!;
+            main ??= chain?.[0] ?? unseen[unseen.length - 1]!;
             const steps = new Map([[main.n, mainSteps]]);
             const i = session.conversation.findIndex((m) => m.id === main.messageId);
             const reply = i < 0 ? undefined : session.conversation.slice(i + 1).find((m) => m.role === "assistant");

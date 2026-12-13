@@ -33,6 +33,8 @@ export const AddMessageSchema = z.object({
     // SDK permission mode. "default" asks before edits and commands; omitted = "default"
     mode: z.enum(EDIT_MODES).optional(),
     // Task number of an interrupted task this message continues; the server checks it against the stored session
+    // The provider the sender is showing; a mismatch means the session was switched meanwhile
+    agent: z.enum(AGENT_IDS).optional(),
     continues: z.number().int().positive().optional(),
 });
 

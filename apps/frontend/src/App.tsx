@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { ProviderPicker, RedoConflictDialog, TaskPanel, UndoDialog, useTaskMessages } from "./TaskPanel";
+import { ProviderPicker, RedoConflictDialog, TaskPanel, UndoDialog, useAfterMenu, useTaskMessages } from "./TaskPanel";
 import {
     Accordion,
     AccordionContent,
@@ -1039,23 +1039,6 @@ const EDIT_MODES: { value: EditMode; label: string; description: string }[] = [
         description: "No changes; approve the plan to start",
     },
 ];
-
-// A menu keeps focus until its close animation ends; a dialog opened before that loses
-// focus to <body>. So menu items queue the dialog (openAfterMenu), and it opens once the
-// menu is gone (runAfterMenu, as the menu content's onCloseAutoFocus).
-function useAfterMenu() {
-    const afterMenu = useRef<(() => void) | null>(null);
-    return {
-        openAfterMenu: (open: () => void) => {
-            afterMenu.current = open;
-        },
-        runAfterMenu: (e: Event) => {
-            e.preventDefault(); // don't refocus the trigger
-            afterMenu.current?.();
-            afterMenu.current = null;
-        },
-    };
-}
 
 // useState that survives reloads. Storage can be blocked (private mode), so it falls back silently.
 function useStored<T>(key: string, initial: T) {
@@ -2887,6 +2870,7 @@ function Conversation({
                         payload: {
                             sessionId: session.id,
                             message: text,
+                            agent: session.agent,
                             // "default" = let the SDK pick, same as not passing one
                             model:
                                 selected && selected.value !== "default"
