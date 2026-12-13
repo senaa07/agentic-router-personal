@@ -411,6 +411,9 @@ export class User {
                     commandPrompt += added.map((text) => `\n\nThe user added: ${text}`).join("");
                 }
                 const { integrations, skipped } = await resolveRun(workspace._id);
+                const signInNote = adapter.capabilities.integrations ? skippedNote(skipped) : "";
+                // The reply shows the note; the plan file and the task's reason and checkpoint don't hold it
+                const bare = (text: string) => (signInNote && text.startsWith(signInNote) ? text.slice(signInNote.length) : text);
                 const settings = await getSettings();
 
                 // A continued task keeps the first task's prompt, so lists don't show "Continue" over and over
@@ -504,7 +507,7 @@ export class User {
                             integrations: adapter.capabilities.integrations
                                 ? integrations
                                 : [],
-                            note: adapter.capabilities.integrations ? skippedNote(skipped) : "",
+                            note: signInNote,
                             limits: {
                                 maxTurns: settings.limits.maxTurns ?? undefined,
                                 maxBudgetUsd:
@@ -518,7 +521,7 @@ export class User {
                         },
                         controller,
                     );
-                    if (command === "plan") reply = await this.savePlan(reply, planned, run, agent);
+                    if (command === "plan") reply = await this.savePlan(reply, planned, run, agent, signInNote);
                 } catch (e) {
                     // runAgent shouldn't throw; the task must still be closed if it does
                     console.error("runAgent failed:", e);
@@ -541,9 +544,9 @@ export class User {
                                 "type" in reply.payload
                                     ? (reply.payload.type ?? "result")
                                     : "result",
-                            message: reply.payload.message,
+                            message: bare(reply.payload.message),
                         },
-                        reply.payload.message,
+                        bare(reply.payload.message),
                     );
                 } catch (e) {
                     console.error("Couldn't finish the task:", e);
@@ -996,10 +999,12 @@ export class User {
     }
 
     // /plan: the plan goes to <agent>/<n>.plan.md and is the chat reply. Claude may record no text (ExitPlanMode without a plan), then the reply is the plan.
-    private async savePlan(reply: Message, planned: string | undefined, run: TaskRun, agent: AgentId): Promise<Message> {
+    private async savePlan(reply: Message, planned: string | undefined, run: TaskRun, agent: AgentId, note = ""): Promise<Message> {
         if (reply.role !== "assistant") return reply;
         const ok = reply.payload.type === "result";
-        const plan = planned || (ok ? reply.payload.message.trim() : "");
+        // The note about left-out servers is in the reply but not in the plan
+        const text = note && reply.payload.message.startsWith(note) ? reply.payload.message.slice(note.length) : reply.payload.message;
+        const plan = planned || (ok ? text.trim() : "");
         if (!plan) return reply;
         try {
             await mkdir(join(run.dirs.session, agent), { recursive: true, mode: 0o700 });
@@ -1009,7 +1014,7 @@ export class User {
             // No sessionId: with one the UI would take it as the end of a run
             this.sendMessage({ type: "error", payload: { message: `Couldn't save the plan file: ${firstLine(e instanceof Error ? e.message : String(e))}` } });
         }
-        return planned && ok ? { ...reply, payload: { ...reply.payload, message: planned } } : reply;
+        return planned && ok ? { ...reply, payload: { ...reply.payload, message: note + planned } } : reply;
     }
 
     // Errors come back without a sessionId: with one the UI would end that session's running task

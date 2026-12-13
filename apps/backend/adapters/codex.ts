@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -169,11 +170,12 @@ async function loadCatalog(): Promise<CatalogModel[]> {
 // ---- MCP servers -> Codex config ----------------------------------------------------
 
 // Puts each header value in a variable of its own and returns { header name: variable name }
+const HEADER_VARS = "AGENTICROUTER_MCP_HEADER_*";
 let headerCount = 0;
 function headerVars(headers: Record<string, string>, env: Record<string, string>) {
     const names: Record<string, string> = {};
     for (const [header, value] of Object.entries(headers)) {
-        const variable = `AGENTICROUTER_MCP_HEADER_${++headerCount}`;
+        const variable = `${HEADER_VARS.replace("*", "")}${++headerCount}`;
         env[variable] = value;
         names[header] = variable;
     }
@@ -205,6 +207,19 @@ function toCodexMcp(integrations: RunIntegration[]) {
 // The environment Codex had before (the SDK would inherit process.env), plus these variables
 const codexEnv = (extra: Record<string, string>) =>
     ({ ...Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)), ...extra });
+
+// What the user's own Codex config excludes from commands' environment (shell_environment_policy.exclude)
+async function userShellExcludes(): Promise<string[]> {
+    const file = Bun.file(join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "config.toml"));
+    if (!(await file.exists())) return [];
+    try {
+        const policy = (Bun.TOML.parse(await file.text()) as { shell_environment_policy?: { exclude?: unknown } }).shell_environment_policy;
+        return Array.isArray(policy?.exclude) ? policy.exclude.filter((x): x is string => typeof x === "string") : [];
+    } catch (e) {
+        console.error(`Codex's config.toml couldn't be read for shell_environment_policy: ${errorKind(e)}`);
+        return [];
+    }
+}
 
 // ---- Usage -----------------------------------------------------------------------------
 
@@ -380,7 +395,12 @@ export const codexAdapter: AgentAdapter = {
             // Giving the SDK an environment replaces the one it would inherit, so it is the app's own plus the headers
             env: Object.keys(headerEnv).length ? codexEnv(headerEnv) : undefined,
             config: Object.keys(servers).length
-                ? { mcp_servers: servers }
+                ? {
+                      mcp_servers: servers,
+                      // Commands Codex runs must not see the header variables. This replaces the user's own
+                      // exclude list, so that list is read and kept.
+                      ...(Object.keys(headerEnv).length && { shell_environment_policy: { exclude: [...(await userShellExcludes()), HEADER_VARS] } }),
+                  }
                 : undefined,
             configOverrides: pluginOverride ? [pluginOverride] : undefined,
         });

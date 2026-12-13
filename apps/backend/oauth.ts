@@ -1,11 +1,12 @@
 import {
     auth,
+    discoverOAuthProtectedResourceMetadata,
     discoverOAuthServerInfo,
     refreshAuthorization,
     type OAuthClientProvider,
     type OAuthDiscoveryState,
 } from "@modelcontextprotocol/sdk/client/auth.js";
-import { OAuthError, ServerError, TemporarilyUnavailableError, TooManyRequestsError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { InvalidClientError, InvalidGrantError, OAuthError, ServerError, TemporarilyUnavailableError, TooManyRequestsError, UnauthorizedClientError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { lookup } from "node:dns/promises";
 import type { IntegrationConfig } from "commons/types";
@@ -69,7 +70,8 @@ async function mayFetch(url: URL, server: URL): Promise<boolean> {
     const serverLoopback = LOOPBACK.has(server.hostname);
     if (url.protocol === "http:") return serverLoopback && LOOPBACK.has(url.hostname);
     if (url.protocol !== "https:") return false;
-    if (isLocalHost(server.hostname)) return true;
+    // A server on this network (its own name may resolve to a private address) may use local services too
+    if (isLocalHost(server.hostname) || (await resolvesLocal(server.hostname))) return true;
     return !isLocalHost(url.hostname) && !(await resolvesLocal(url.hostname));
 }
 
@@ -181,8 +183,9 @@ const withExpiry = (tokens: OAuthTokens): { tokens: OAuthTokens; expiresAt?: num
 export class TemporaryAuthError extends Error {}
 
 // Refused for good (bad or revoked refresh token, unknown client) as opposed to "try again later"
-const refused = (e: unknown) =>
-    e instanceof OAuthError && !(e instanceof ServerError || e instanceof TemporarilyUnavailableError || e instanceof TooManyRequestsError);
+// Only these three errors on a 4xx answer count; access_denied, a firewall's 403 and any 5xx are temporary
+const refused = (e: unknown, status: number) =>
+    (e instanceof InvalidGrantError || e instanceof InvalidClientError || e instanceof UnauthorizedClientError) && status >= 400 && status < 500;
 
 const sameServer = (a: string | URL, b: string | URL) => new URL(a).href === new URL(b).href;
 
@@ -209,17 +212,35 @@ async function tokenFor(id: string, server: string, retried = false): Promise<st
     if (!e.expiresAt || e.expiresAt - Date.now() > 60_000) return e.tokens.access_token;
     if (!e.tokens.refresh_token || !e.client) return null;
     const sent = e.tokens.refresh_token;
-    const issuer = e.tokens.issuer;
+    const issuer = e.tokens.issuer ?? e.client.issuer; // tokens saved without an issuer: the client's says where it was registered
     // Nothing is written unless the stored refresh token is still the one that was sent: a newer
     // sign-in or refresh must not be overwritten by this one finishing late
     const again = (applied: boolean) => (applied || retried ? null : tokenFor(id, server, true));
     let fresh: OAuthTokens;
+    let status = 0; // of the last answer
     try {
-        const fetchFn = fetcherFor(remote.url);
+        const base = fetcherFor(remote.url);
+        const fetchFn: typeof base = async (...a) => {
+            const res = await base(...a);
+            status = res.status;
+            return res;
+        };
+        // The server's own metadata is read first: if it names another sign-in service, that service is not contacted at all
+        const named = await discoverOAuthProtectedResourceMetadata(remote.url, undefined, fetchFn).then((m) => m.authorization_servers ?? [], () => []);
+        if (issuer && named.length && !named.some((x) => sameServer(x, issuer))) {
+            const applied = await update(id, server, (old) => (old?.tokens?.refresh_token === sent ? { ...old, tokens: undefined, expiresAt: undefined } : KEEP));
+            return again(applied);
+        }
         const info = await discoverOAuthServerInfo(remote.url, { fetchFn });
         // The refresh token goes only to the authorization server that issued it. A server that
         // answered the metadata request with an error makes the SDK fall back to another address.
-        if (!issuer || !sameServer(info.authorizationServerUrl, issuer)) throw new TemporaryAuthError("The sign-in service isn't the one this sign-in was made with.");
+        if (!issuer || !sameServer(info.authorizationServerUrl, issuer)) {
+            // The server's own metadata loaded and names another sign-in service: this sign-in is no longer
+            // valid and the user signs in again. Without that metadata the SDK only guessed an address: try again later.
+            if (!info.resourceMetadata) throw new TemporaryAuthError("The sign-in service isn't the one this sign-in was made with.");
+            const applied = await update(id, server, (old) => (old?.tokens?.refresh_token === sent ? { ...old, tokens: undefined, expiresAt: undefined } : KEEP));
+            return again(applied);
+        }
         const resource = info.resourceMetadata?.resource;
         fresh = await refreshAuthorization(info.authorizationServerUrl, {
             metadata: info.authorizationServerMetadata,
@@ -230,7 +251,7 @@ async function tokenFor(id: string, server: string, retried = false): Promise<st
         });
     } catch (err) {
         if (err instanceof TemporaryAuthError) throw err;
-        if (!refused(err)) throw new TemporaryAuthError("The sign-in service couldn't be reached.", { cause: err });
+        if (!refused(err, status)) throw new TemporaryAuthError("The sign-in service couldn't be reached.", { cause: err });
         // Marked as dead, not forgotten: the screen keeps offering "Sign in" and runs keep naming the server
         const applied = await update(id, server, (old) => (old?.tokens?.refresh_token === sent ? { ...old, tokens: undefined, expiresAt: undefined } : KEEP));
         return again(applied);
@@ -280,15 +301,15 @@ const endSoon = (end: (m?: string) => Promise<void>, message?: string) => void s
 
 const sameUrl = (a: string, b: string) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
 
-// The last two labels of a host name, as a rough "site" (no public suffix list)
-const siteOf = (u: string) => new URL(u).hostname.split(".").slice(-2).join(".");
+const hostOf = (u: string) => new URL(u).host;
 
-// A note for the screen when the issuer, authorization page and token service are on different sites
+// A note for the screen when the issuer (as discovered and as the metadata claims it), the authorization
+// page and the token service are not all on the same host. Some real services do this, so it is a hint, not a block.
 function sitesNote(d?: OAuthDiscoveryState): string | undefined {
     const m = d?.authorizationServerMetadata;
     if (!m) return undefined;
-    const sites = new Set([String(d.authorizationServerUrl), m.authorization_endpoint, m.token_endpoint].map(siteOf));
-    return sites.size > 1 ? `This server's sign-in uses several sites (${[...sites].join(", ")}). Check that you trust all of them before you continue.` : undefined;
+    const hosts = new Set([String(d.authorizationServerUrl), m.issuer, m.authorization_endpoint, m.token_endpoint].map(hostOf));
+    return hosts.size > 1 ? `This server's sign-in uses more than one host: ${[...hosts].join(", ")}. Some services do that. Continue only if these belong to the service you are signing in to.` : undefined;
 }
 
 const NO_REGISTRATION =
