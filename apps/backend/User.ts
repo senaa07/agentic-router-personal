@@ -14,8 +14,6 @@ import {
     ListSkillsSchema,
     UpdateSessionToolsSchema,
     CreateSkillSchema,
-    CreateIntegrationSchema,
-    IntegrationIdSchema,
     UpdateSettingsSchema,
     VerifyProviderSchema,
     ListStepsSchema,
@@ -27,8 +25,6 @@ import {
     continuable,
     parseCommand,
     type AgentId,
-    type Integration,
-    type IntegrationConfig,
     type SkillInfo,
     type IncomingMessgageType,
     type Message,
@@ -37,7 +33,9 @@ import {
     type Task,
     type ToolUse,
 } from "commons/types";
-import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
+import { SessionModel, WorkspaceModel } from "db/client";
+import { handleIntegration, resolveIntegrations } from "./integrations";
+import { invalid, runningSessions } from "./shared";
 import {
     createPolicy,
     isInside,
@@ -61,49 +59,6 @@ import { buildContext, buildHandoff, dirsFor, readMemoryFiles, readSteps, ROOT }
 import { DIFF_LIMIT, dropSession, openRepo, snapshot, snapshotDiff, workingDiff } from "./history";
 import { latestChangedTask, listPaths, listSteps, previewUndo, redo, sessionState, startTask, undo, type StoredTask, type TaskRun } from "./tasks";
 
-type IntegrationDoc = {
-    _id: unknown;
-    name: string;
-    trusted: boolean;
-    config: unknown;
-};
-
-const toRunIntegration = (i: IntegrationDoc): RunIntegration => ({
-    name: i.name,
-    trusted: i.trusted,
-    config: i.config as IntegrationConfig,
-});
-
-// What the browser sees: never the env/header values, which are usually API keys
-function toClientIntegration(i: IntegrationDoc): Integration {
-    const c = i.config as IntegrationConfig;
-    return {
-        id: String(i._id),
-        name: i.name,
-        kind: c.kind,
-        trusted: i.trusted,
-        summary:
-            c.kind === "stdio"
-                ? [c.command, ...c.args].join(" ")
-                : c.kind === "plugin"
-                  ? c.path
-                  : c.url,
-        // ?? {}: records saved before the schema kept empty objects have no env/headers
-        secretKeys: Object.keys(
-            (c.kind === "stdio"
-                ? c.env
-                : c.kind === "plugin"
-                  ? {}
-                  : c.headers) ?? {},
-        ),
-    };
-}
-
-export async function listIntegrations(): Promise<Integration[]> {
-    const all = await IntegrationModel.find().sort({ createdAt: 1 });
-    return all.map(toClientIntegration);
-}
-
 // Skills the session's agent sees in its workspace, including enabled plugins' skills
 async function loadSkills(sessionId: string): Promise<SkillInfo[]> {
     const session = await SessionModel.findById(sessionId);
@@ -114,18 +69,8 @@ async function loadSkills(sessionId: string): Promise<SkillInfo[]> {
         throw new Error("This session's workspace no longer exists.");
     const adapter = getAdapter(session.agent as AgentId);
     if (!adapter.capabilities.skills) return [];
-    const integrations = await IntegrationModel.find({
-        _id: { $in: session.integrations },
-    });
-    return adapter.listCommands(
-        workspace.path,
-        integrations.map(toRunIntegration),
-    );
+    return adapter.listCommands(workspace.path, await resolveIntegrations(workspace._id));
 }
-
-// Sessions with an agent run in progress -> the controller that stops it. Shared across connections.
-// ponytail: in-memory, so it only works with a single backend process
-const runningSessions = new Map<string, AbortController>();
 
 // Workspaces where an undo or redo is working: no run may start there meanwhile
 // ponytail: in-memory, so it only works with a single backend process
@@ -182,13 +127,6 @@ const pendingApprovals = new Map<
 // For a tab that connects while a run waits: the cards it missed
 export const pendingRequests = (): OutgoingMessageType[] =>
     [...pendingApprovals.values()].map(({ sessionId, request }) => ({ type: "permission-request", payload: { sessionId, request } }));
-
-// First validation issue as a readable sentence, e.g. "Invalid add-message request: Message can't be empty"
-function invalid(type: string, error: { issues: { message: string }[] }) {
-    return new Error(
-        `Invalid ${type} request: ${error.issues[0]?.message ?? "bad payload"}`,
-    );
-}
 
 const firstLine = (s: string) => s.split("\n")[0] ?? "";
 
@@ -248,7 +186,7 @@ const inline = (s: string, max = 200) => "`" + s.replace(/\s+/g, " ").replace(/`
 // A damaged document (e.g. threads: null) counts as empty
 const plainRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-const SHARED = new Set<string>(["workspace-created", "workspace-deleted", "session-deleted", "session-renamed", "session-updated"]);
+const SHARED = new Set<string>(["integrations", "workspace-updated", "workspace-created", "workspace-deleted", "session-deleted", "session-renamed", "session-updated"]);
 
 export class User {
     public id: string;
@@ -292,7 +230,7 @@ export class User {
 
     // Results that every tab needs; the tab that asked gets its copy as the answer
     async handleIncomingMessage(msg: IncomingMessgageType): Promise<OutgoingMessageType> {
-        const r = await this.handle(msg);
+        const r = (await handleIntegration(msg, (m) => this.broadcast(m))) ?? (await this.handle(msg));
         if (r.type === "session-created") this.broadcast({ ...r, payload: { ...r.payload, fromOtherTab: true } }, this);
         else if (SHARED.has(r.type)) this.broadcast(r, this);
         return r;
@@ -476,9 +414,7 @@ export class User {
                     const added = [...original!.added, data.message === "Continue" ? "" : data.message].filter(Boolean);
                     commandPrompt += added.map((text) => `\n\nThe user added: ${text}`).join("");
                 }
-                const integrations = await IntegrationModel.find({
-                    _id: { $in: session.integrations },
-                });
+                const integrations = await resolveIntegrations(workspace._id);
                 const settings = await getSettings();
 
                 // A continued task keeps the first task's prompt, so lists don't show "Continue" over and over
@@ -570,7 +506,7 @@ export class User {
                                 ? session.skills
                                 : undefined,
                             integrations: adapter.capabilities.integrations
-                                ? integrations.map(toRunIntegration)
+                                ? integrations
                                 : [],
                             limits: {
                                 maxTurns: settings.limits.maxTurns ?? undefined,
@@ -839,15 +775,10 @@ export class User {
                 throw invalid(msg.type, error);
             }
 
-            // Drop ids of integrations that were deleted meanwhile
-            const existing = await IntegrationModel.distinct("_id", {
-                _id: { $in: data.integrations },
-            });
             const skills = [...new Set(data.skills)];
-            const integrations = existing.map(String);
             const result = await SessionModel.updateOne(
                 { _id: data.sessionId },
-                { skills, integrations },
+                { skills },
             );
             if (result.matchedCount === 0) {
                 throw new Error("Session not found. It may have been deleted.");
@@ -855,7 +786,7 @@ export class User {
 
             return {
                 type: "session-tools-updated",
-                payload: { id: data.sessionId, skills, integrations },
+                payload: { id: data.sessionId, skills },
             };
         } else if (msg.type === "create-skill") {
             const { success, data, error } = CreateSkillSchema.safeParse(
@@ -900,85 +831,6 @@ export class User {
                     sessionId: data.sessionId,
                     skills: await loadSkills(data.sessionId),
                 },
-            };
-        } else if (msg.type === "create-integration") {
-            const { success, data, error } = CreateIntegrationSchema.safeParse(
-                msg.payload,
-            );
-            if (!success) {
-                throw invalid(msg.type, error);
-            }
-
-            let config = data.config;
-            if (config.kind === "plugin") {
-                const path = resolve(config.path);
-                const info = await stat(path).catch(() => null);
-                if (!info?.isDirectory()) {
-                    throw new Error(`Plugin folder not found: ${path}`);
-                }
-                config = { ...config, path };
-            }
-            if (await IntegrationModel.exists({ name: data.name })) {
-                throw new Error(
-                    `An integration named "${data.name}" already exists.`,
-                );
-            }
-            await IntegrationModel.create({
-                name: data.name,
-                trusted: data.trusted,
-                config,
-                createdAt: new Date(),
-            });
-
-            return {
-                type: "integrations",
-                payload: { integrations: await listIntegrations() },
-            };
-        } else if (msg.type === "delete-integration") {
-            const { success, data, error } = IntegrationIdSchema.safeParse(
-                msg.payload,
-            );
-            if (!success) {
-                throw invalid(msg.type, error);
-            }
-
-            const result = await IntegrationModel.deleteOne({ _id: data.id });
-            if (result.deletedCount === 0) {
-                throw new Error(
-                    "Integration not found. It may have been deleted.",
-                );
-            }
-            await SessionModel.updateMany(
-                {},
-                { $pull: { integrations: data.id } },
-            );
-
-            return {
-                type: "integrations",
-                payload: { integrations: await listIntegrations() },
-            };
-        } else if (msg.type === "test-integration") {
-            const { success, data, error } = IntegrationIdSchema.safeParse(
-                msg.payload,
-            );
-            if (!success) {
-                throw invalid(msg.type, error);
-            }
-
-            const integration = await IntegrationModel.findById(data.id);
-            if (!integration) {
-                throw new Error(
-                    "Integration not found. It may have been deleted.",
-                );
-            }
-            // Integrations are global, so they're tested with Claude, the agent that
-            // supports them today; a per-agent test can use getAdapter(id).test() the same way
-            const result = await getAdapter("claude").test(
-                toRunIntegration(integration),
-            );
-            return {
-                type: "integration-tested",
-                payload: { id: data.id, name: integration.name, ...result },
             };
         } else if (msg.type === "update-settings") {
             const { success, data, error } = UpdateSettingsSchema.safeParse(

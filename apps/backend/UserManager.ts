@@ -1,6 +1,8 @@
 import { uuid } from "uuidv4";
 import WebSocket from "ws";
-import { listIntegrations, pendingRequests, User } from "./User";
+import { pendingRequests, User } from "./User";
+import { listIntegrations } from "./integrations";
+import { toClientWorkspace } from "./shared";
 import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Message, Workspace } from "commons/types";
 import { getAdapter, listAgents } from "./adapters";
@@ -69,23 +71,7 @@ export class UserManager {
             const workspaces = await WorkspaceModel.find();
             const sessions = await SessionModel.find();
 
-            const response: Workspace[] = workspaces.map((w) => ({
-                id: w._id.toString(),
-                name: w.name,
-                path: w.path,
-                sessions: sessions
-                    .filter((s) => s.workspace.equals(w._id))
-                    .map((s) => ({
-                        id: s._id.toString(),
-                        agent: s.agent as AgentId,
-                        name: s.name ?? undefined,
-                        messages: s.conversation as Message[],
-                        skills: s.skills,
-                        integrations: s.integrations.map(String),
-                        tasks: clientTasks(s.tasks as StoredTask[]),
-                        canRedo: !!s.redo,
-                    })),
-            }));
+            const response: Workspace[] = workspaces.map((w) => toClientWorkspace(w, sessions));
 
             user.release({ type: "init", workspaces: response });
             // A run may be waiting for an answer this tab never saw

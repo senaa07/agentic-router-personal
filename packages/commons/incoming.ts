@@ -123,8 +123,6 @@ export const UpdateSessionToolsSchema = z.object({
     sessionId: objectId,
     // Skill names to load; empty = all discovered skills (the SDK default)
     skills: z.array(z.string().min(1).max(200)).max(500),
-    // Integration ids enabled for this session
-    integrations: z.array(objectId).max(100),
 });
 
 export type UpdateSessionToolsSchemaType = z.infer<
@@ -155,22 +153,52 @@ const integrationName = z
     );
 const stringRecord = z.record(z.string().min(1), z.string());
 
+const stdioConfig = z.object({
+    kind: z.literal("stdio"),
+    command: z.string().trim().min(1, "Command is required"),
+    args: z.array(z.string()),
+    env: stringRecord,
+    // The arguments hold a secret: the browser and Cursor's file never get them
+    secretArgs: z.boolean().optional(),
+});
+const remoteConfig = z.object({
+    kind: z.enum(["http", "sse"]),
+    url: z.url("Enter a valid URL"),
+    headers: stringRecord,
+});
+
+export type PluginServer = {
+    name: string;
+    config: z.infer<typeof stdioConfig> | z.infer<typeof remoteConfig>;
+};
+
+// What is stored. A plugin's servers are flattened into the run as "<plugin>-<server>".
+export type IntegrationConfig =
+    | z.infer<typeof stdioConfig>
+    | z.infer<typeof remoteConfig>
+    | {
+          kind: "plugin";
+          path: string;
+          version: string;
+          source: string;
+          servers: PluginServer[];
+          parts: {
+              skills: string[];
+              commands: string[];
+              agents: string[];
+              hooks: boolean;
+          };
+          missing: string[];
+      };
+
+// Adding by hand: a plugin is just its folder (the rest is filled in on install)
 export const CreateIntegrationSchema = z.object({
     name: integrationName,
     // Trusted: its MCP tools run without asking, even in "Ask before edits"
     trusted: z.boolean(),
     config: z.discriminatedUnion("kind", [
-        z.object({
-            kind: z.literal("stdio"),
-            command: z.string().trim().min(1, "Command is required"),
-            args: z.array(z.string()),
-            env: stringRecord,
-        }),
-        z.object({
-            kind: z.enum(["http", "sse"]),
-            url: z.url("Enter a valid URL"),
-            headers: stringRecord,
-        }),
+        stdioConfig,
+        remoteConfig,
         z.object({
             kind: z.literal("plugin"),
             path: z.string().trim().min(1, "Plugin folder is required"),
@@ -181,13 +209,26 @@ export const CreateIntegrationSchema = z.object({
 export type CreateIntegrationSchemaType = z.infer<
     typeof CreateIntegrationSchema
 >;
-export type IntegrationConfig = CreateIntegrationSchemaType["config"];
 
 export const IntegrationIdSchema = z.object({
     id: objectId,
 });
 
 export type IntegrationIdSchemaType = z.infer<typeof IntegrationIdSchema>;
+
+// Switch an integration on or off for one project
+export const SetIntegrationSchema = z.object({
+    workspaceId: objectId,
+    id: objectId,
+    enabled: z.boolean(),
+});
+export type SetIntegrationSchemaType = z.infer<typeof SetIntegrationSchema>;
+
+export const TrustIntegrationSchema = z.object({
+    id: objectId,
+    trusted: z.boolean(),
+});
+export type TrustIntegrationSchemaType = z.infer<typeof TrustIntegrationSchema>;
 
 // API-key providers. Each agent authenticates with one (claude -> anthropic, codex -> openai)
 export const PROVIDER_IDS = ["anthropic", "openai", "cursor"] as const;
@@ -306,6 +347,14 @@ export type IncomingMessgageType =
     | {
           type: "delete-integration";
           payload: IntegrationIdSchemaType;
+      }
+    | {
+          type: "set-integration";
+          payload: SetIntegrationSchemaType;
+      }
+    | {
+          type: "trust-integration";
+          payload: TrustIntegrationSchemaType;
       }
     | {
           type: "test-integration";

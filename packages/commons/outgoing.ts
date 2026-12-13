@@ -143,13 +143,18 @@ export type OutgoingMessageType =
           payload: { integrations: Integration[] };
       }
     | {
+          // A project changed (e.g. an integration switched on or off): the whole project
+          type: "workspace-updated";
+          payload: Workspace;
+      }
+    | {
           // Reply to list-skills / create-skill
           type: "skills";
           payload: { sessionId: string; skills: SkillInfo[] };
       }
     | {
           type: "session-tools-updated";
-          payload: { id: string; skills: string[]; integrations: string[] };
+          payload: { id: string; skills: string[] };
       }
     | {
           // Sent on connect and after every update
@@ -182,6 +187,11 @@ export type Integration = {
     trusted: boolean;
     summary: string; // command line, URL or plugin folder
     secretKeys: string[];
+    // Plugins: what they contain, what is missing, their servers' names
+    parts?: { skills: string[]; commands: string[]; agents: string[]; hooks: boolean };
+    missing?: string[];
+    needsAuth?: boolean; // a remote server that needs signing in
+    servers?: string[];
 };
 
 export type PermissionRequest = {
@@ -202,6 +212,7 @@ export type Workspace = {
     id: string;
     name: string;
     path: string;
+    integrations: string[]; // switched-on Integration ids
     sessions: Session[];
 };
 
@@ -225,7 +236,6 @@ export type Session = {
     name?: string;
     messages: Message[];
     skills?: string[]; // empty/absent = all skills
-    integrations?: string[]; // enabled Integration ids
     tasks: Task[];
     canRedo: boolean;
 };

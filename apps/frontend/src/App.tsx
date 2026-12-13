@@ -127,6 +127,9 @@ export function App() {
         Partial<Record<AgentId, ModelOption[]>>
     >({});
     const [agents, setAgents] = useState<AgentInfo[]>([]);
+    const activeWorkspace = workspaces.find((w) =>
+        w.sessions.some((s) => s.id === activeSessionId),
+    );
     const activeSession = workspaces
         .flatMap((w) => w.sessions)
         .find((s) => s.id === activeSessionId);
@@ -212,13 +215,13 @@ export function App() {
                     }));
                 }
                 if (data.type === "session-tools-updated") {
-                    const { id, skills, integrations } = data.payload;
+                    const { id, skills } = data.payload;
                     setWorkspaces((workspaces) =>
                         workspaces.map((w) => ({
                             ...w,
                             sessions: w.sessions.map((s) =>
                                 s.id === id
-                                    ? { ...s, skills, integrations }
+                                    ? { ...s, skills }
                                     : s,
                             ),
                         })),
@@ -268,11 +271,17 @@ export function App() {
                     const { sessionId } = data.payload;
                     if (sessionId) endRun(sessionId);
                 }
+                if (data.type === "workspace-updated") {
+                    const updated = data.payload;
+                    setWorkspaces((workspaces) =>
+                        workspaces.map((w) => (w.id === updated.id ? updated : w)),
+                    );
+                }
                 if (data.type === "workspace-created") {
                     setWorkspaces((workspaces) =>
                         workspaces.some((w) => w.id === data.payload.id)
                             ? workspaces
-                            : [{ ...data.payload, sessions: [] }, ...workspaces],
+                            : [{ ...data.payload, integrations: [], sessions: [] }, ...workspaces],
                     );
                 }
                 if (data.type === "session-created") {
@@ -472,7 +481,7 @@ export function App() {
                                     onRequestDone={() => setSwitchRequest(null)}
                                 />
                             )}
-                            <IntegrationsDialog />
+                            <IntegrationsDialog workspace={activeWorkspace} />
                             <PromptsDialog />
                             <Button
                                 variant="ghost"
@@ -1241,7 +1250,7 @@ function SessionToolsDialog({
     session: Session | null;
     onClose: () => void;
 }) {
-    const { socket, integrations, skillLists } = useContext(AppContext);
+    const { socket, skillLists } = useContext(AppContext);
     // Keep showing the last session while the dialog animates closed
     const last = useRef(session);
     if (session) last.current = session;
@@ -1250,7 +1259,6 @@ function SessionToolsDialog({
 
     const [allSkills, setAllSkills] = useState(true);
     const [picked, setPicked] = useState<string[]>([]);
-    const [enabled, setEnabled] = useState<string[]>([]);
     const [search, setSearch] = useState("");
     const [draft, setDraft] = useState<{
         name: string;
@@ -1264,7 +1272,6 @@ function SessionToolsDialog({
         if (!session) return;
         setAllSkills(!session.skills?.length);
         setPicked(session.skills ?? []);
-        setEnabled(session.integrations ?? []);
         setSearch("");
         setDraft(null);
         send(socket, {
@@ -1512,56 +1519,6 @@ function SessionToolsDialog({
                             )}
                         </div>
 
-                        <div className="space-y-2 border-t pt-3">
-                            <span className="text-sm font-medium">
-                                MCP servers & plugins
-                            </span>
-                            {integrations.length === 0 ? (
-                                <p className="text-sm text-muted-foreground">
-                                    None yet. Add them under Integrations in the
-                                    top bar.
-                                </p>
-                            ) : (
-                                <div className="max-h-40 space-y-0.5 overflow-y-auto">
-                                    {integrations.map((i) => (
-                                        <label
-                                            key={i.id}
-                                            className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 hover:bg-accent"
-                                        >
-                                            <input
-                                                type="checkbox"
-                                                className="accent-primary"
-                                                checked={enabled.includes(i.id)}
-                                                onChange={() =>
-                                                    setEnabled((e) =>
-                                                        toggle(e, i.id),
-                                                    )
-                                                }
-                                            />
-                                            <span className="truncate text-sm">
-                                                {i.name}
-                                            </span>
-                                            <Badge variant="outline">
-                                                {i.kind === "plugin"
-                                                    ? "plugin"
-                                                    : "MCP"}
-                                            </Badge>
-                                            {i.trusted && (
-                                                <Badge variant="secondary">
-                                                    trusted
-                                                </Badge>
-                                            )}
-                                        </label>
-                                    ))}
-                                </div>
-                            )}
-                            <p className="text-xs text-muted-foreground">
-                                {shown?.agent === "codex"
-                                    ? "Codex can't ask before using an MCP tool, so only servers marked trusted are used. Plugins are Claude-only."
-                                    : "Your own ~/.claude servers, plugins and skills load too. Each enabled server starts with every run."}
-                            </p>
-                        </div>
-
                         <DialogFooter>
                             <Button variant="outline" onClick={onClose}>
                                 Cancel
@@ -1583,7 +1540,6 @@ function SessionToolsDialog({
                                                 !canFilter || allSkills
                                                     ? []
                                                     : picked,
-                                            integrations: enabled,
                                         },
                                     });
                                     if (sent) onClose();
@@ -1634,8 +1590,8 @@ function parsePairs(text: string, sep: string): Record<string, string> {
     return out;
 }
 
-// Top bar: define MCP servers and plugins once, then enable them per session
-function IntegrationsDialog() {
+// Top bar: define MCP servers and plugins once, then switch them on per project
+function IntegrationsDialog({ workspace }: { workspace?: Workspace }) {
     const { socket, integrations } = useContext(AppContext);
     const [form, setForm] = useState<IntegrationForm | null>(null);
     const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -1894,6 +1850,26 @@ function IntegrationsDialog() {
                                             </span>
                                         )}
                                     </div>
+                                    {workspace && (
+                                        <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs">
+                                            <input
+                                                type="checkbox"
+                                                className="accent-primary"
+                                                checked={workspace.integrations.includes(i.id)}
+                                                onChange={(e) =>
+                                                    send(socket, {
+                                                        type: "set-integration",
+                                                        payload: {
+                                                            workspaceId: workspace.id,
+                                                            id: i.id,
+                                                            enabled: e.target.checked,
+                                                        },
+                                                    })
+                                                }
+                                            />
+                                            Use in {workspace.name}
+                                        </label>
+                                    )}
                                     <Button
                                         variant="outline"
                                         size="sm"

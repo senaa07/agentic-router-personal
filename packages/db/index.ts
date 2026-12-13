@@ -3,6 +3,10 @@ export const Workspace = new mongoose.Schema({
     path: { type: String, required: true },
     name: { type: String, required: true },
     createdAt: { type: Date, required: true },
+    // Integrations switched on in this project
+    integrations: [{ type: mongoose.Schema.Types.ObjectId, ref: "Integration" }],
+    // Names of the entries the app wrote to .cursor/mcp.json
+    cursorServers: { type: [String], default: [] },
 });
 
 export const Session = new mongoose.Schema(
@@ -35,21 +39,22 @@ export const Session = new mongoose.Schema(
         name: { type: String, required: false },
         // Skill names to load; empty = all discovered skills
         skills: { type: [String], default: [] },
-        integrations: [
-            { type: mongoose.Schema.Types.ObjectId, ref: "Integration" },
-        ],
     },
     // Keep an empty threads object; by default Mongoose drops it
     { minimize: false },
 );
 
-// An MCP server or local plugin the user can enable per session.
+// An MCP server or local plugin the user can switch on per project.
 // config holds the SDK settings (command/args/env, url/headers, or path), incl. secrets
 export const Integration = new mongoose.Schema(
     {
         name: { type: String, required: true, unique: true },
         trusted: { type: Boolean, required: true, default: false },
         config: { type: mongoose.Schema.Types.Mixed, required: true },
+        // Sign-in state per server name (never sent to the browser)
+        auth: { type: mongoose.Schema.Types.Mixed, required: false },
+        // Values the user filled in when installing (never sent to the browser)
+        values: { type: mongoose.Schema.Types.Mixed, required: false },
         createdAt: { type: Date, required: true },
     },
     // Keep empty env/headers objects; by default Mongoose drops them on save
@@ -121,7 +126,23 @@ export async function migrate() {
             console.error(`Couldn't migrate the thread id of session ${doc._id}:`, e);
         }
     }
+    // Integrations moved from sessions to projects: each project gets every one its sessions had.
+    // $addToSet before $unset, so a run that stopped halfway can simply run again.
+    let integrated = 0;
+    for await (const doc of sessions.find({ integrations: { $exists: true } })) {
+        try {
+            const ids = Array.isArray(doc.integrations) ? doc.integrations : [];
+            if (ids.length) {
+                const r = await WorkspaceModel.collection.updateOne({ _id: doc.workspace }, { $addToSet: { integrations: { $each: ids } } });
+                integrated += r.modifiedCount;
+            }
+            await sessions.updateOne({ _id: doc._id }, { $unset: { integrations: "" } });
+        } catch (e) {
+            console.error(`Couldn't move the integrations of session ${doc._id} to its project:`, e);
+        }
+    }
     return {
+        integrated,
         renamedSessionIds: renamed.modifiedCount,
         agentSet: agentSet.modifiedCount,
         threaded,
