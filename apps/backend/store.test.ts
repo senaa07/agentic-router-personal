@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { openRepo, snapshot, diff } from "./history";
 import { appendStep, readSteps, writeCheckpoint, planUndo, buildHandoff, buildContext, type StepLine } from "./store";
 import { continuable, parseCommand, type Task } from "commons/types";
+import { originAllowed } from "./origin";
 
 let dir: string;
 beforeEach(async () => {
@@ -160,4 +161,18 @@ test("parseCommand matches only our commands", () => {
     expect(parseCommand("/planning")).toBeNull();
     expect(parseCommand("/init")).toBeNull();
     expect(parseCommand("say /stop")).toBeNull();
+});
+
+test("originAllowed accepts only whole app origins", () => {
+    const ok = (o?: string, env?: string) => originAllowed(o, env ?? "");
+    expect(ok("http://localhost:3000")).toBe(true);
+    expect(ok("http://127.0.0.1:3000")).toBe(true);
+    expect(ok(undefined)).toBe(false);
+    expect(ok("http://localhost:3000.evil.com")).toBe(false);
+    expect(ok("https://localhost:3000")).toBe(false);
+    expect(ok("http://localhost:3001")).toBe(false);
+    expect(ok("null")).toBe(false);
+    // APP_ORIGINS replaces the defaults
+    expect(ok("http://app.test", "http://app.test, http://b.test")).toBe(true);
+    expect(ok("http://localhost:3000", "http://app.test")).toBe(false);
 });
