@@ -248,9 +248,13 @@ export class User {
     }
 
     // The socket closed. With no tab left nobody can answer a card, so deny them rather than leave runs paused forever.
+    // ponytail: after a grace period, so a reload (old socket closes, new one connects) keeps its cards: 30 seconds
     close() {
         connected.delete(this);
-        if (!connected.size) for (const p of [...pendingApprovals.values()]) p.answer(false);
+        if (connected.size) return;
+        setTimeout(() => {
+            if (!connected.size) for (const p of [...pendingApprovals.values()]) p.answer(false);
+        }, 30_000).unref();
     }
 
     // To every open tab; `except` gets the same message as the answer to its own request
