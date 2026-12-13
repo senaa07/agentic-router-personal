@@ -215,7 +215,7 @@ const planPrompt = (task: string) =>
 const REVIEW_PROMPT =
     "Review these uncommitted changes. Change no files. Report real problems only: bugs, security, data loss, broken behavior. For each: file and line, what goes wrong, and a fix, most serious first. Read surrounding files when you need context. If you find nothing, say so.";
 
-function reviewPrompt(focus: string, found: { diff: string; files: string[]; leftOut?: string[] }): string {
+function reviewPrompt(focus: string, found: { diff: string; files: string[]; leftOut?: string[]; unreadable?: string[] }): string {
     const big = found.diff.length > DIFF_LIMIT;
     // ponytail: 300 names at most; the agent can list the rest itself
     const list = `${found.files.slice(0, 300).join("\n")}${found.files.length > 300 ? `\nand ${found.files.length - 300} more` : ""}`;
@@ -224,7 +224,8 @@ function reviewPrompt(focus: string, found: { diff: string; files: string[]; lef
         (focus ? `\n\nFocus on: ${focus}` : "") +
         "\n\n" +
         (big ? `The diff is too large to include. Read these files:\n${list}` : found.diff.trim() ? found.diff : `The changes have no text diff. Changed files:\n${list}`) +
-        (found.leftOut ?? []).map((f) => `\nLeft out because it was renamed from an environment file: ${f}`).join("")
+        (found.leftOut ?? []).map((f) => `\nLeft out because it was renamed from an environment file: ${f}`).join("") +
+        (found.unreadable ?? []).map((f) => `\nLeft out because it couldn't be read: ${f}`).join("")
     );
 }
 
@@ -1078,7 +1079,7 @@ export class User {
     // The diff for /code-review: the project's uncommitted changes, or without git this session's changes since its first task
     private async reviewDiff(session: { tasks: unknown[]; _id: unknown }, workspace: { _id: unknown; name: string; path: string }) {
         const found = await workingDiff(workspace.path);
-        if (found) return found.diff.trim() || found.files.length || found.leftOut.length ? found : null;
+        if (found) return found.diff.trim() || found.files.length || found.leftOut.length || found.unreadable.length ? found : null;
         const base = (session.tasks as StoredTask[])[0]?.base;
         if (!base) return null;
         const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, String(session._id));

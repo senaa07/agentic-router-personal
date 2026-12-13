@@ -31,6 +31,10 @@ export async function appendStep(sessionDir: string, task: Task, step: StepLine)
 
 export async function readSteps(sessionDir: string, task: Task): Promise<StepLine[]> {
     const path = base(sessionDir, task) + ".jsonl";
+    // O_NOFOLLOW below covers only the last part of the path: the session and agent folders must not be symlinks either
+    for (const dir of [sessionDir, join(sessionDir, task.agent)]) {
+        if ((await lstat(dir).catch(() => null))?.isSymbolicLink()) throw new Error("A step log folder is a symlink");
+    }
     // O_NOFOLLOW: a symlinked log is not read; any error but "no such file" throws, so a caller can say the list is incomplete
     const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW).catch((e) => {
         if (e?.code === "ENOENT") return null;
