@@ -289,6 +289,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import mongoose from "mongoose";
 import { IntegrationModel } from "db/client";
+import { accessToken } from "./oauth";
 import { codexPluginOverride, fillServer, installPlugin, removePlugin } from "./plugins";
 
 const sandbox = mkdtempSync(join(tmpdir(), "ar-plugins-"));
@@ -417,4 +418,43 @@ test("plugin fix round 1: a nested default is never passed on, links can't multi
     }
     await expect(installPlugin({ path: chain }, "h3")).rejects.toThrow("more than 5000");
     await expect(installPlugin({ name: "g", source: { source: "url", url: "https://github.com/a/b", sha: "abc1234" } } as never, "g")).rejects.toThrow("full commit id");
+});
+
+test("sign-in: parallel callers share one refresh, which a single-use refresh token allows, and the rotated token is saved", async () => {
+    let refreshes = 0;
+    let valid = "r1";
+    const server: ReturnType<typeof Bun.serve> = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        async fetch(req): Promise<Response> {
+            const u = new URL(req.url);
+            const base: string = `http://127.0.0.1:${server.port}`;
+            if (u.pathname.startsWith("/.well-known/oauth-protected-resource")) return Response.json({ resource: `${base}/mcp`, authorization_servers: [base] });
+            if (u.pathname.startsWith("/.well-known/oauth-authorization-server"))
+                return Response.json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, response_types_supported: ["code"], code_challenge_methods_supported: ["S256"] });
+            if (u.pathname === "/token") {
+                refreshes++;
+                await Bun.sleep(100);
+                const sent = new URLSearchParams(await req.text()).get("refresh_token");
+                if (sent !== valid) return Response.json({ error: "invalid_grant" }, { status: 400 });
+                valid = "r2";
+                return Response.json({ access_token: "a2", token_type: "Bearer", expires_in: 3600, refresh_token: "r2" });
+            }
+            return new Response("no", { status: 404 });
+        },
+    });
+    const url = `http://127.0.0.1:${server.port}/mcp`;
+    const doc = await IntegrationModel.create({
+        name: "oauth-t",
+        trusted: false,
+        createdAt: new Date(),
+        config: { kind: "http", url, headers: {} },
+        auth: { "": { url, client: { client_id: "c" }, tokens: { access_token: "a1", token_type: "Bearer", refresh_token: "r1" }, expiresAt: Date.now() + 1000 } },
+    });
+    const got = await Promise.all([accessToken(String(doc._id), ""), accessToken(String(doc._id), ""), accessToken(String(doc._id), "")]);
+    expect(got).toEqual(["a2", "a2", "a2"]);
+    expect(refreshes).toBe(1);
+    const saved = (await IntegrationModel.findById(doc._id))!.auth as Record<string, { tokens: { refresh_token: string } }>;
+    expect(saved[""]!.tokens.refresh_token).toBe("r2");
+    await server.stop(true);
 });

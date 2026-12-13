@@ -173,6 +173,16 @@ export type OutgoingMessageType =
               | { tab: "plugins"; plugins: MarketplacePlugin[] };
       }
     | {
+          // The page to open to sign in; never holds a token
+          type: "sign-in-url";
+          payload: { id: string; server: string; url: string };
+      }
+    | {
+          // How a sign-in ended, for the tab that asked (every tab gets the new integrations list)
+          type: "sign-in-finished";
+          payload: { id: string; server: string; ok: boolean; message?: string };
+      }
+    | {
           type: "integration-tested";
           payload: {
               id: string;

@@ -17,6 +17,7 @@
     "apps/backend": {
       "name": "backend",
       "dependencies": {
+        "@modelcontextprotocol/sdk": "^1.31.0",
         "@openai/codex-sdk": "^0.160.0",
         "@types/mongoose": "^5.11.97",
         "@types/ws": "^8.18.1",

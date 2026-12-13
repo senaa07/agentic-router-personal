@@ -223,6 +223,13 @@ export const IntegrationIdSchema = z.object({
 
 export type IntegrationIdSchemaType = z.infer<typeof IntegrationIdSchema>;
 
+// Sign in to / out of a remote server. server: a plugin's server name; omitted = the integration itself
+export const SignInSchema = z.object({
+    id: objectId,
+    server: integrationName.optional(),
+});
+export type SignInSchemaType = z.infer<typeof SignInSchema>;
+
 // Switch an integration on or off for one project
 export const SetIntegrationSchema = z.object({
     workspaceId: objectId,
@@ -399,6 +406,8 @@ export type IncomingMessgageType =
           type: "trust-integration";
           payload: TrustIntegrationSchemaType;
       }
+    | { type: "sign-in"; payload: SignInSchemaType }
+    | { type: "sign-out"; payload: SignInSchemaType }
     | {
           type: "test-integration";
           payload: IntegrationIdSchemaType;

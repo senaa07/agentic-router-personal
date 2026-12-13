@@ -34,7 +34,7 @@ import {
     type ToolUse,
 } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
-import { handleIntegration, resolveIntegrations } from "./integrations";
+import { handleIntegration, resolveIntegrations, resolveRun, skippedNote } from "./integrations";
 import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
 import {
     createPolicy,
@@ -226,7 +226,7 @@ export class User {
 
     // Results that every tab needs; the tab that asked gets its copy as the answer
     async handleIncomingMessage(msg: IncomingMessgageType): Promise<OutgoingMessageType> {
-        const r = (await handleIntegration(msg, (m) => this.broadcast(m))) ?? (await this.handle(msg));
+        const r = (await handleIntegration(msg, (m) => this.broadcast(m), (m) => void this.sendMessage(m))) ?? (await this.handle(msg));
         if (r.type === "session-created") this.broadcast({ ...r, payload: { ...r.payload, fromOtherTab: true } }, this);
         else if (SHARED.has(r.type)) this.broadcast(r, this);
         return r;
@@ -410,7 +410,7 @@ export class User {
                     const added = [...original!.added, data.message === "Continue" ? "" : data.message].filter(Boolean);
                     commandPrompt += added.map((text) => `\n\nThe user added: ${text}`).join("");
                 }
-                const integrations = await resolveIntegrations(workspace._id);
+                const { integrations, skipped } = await resolveRun(workspace._id);
                 const settings = await getSettings();
 
                 // A continued task keeps the first task's prompt, so lists don't show "Continue" over and over
@@ -504,6 +504,7 @@ export class User {
                             integrations: adapter.capabilities.integrations
                                 ? integrations
                                 : [],
+                            note: adapter.capabilities.integrations ? skippedNote(skipped) : "",
                             limits: {
                                 maxTurns: settings.limits.maxTurns ?? undefined,
                                 maxBudgetUsd:
@@ -1184,6 +1185,7 @@ export class User {
             mode: EditMode;
             skills?: string[];
             integrations: RunIntegration[];
+            note?: string; // servers left out for lack of a sign-in; shown at the start of the reply
             limits: { maxTurns?: number; maxBudgetUsd?: number };
             context?: string;
             memoryDir: string; // canonical
@@ -1217,14 +1219,25 @@ export class User {
                 this.askUser(sessionId, call, signal, controller.signal),
         });
 
+        const { note, ...ctxOpts } = opts;
+        const onText = (text: string) => {
+            if (controller.signal.aborted) return; // nothing more shows after Stop
+            streamed += text;
+            this.sendMessage({
+                type: "text-delta",
+                payload: { sessionId, text },
+            });
+        };
         let result: RunResult;
         try {
+            // Servers left out for lack of a sign-in: said the same way for every agent
+            if (note) onText(note);
             // Stop pressed before the agent started: don't start it
             if (!controller.signal.aborted) opts.started.value = true;
             result = controller.signal.aborted
                 ? { type: "stopped", message: "" }
                 : await adapter.run({
-                ...opts,
+                ...ctxOpts,
                 cwd: root,
                 signal: controller.signal,
                 sessionDir: run.dirs.session,
@@ -1237,14 +1250,7 @@ export class User {
                         console.error("Couldn't save the thread id:", e),
                     );
                 },
-                onText: (text) => {
-                    if (controller.signal.aborted) return; // nothing more shows after Stop
-                    streamed += text;
-                    this.sendMessage({
-                        type: "text-delta",
-                        payload: { sessionId, text },
-                    });
-                },
+                onText,
                 onToolUse: (tool) => {
                     tools.push(tool);
                     this.sendMessage({

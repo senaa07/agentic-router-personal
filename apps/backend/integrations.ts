@@ -8,6 +8,7 @@ import {
     IntegrationIdSchema,
     integrationName,
     SetIntegrationSchema,
+    SignInSchema,
     SetPluginValuesSchema,
     TrustIntegrationSchema,
     type Integration,
@@ -19,11 +20,13 @@ import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter, type RunIntegration } from "./adapters";
 import { buildConfig, fetchServer, listPlugins, runtimeOf, searchPlugins, searchServers } from "./catalog";
 import { fillServer, installPlugin, placeholders, pluginName, removePlugin, type PluginConfig } from "./plugins";
+import { accessToken, cancelSignIn, hasManualAuth, signedIn, signOut, startSignIn, TemporaryAuthError } from "./oauth";
 import { quoteArg, show } from "./registryConfig";
 import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
 
 type IntegrationDoc = {
     _id: unknown;
+    auth?: unknown; // sign-in state, never sent to the browser
     name: string;
     trusted: boolean;
     config: unknown;
@@ -116,14 +119,39 @@ export async function upgradePlugins() {
     for (const doc of await IntegrationModel.find()) if (isLegacy(doc.config as IntegrationConfig)) await upgradeLegacy(doc);
 }
 
+// A remote server with a stored sign-in gets "Authorization: Bearer <token>"; one the user gave an
+// Authorization header by hand is left as it is. null = no token can be had, with the reason for the note.
+async function withSignIn(doc: IntegrationDoc, server: string, run: RunIntegration): Promise<{ run: RunIntegration } | { note: string }> {
+    const c = run.config;
+    if (c.kind === "stdio" || c.kind === "plugin" || hasManualAuth(c.headers) || !signedIn(doc, server)) return { run };
+    try {
+        const token = await accessToken(String(doc._id), server);
+        if (!token) return { note: `${run.name} (sign in again)` };
+        return { run: { ...run, config: { ...c, headers: { ...c.headers, Authorization: `Bearer ${token}` } } } };
+    } catch (e) {
+        if (!(e instanceof TemporaryAuthError)) throw e;
+        console.error(`Sign-in refresh for "${run.name}" failed: ${errorKind(e.cause ?? e)}`);
+        return { note: `${run.name} (its sign-in service couldn't be reached)` };
+    }
+}
+
+export const skippedNote = (names: string[]) => (names.length ? `_Left out MCP servers that need a sign-in: ${names.join(", ")}._\n\n` : "");
+
 // What a run gets for a project: its switched-on integrations, a plugin as its own entry
 // plus its servers as "<plugin>-<server>" (trusted together with the plugin). A server still
-// missing a value is left out, and so is a plugin that couldn't be installed; neither stops the run.
-export async function resolveIntegrations(workspaceId: unknown): Promise<RunIntegration[]> {
+// missing a value or a sign-in is left out (named in `skipped`), and so is a plugin that
+// couldn't be installed; none of these stops the run.
+export async function resolveRun(workspaceId: unknown): Promise<{ integrations: RunIntegration[]; skipped: string[] }> {
     const workspace = await WorkspaceModel.findById(workspaceId).select("integrations");
-    if (!workspace?.integrations.length) return [];
+    if (!workspace?.integrations.length) return { integrations: [], skipped: [] };
     const docs = await IntegrationModel.find({ _id: { $in: workspace.integrations } }).sort({ createdAt: 1 });
     const runs: RunIntegration[] = [];
+    const skipped: string[] = [];
+    const add = async (doc: IntegrationDoc, server: string, run: RunIntegration) => {
+        const r = await withSignIn(doc, server, run);
+        if ("run" in r) runs.push(r.run);
+        else skipped.push(r.note);
+    };
     for (const doc of docs) {
         let run = toRunIntegration(doc);
         if (isLegacy(doc.config as IntegrationConfig)) {
@@ -131,13 +159,16 @@ export async function resolveIntegrations(workspaceId: unknown): Promise<RunInte
             if (!upgraded) continue;
             run = toRunIntegration({ ...doc.toObject(), config: upgraded });
         }
-        runs.push(run);
         const plugin = run.config as PluginConfig;
-        if (plugin.kind !== "plugin") continue;
+        if (plugin.kind !== "plugin") {
+            await add(doc, "", run);
+            continue;
+        }
+        runs.push(run);
         const values = valuesOf(doc);
         for (const s of plugin.servers) {
             const config = fillServer(s.config, values);
-            if (config) runs.push({ name: runName(doc.name, s.name), trusted: doc.trusted, config });
+            if (config) await add(doc, s.name, { name: runName(doc.name, s.name), trusted: doc.trusted, config });
         }
     }
     // Backstop: a trusted plugin's server must never run under an untrusted entry's name (or the other way round)
@@ -147,8 +178,10 @@ export async function resolveIntegrations(workspaceId: unknown): Promise<RunInte
         if (seen.has(k)) throw new Error(`"${r.name}" and "${seen.get(k)}" would run under the same server name. Switch off or remove one of them.`);
         seen.set(k, r.name);
     }
-    return runs;
+    return { integrations: runs, skipped };
 }
+
+export const resolveIntegrations = async (workspaceId: unknown) => (await resolveRun(workspaceId)).integrations;
 
 // A URL with a secret in it shows its origin only, or nothing if the secret is in the host part
 function remoteSummary(c: Extract<IntegrationConfig, { kind: "http" | "sse" }>) {
@@ -168,6 +201,14 @@ function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
     queue = r.catch(() => {});
     return r;
 }
+
+// How each remote server's last connection test went ("needs-auth" or a 401 = it wants a sign-in)
+// ponytail: in-memory, so it only works with a single backend process and is empty after a restart
+const lastTest = new Map<string, { status: string; error?: string }>();
+const wantsSignIn = (id: string) => {
+    const t = lastTest.get(id);
+    return !!t && (t.status === "needs-auth" || /\b401\b/.test(t.error ?? ""));
+};
 
 // What the browser sees: never the env/header values, which are usually API keys
 function toClientIntegration(i: IntegrationDoc): Integration {
@@ -189,6 +230,7 @@ function toClientIntegration(i: IntegrationDoc): Integration {
         summary: c.kind === "stdio" ? (c.secretArgs ? show(c.command) : [c.command, ...c.args].map(quoteArg).join(" ")) : remoteSummary(c),
         // ?? {}: records saved before the schema kept empty objects have no env/headers
         secretKeys: Object.keys((c.kind === "stdio" ? c.env : c.headers) ?? {}),
+        ...(c.kind === "stdio" ? {} : { needsAuth: !hasManualAuth(c.headers) && wantsSignIn(base.id) && !signedIn(i, "") }),
     };
 }
 
@@ -240,11 +282,35 @@ function storePlugin(entry: Parameters<typeof installPlugin>[0], name: string, t
 
 const NOT_FOUND = "Integration not found. It may have been deleted.";
 
+// A connection test with the stored sign-in; remote servers' results are kept for needsAuth
+async function testIntegration(doc: IntegrationDoc & { name: string }) {
+    const run = toRunIntegration(doc);
+    const r = await withSignIn(doc, "", run);
+    const result =
+        "run" in r
+            ? await getAdapter("claude").test(r.run)
+            : { ok: false, status: "needs-auth", error: "The stored sign-in can't be used. Sign in again." };
+    if (run.config.kind === "http" || run.config.kind === "sse") lastTest.set(String(doc._id), result);
+    return result;
+}
+
+// A remote server added without a key is tried once, so the screen can offer "Sign in" if it answers 401
+function testInBackground(id: unknown, announce: (m: OutgoingMessageType) => void) {
+    void (async () => {
+        const doc = await IntegrationModel.findById(id);
+        const c = doc && withDefaults(doc.config);
+        if (!doc || !c || c.kind === "stdio" || c.kind === "plugin" || Object.keys(c.headers ?? {}).length) return;
+        await testIntegration(doc);
+        announce({ type: "integrations", payload: { integrations: await listIntegrations() } });
+    })().catch((e) => console.error(`Background test failed: ${errorKind(e)}`));
+}
+
 // The integration messages. null = not one of them. `announce` sends to every open tab,
 // including the one that asked; the returned message is that tab's answer (others get it too, see SHARED).
 export async function handleIntegration(
     msg: IncomingMessgageType,
     announce: (m: OutgoingMessageType) => void,
+    reply: (m: OutgoingMessageType) => void = announce, // to the tab that asked
 ): Promise<OutgoingMessageType | null> {
     const list = async (): Promise<OutgoingMessageType> => ({
         type: "integrations",
@@ -277,11 +343,17 @@ export async function handleIntegration(
             const affected = await switchedOn(data.id);
             await WorkspaceModel.updateMany({ _id: { $in: affected } }, { $pull: { integrations: data.id } });
             const doc = await IntegrationModel.findById(data.id).select("name config");
-            const result = await IntegrationModel.deleteOne({ _id: data.id });
-            if (result.deletedCount === 0) throw new Error(NOT_FOUND);
+            // Entry and files go in the same turn of the queue: an install waiting ahead of this
+            // can't have its files removed by this uninstall (and the reverse). Entry first, then
+            // the files, so a failure leaves files, never an entry without them.
+            const isPlugin = (doc?.config as IntegrationConfig | undefined)?.kind === "plugin";
+            await oneAtATime(async () => {
+                const result = await IntegrationModel.deleteOne({ _id: data.id });
+                if (result.deletedCount === 0) throw new Error(NOT_FOUND);
+                if (isPlugin) await removePlugin(doc!.name);
+            });
             for (const id of affected) announce(await integrationsOf(id));
-            // Files go after the entry is gone: a failure here leaves files, never an entry without them
-            if ((doc?.config as IntegrationConfig | undefined)?.kind === "plugin") await oneAtATime(() => removePlugin(doc!.name));
+            await cancelSignIn(data.id, "The integration was removed, so the sign-in was cancelled.");
             return list();
         });
     }
@@ -299,6 +371,7 @@ export async function handleIntegration(
                 { _id: data.workspaceId },
                 data.enabled ? { $addToSet: { integrations: data.id } } : { $pull: { integrations: data.id } },
             );
+            if (data.enabled) testInBackground(data.id, announce);
             return integrationsOf(data.workspaceId);
         });
     }
@@ -314,15 +387,31 @@ export async function handleIntegration(
         });
     }
 
+    if (msg.type === "sign-in" || msg.type === "sign-out") {
+        const { success, data, error } = SignInSchema.safeParse(msg.payload);
+        if (!success) throw invalid(msg.type, error);
+        const server = data.server ?? "";
+        if (!(await IntegrationModel.exists({ _id: data.id }))) throw new Error(NOT_FOUND);
+        if (msg.type === "sign-out") {
+            await signOut(data.id, server);
+            lastTest.delete(data.id);
+            return list();
+        }
+        const { url } = await startSignIn(data.id, server, (r) => {
+            reply({ type: "sign-in-finished", payload: { id: data.id, server, ok: r.ok, message: r.message } });
+            list().then(announce, (e) => console.error(`Couldn't send the integrations: ${errorKind(e)}`));
+        });
+        return { type: "sign-in-url", payload: { id: data.id, server, url } };
+    }
+
     if (msg.type === "test-integration") {
         const { success, data, error } = IntegrationIdSchema.safeParse(msg.payload);
         if (!success) throw invalid(msg.type, error);
 
         const integration = await IntegrationModel.findById(data.id);
         if (!integration) throw new Error(NOT_FOUND);
-        // Tested with Claude, the agent that supports integrations today; a per-agent test
-        // can use getAdapter(id).test() the same way
-        const result = await getAdapter("claude").test(toRunIntegration(integration));
+        // Tested with Claude, the agent that supports integrations today
+        const result = await testIntegration(integration);
         return { type: "integration-tested", payload: { id: data.id, name: integration.name, ...result } };
     }
 
@@ -351,7 +440,7 @@ export async function handleIntegration(
             });
         const workspaceId = data.workspaceId;
         if (!workspaceId) {
-            await create();
+            testInBackground((await create())._id, announce);
             return list();
         }
         return holdProjects(async () => [workspaceId], "installing a server", async () => {
@@ -359,6 +448,7 @@ export async function handleIntegration(
             try {
                 await WorkspaceModel.updateOne({ _id: workspaceId }, { $addToSet: { integrations: String(doc._id) } });
                 announce(await integrationsOf(workspaceId));
+                testInBackground(doc._id, announce);
             } catch (e) {
                 // No half-done install: no entry, no switch. Each step on its own, and the original error is the one reported
                 const undo = [
@@ -395,9 +485,11 @@ export async function handleIntegration(
             } catch (e) {
                 // No half-done install: no entry, no switch, no files
                 const undo = [
-                    IntegrationModel.deleteOne({ _id: doc._id }),
                     WorkspaceModel.updateOne({ _id: workspaceId }, { $pull: { integrations: String(doc._id) } }),
-                    oneAtATime(() => removePlugin(label)),
+                    oneAtATime(async () => {
+                        await IntegrationModel.deleteOne({ _id: doc._id });
+                        await removePlugin(label);
+                    }),
                 ];
                 for (const r of await Promise.allSettled(undo)) if (r.status === "rejected") console.error(`install-plugin rollback failed: ${errorKind(r.reason)}`);
                 throw e;
