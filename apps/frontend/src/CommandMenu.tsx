@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 import { COMMANDS, continuable, parseCommand } from "commons/types";
 import type { AgentId, AgentInfo, OutgoingMessageType, Session } from "commons/types";
 import { cn } from "@/lib/utils";
-import { continueTask, previewUndo, redoSession, send, type RunOptions } from "./TaskPanel";
+import { continueTask, lastComposerText, previewUndo, redoSession, send, type RunOptions } from "./TaskPanel";
 
 type Command = (typeof COMMANDS)[number];
 export const COMMAND_LIST_ID = "command-list";
@@ -99,13 +99,12 @@ export function useNotice(socket: WebSocket | null) {
 
 // A send the server refused because the provider changed in another tab: the text goes back in the composer, if it is still empty
 export function useRestoreRefused(socket: WebSocket | null, setText: (f: (text: string) => string) => void) {
-    const sent = useRef("");
     useEffect(() => {
         if (!socket) return;
         const onMessage = (event: MessageEvent) => {
             try {
                 const data: OutgoingMessageType = JSON.parse(event.data);
-                if (data.type === "error" && data.payload.code === "agent-changed") setText((t) => t || sent.current);
+                if (data.type === "error" && data.payload.code === "agent-changed") setText((t) => t || lastComposerText.current);
             } catch {
                 // App already reports it
             }
@@ -113,7 +112,7 @@ export function useRestoreRefused(socket: WebSocket | null, setText: (f: (text: 
         socket.addEventListener("message", onMessage);
         return () => socket.removeEventListener("message", onMessage);
     }, [socket]);
-    return (text: string) => void (sent.current = text);
+    return (text: string) => void (lastComposerText.current = text);
 }
 
 // Sends what a typed command asks for. Returns true if the text was handled (the input is cleared); false keeps it for the user to fix.

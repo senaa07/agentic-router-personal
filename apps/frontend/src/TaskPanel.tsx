@@ -26,7 +26,11 @@ import {
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 // Same as App.tsx's send; App imports this file, so it can't be shared from there
+// The last text the composer sent, so a refused send can put it back. A message sent from anywhere else (a button, a command) clears it.
+export const lastComposerText = { current: "" };
+
 export function send(socket: WebSocket | null, msg: IncomingMessgageType): boolean {
+    if (msg.type === "add-message") lastComposerText.current = "";
     if (socket?.readyState !== WebSocket.OPEN) {
         toast.error("Not connected to the server. Try again once it reconnects.");
         return false;

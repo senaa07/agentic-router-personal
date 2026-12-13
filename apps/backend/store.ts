@@ -30,10 +30,17 @@ export async function appendStep(sessionDir: string, task: Task, step: StepLine)
 }
 
 export async function readSteps(sessionDir: string, task: Task): Promise<StepLine[]> {
-    const file = Bun.file(base(sessionDir, task) + ".jsonl");
-    if (!(await file.exists())) return [];
+    const path = base(sessionDir, task) + ".jsonl";
+    // O_NOFOLLOW: a symlinked log is not read; any error but "no such file" throws, so a caller can say the list is incomplete
+    const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW).catch((e) => {
+        if (e?.code === "ENOENT") return null;
+        throw e;
+    });
+    if (!fh) return [];
+    const text = await fh.readFile("utf8").finally(() => fh.close());
+    const file = { name: path };
     const steps: StepLine[] = [];
-    const lines = (await file.text()).split("\n");
+    const lines = text.split("\n");
     let warned = false;
     lines.forEach((line, i) => {
         if (!line) return;

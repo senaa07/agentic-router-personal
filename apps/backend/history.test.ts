@@ -316,12 +316,36 @@ test("workingDiff shows tracked and new files, leaves .env files out, and is nul
     await userGit("add", "-A");
     await userGit("commit", "-qm", "tracked env file");
     await write("conf/.Env.prod", "SECRET=3\n"); // a tracked change must stay out too
+    // A clean filter must not run (it would write the marker), even a required one; a submodule's .env stays out even with diff.submodule=diff
+    const marker = join(root, "filter-ran");
+    await write(".gitattributes", "*.dat filter=probe\n");
+    await write("k.dat", "v1\n");
+    await userGit("config", "filter.probe.clean", `touch ${marker} && cat`);
+    await userGit("config", "filter.probe.required", "true");
+    await userGit("config", "diff.submodule", "diff");
+    const sub = join(root, "sub");
+    await mkdir(sub);
+    await Bun.spawn(["git", "init", "-q", "."], { cwd: sub }).exited;
+    await Bun.write(join(sub, ".env"), "SUBSECRET=1\n");
+    await Bun.write(join(sub, "s.txt"), "s\n");
+    await Bun.spawn(["git", "add", "-f", "-A"], { cwd: sub }).exited;
+    await Bun.spawn(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "s"], { cwd: sub }).exited;
+    await userGit("-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sm");
+    await userGit("add", "-A");
+    await userGit("commit", "-qm", "more");
+    await rm(marker, { force: true }); // the commit above may have run the filter
     await write("a.txt", "two\n");
+    await write("k.dat", "v2\n");
+    await Bun.write(join(project, "sm/.env"), "SUBSECRET=2\n");
+    await Bun.write(join(project, "sm/s.txt"), "changed\n");
     await write("new.txt", "fresh\n");
     await write(".env.local", "SECRET=1\n");
     await write("sub/.ENV", "SECRET=2\n");
     const d = (await workingDiff(project))!;
-    expect(d.files.sort()).toEqual(["a.txt", "new.txt"]);
+    expect(existsSync(marker)).toBe(false);
+    expect(d.diff).not.toContain("SUBSECRET");
+    expect(d.diff).not.toContain("changed");
+    expect(d.files.sort()).toEqual(["a.txt", "k.dat", "new.txt"]);
     expect(d.diff).toContain("+two");
     expect(d.diff).toContain("+fresh");
     expect(d.diff).not.toContain("SECRET");

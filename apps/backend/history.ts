@@ -279,8 +279,10 @@ const isEnvPath = (p: string) => p.split("/").some((part) => /^\.env/i.test(part
 const ENV_EXCLUDE = [":(exclude,icase,glob)**/.env*", ":(exclude,icase,glob)**/.env*/**"];
 
 // Runs a command and reads at most `cap`+1 characters of its output, then kills it, so a huge diff can't fill memory.
-async function capped(cmd: string[], cwd: string, env: Record<string, string>, cap: number) {
-    const proc = Bun.spawn(cmd, { env, cwd, stdout: "pipe", stderr: "ignore", stdin: "ignore" });
+// A failure (an exit code not in `ok`) throws git's own message, unless we cut the output ourselves; ok null = any code.
+async function capped(cmd: string[], cwd: string, env: Record<string, string>, cap: number, ok: number[] | null = [0]) {
+    const proc = Bun.spawn(cmd, { env, cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+    const err = new Response(proc.stderr).text();
     const decoder = new TextDecoder();
     let out = "";
     let cut = false;
@@ -293,18 +295,50 @@ async function capped(cmd: string[], cwd: string, env: Record<string, string>, c
         }
     }
     await proc.exited;
-    return { out, cut, code: proc.exitCode };
+    const code = proc.exitCode;
+    if (!cut && ok && !ok.includes(code ?? -1)) throw new Error(`git ${cmd.find((a) => !a.startsWith("-") && a !== "git" && a !== "core.fsmonitor=false")} failed: ${(await err).trim().slice(0, 300) || `exit ${code}`}`);
+    return { out, cut, code };
 }
 
 // The project's uncommitted changes (staged, unstaged and new files) for a review; null if it isn't a git repo or has no commit.
-// Read-only: explicit argument arrays, no shell, no optional index refresh, and none of the repo's external diff or textconv programs.
-export async function workingDiff(path: string): Promise<{ diff: string; files: string[] } | null> {
+// Read-only: explicit argument arrays, no shell, no optional index refresh, and none of the repo's external diff, textconv or filter programs.
+// leftOut: staged renames of an .env* file; the new name isn't shown.
+export async function workingDiff(path: string): Promise<{ diff: string; files: string[]; leftOut: string[] } | null> {
     if (!Bun.which("git")) return null;
     const env: Record<string, string> = { GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("GIT_")) env[k] = v;
-    const git = (args: string[], cap: number) => capped(["git", "-c", "core.fsmonitor=false", ...args], path, env, cap);
-    if ((await git(["rev-parse", "--verify", "-q", "HEAD"], 1000)).code !== 0) return null;
-    const tracked = ["--no-ext-diff", "--no-textconv", "--relative", "HEAD", "--", ".", ...ENV_EXCLUDE];
+    const cmd = (args: string[]) => ["git", "-c", "core.fsmonitor=false", ...args];
+    if ((await capped(cmd(["rev-parse", "--verify", "-q", "HEAD"]), path, env, 1000, null)).code !== 0) return null;
+    // Git runs filter.<name>.clean and .process programs on files it diffs. Switch every configured filter off, through GIT_CONFIG_*
+    // (not -c) so an odd filter name can't break the argument. Entries already set in the environment stay, ours come after them.
+    // ponytail: with the filters off, a Git LFS file that was touched shows as changed.
+    const set = (await capped(cmd(["config", "--null", "--name-only", "--get-regexp", "^filter\\."]), path, env, 1_000_000, [0, 1])).out.split("\0").filter(Boolean);
+    const count = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "0", 10) || 0;
+    for (let i = 0; i < count; i++) {
+        for (const k of [`GIT_CONFIG_KEY_${i}`, `GIT_CONFIG_VALUE_${i}`]) if (process.env[k] !== undefined) env[k] = process.env[k]!;
+    }
+    let n = count;
+    for (const name of new Set(set.map((k) => k.slice("filter.".length, k.lastIndexOf("."))))) {
+        for (const [key, value] of [["clean", ""], ["process", ""], ["required", "false"]]) {
+            env[`GIT_CONFIG_KEY_${n}`] = `filter.${name}.${key}`;
+            env[`GIT_CONFIG_VALUE_${n}`] = value!;
+            n++;
+        }
+    }
+    env.GIT_CONFIG_COUNT = String(n);
+    const git = (args: string[], cap: number, ok = [0]) => capped(cmd(args), path, env, cap, ok);
+    const common = ["--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--submodule=short"];
+    // Staged renames from an .env* file: git would show the new file whole. Not found: an unstaged rename (the old name is just a deletion)
+    // ponytail: only staged renames are detected
+    const status = (await git(["diff", "--cached", "--name-status", "-z", "--find-renames", "--relative", ...common, "HEAD", "--", "."], 10_000_000)).out.split("\0");
+    const leftOut: string[] = [];
+    for (let i = 0; i < status.length; i++) {
+        if (/^[RC]/.test(status[i]!)) {
+            if (isEnvPath(status[i + 1]!) && !isEnvPath(status[i + 2]!)) leftOut.push(status[i + 2]!);
+            i += 2;
+        } else i += 1;
+    }
+    const tracked = [...common, "--relative", "HEAD", "--", ".", ...ENV_EXCLUDE, ...leftOut.map((f) => `:(exclude,literal)${f}`)];
     const names = await git(["diff", "--name-only", "-z", ...tracked], 10_000_000);
     const untracked = await git(["ls-files", "--others", "--exclude-standard", "-z"], 10_000_000);
     // ponytail: a list past 10 MB of names is cut, so a project with that many changed files gets a partial list
@@ -314,16 +348,17 @@ export async function workingDiff(path: string): Promise<{ diff: string; files: 
     let diff = (await git(["diff", ...tracked], DIFF_LIMIT)).out;
     for (const file of added) {
         if (diff.length > DIFF_LIMIT) break;
-        diff += (await git(["diff", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", file], DIFF_LIMIT)).out; // exit 1 = differs
+        // ./name: a file called "-" or "--x" can't be taken for an option; exit 1 = differs
+        diff += (await git(["diff", ...common, "--no-index", "--", "/dev/null", `./${file}`], DIFF_LIMIT, [0, 1])).out;
     }
-    return { diff: diff.length > DIFF_LIMIT ? diff.slice(0, DIFF_LIMIT + 1) : diff, files };
+    return { diff: diff.length > DIFF_LIMIT ? diff.slice(0, DIFF_LIMIT + 1) : diff, files, leftOut };
 }
 
 // The same for two snapshots (a project without git): this session's changes
 export async function snapshotDiff(repo: Repo, from: string, to: string): Promise<{ diff: string; files: string[] }> {
     const files = (await diff(repo, from, to)).map((f) => f.path).filter((f) => !isEnvPath(f));
     const env = { ...gitEnv(repo, false), GIT_OPTIONAL_LOCKS: "0" };
-    const args = ["git", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", from, to, "--", ".", ...ENV_EXCLUDE];
+    const args = ["git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", from, to, "--", ".", ...ENV_EXCLUDE];
     const { out } = await capped(args, repo.workTree, env, DIFF_LIMIT);
     return { diff: out.length > DIFF_LIMIT ? out.slice(0, DIFF_LIMIT + 1) : out, files };
 }

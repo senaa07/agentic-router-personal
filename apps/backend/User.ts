@@ -215,7 +215,7 @@ const planPrompt = (task: string) =>
 const REVIEW_PROMPT =
     "Review these uncommitted changes. Change no files. Report real problems only: bugs, security, data loss, broken behavior. For each: file and line, what goes wrong, and a fix, most serious first. Read surrounding files when you need context. If you find nothing, say so.";
 
-function reviewPrompt(focus: string, found: { diff: string; files: string[] }): string {
+function reviewPrompt(focus: string, found: { diff: string; files: string[]; leftOut?: string[] }): string {
     const big = found.diff.length > DIFF_LIMIT;
     // ponytail: 300 names at most; the agent can list the rest itself
     const list = `${found.files.slice(0, 300).join("\n")}${found.files.length > 300 ? `\nand ${found.files.length - 300} more` : ""}`;
@@ -223,7 +223,8 @@ function reviewPrompt(focus: string, found: { diff: string; files: string[] }): 
         REVIEW_PROMPT +
         (focus ? `\n\nFocus on: ${focus}` : "") +
         "\n\n" +
-        (big ? `The diff is too large to include. Read these files:\n${list}` : found.diff.trim() ? found.diff : `The changes have no text diff. Changed files:\n${list}`)
+        (big ? `The diff is too large to include. Read these files:\n${list}` : found.diff.trim() ? found.diff : `The changes have no text diff. Changed files:\n${list}`) +
+        (found.leftOut ?? []).map((f) => `\nLeft out because it was renamed from an environment file: ${f}`).join("")
     );
 }
 
@@ -529,7 +530,7 @@ export class User {
                             memoryDir,
                             started,
                             // /plan records the plan and stops; a review has no plan to keep
-                            onPlan: command === "plan" ? (plan) => void (planned = plan.trim()) : command ? () => {} : undefined,
+                            onPlan: command === "plan" ? (plan) => void (planned = plan.trim() || planned) : command ? () => {} : undefined,
                         },
                         controller,
                     );
@@ -1053,8 +1054,9 @@ export class User {
                 if (last.todos.length) lines.push(`**Progress:** ${done} of ${last.todos.length} todos`, ...last.todos.slice(0, 20).map((t) => `- [${t.done ? "x" : " "}] ${inline(t.text, 120)}`));
             }
             const changed = new Map<string, { added: number; removed: number }>();
+            let incomplete = false;
             for (const t of tasks.filter((t) => t.status !== "undone")) {
-                for (const step of await readSteps(dirs.session, t).catch(() => [])) {
+                for (const step of await readSteps(dirs.session, t).catch(() => ((incomplete = true), []))) {
                     for (const f of step.files) {
                         const c = changed.get(f.path) ?? { added: 0, removed: 0 };
                         changed.set(f.path, { added: c.added + f.added, removed: c.removed + f.removed });
@@ -1065,6 +1067,7 @@ export class User {
             // ponytail: 50 files at most
             for (const [f, c] of [...changed].slice(0, 50)) lines.push(`- ${inline(f, 120)} +${c.added} -${c.removed}`);
             if (changed.size > 50) lines.push(`- and ${changed.size - 50} more`);
+            if (incomplete) lines.push("Some step logs couldn't be read, so this list may be incomplete.");
             return { type: "notice", payload: { sessionId, title: "Status", text: lines.join("\n\n").replace(/\n\n(- )/g, "\n$1") } };
         } catch (e) {
             console.error("session-info failed:", e);
@@ -1075,7 +1078,7 @@ export class User {
     // The diff for /code-review: the project's uncommitted changes, or without git this session's changes since its first task
     private async reviewDiff(session: { tasks: unknown[]; _id: unknown }, workspace: { _id: unknown; name: string; path: string }) {
         const found = await workingDiff(workspace.path);
-        if (found) return found.diff.trim() || found.files.length ? found : null;
+        if (found) return found.diff.trim() || found.files.length || found.leftOut.length ? found : null;
         const base = (session.tasks as StoredTask[])[0]?.base;
         if (!base) return null;
         const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, String(session._id));
@@ -1095,6 +1098,8 @@ export class User {
             await writeFile(join(run.dirs.session, agent, `${String(run.n).padStart(3, "0")}.plan.md`), plan + "\n", { mode: 0o600 });
         } catch (e) {
             console.error("Couldn't save the plan:", e);
+            // No sessionId: with one the UI would take it as the end of a run
+            this.sendMessage({ type: "error", payload: { message: `Couldn't save the plan file: ${firstLine(e instanceof Error ? e.message : String(e))}` } });
         }
         return planned && ok ? { ...reply, payload: { ...reply.payload, message: planned } } : reply;
     }
