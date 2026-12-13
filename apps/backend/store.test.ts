@@ -1,0 +1,74 @@
+import { test, expect, beforeEach, afterEach } from "bun:test";
+import { mkdtemp, mkdir, rm, appendFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openRepo, snapshot, diff } from "./history";
+import { appendStep, readSteps, planUndo, type StepLine } from "./store";
+import type { Task } from "commons/types";
+
+let dir: string;
+beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "store-"));
+});
+afterEach(() => rm(dir, { recursive: true, force: true }));
+
+const task = (n: number, status: Task["status"] = "done"): Task => ({
+    n,
+    agent: "claude",
+    prompt: "p",
+    messageId: "m",
+    status,
+    todos: [],
+    startedAt: "2026-01-01T00:00:00Z",
+});
+const step = (n: number, path: string, before: string, after: string): StepLine => ({
+    n,
+    at: "2026-01-01T00:00:00Z",
+    name: "Edit",
+    kind: "edit",
+    ok: true,
+    files: [{ path, added: 1, removed: 0 }],
+    before,
+    after,
+});
+
+test("skips a half-written last line", async () => {
+    const t = task(1);
+    await appendStep(dir, t, step(1, "a.txt", "s0", "s1"));
+    await appendStep(dir, t, step(2, "a.txt", "s1", "s2"));
+    await appendFile(join(dir, "claude/001.jsonl"), '{"n":3,"na');
+    expect((await readSteps(dir, t)).map((s) => s.n)).toEqual([1, 2]);
+});
+
+test("undo restores each file to just before we first touched it", () => {
+    const tasks = [task(1), task(2)];
+    const steps = new Map([
+        [1, [step(1, "a.txt", "s0", "s1"), step(2, "b.txt", "s1", "s2")]],
+        [2, [step(1, "a.txt", "s3", "s4")]],
+    ]);
+    expect(planUndo(tasks, steps, { n: 1, step: 2 })).toEqual({
+        items: [
+            { path: "b.txt", from: "s1", last: "s2" },
+            { path: "a.txt", from: "s3", last: "s4" },
+        ],
+        tasks: [
+            { n: 1, status: "interrupted", undoneFrom: 2 },
+            { n: 2, status: "undone", undoneFrom: 1 },
+        ],
+    });
+});
+
+test("a file the user edited after us differs from `last`", async () => {
+    const project = join(dir, "project");
+    await mkdir(project);
+    const repo = await openRepo(join(dir, "h.git"), project, "s1");
+    await Bun.write(join(project, "a.txt"), "one");
+    const before = await snapshot(repo);
+    await Bun.write(join(project, "a.txt"), "two"); // our step
+    const after = await snapshot(repo);
+    const item = planUndo([task(1)], new Map([[1, [step(1, "a.txt", before, after)]]]), { n: 1 }).items[0]!;
+    expect(await diff(repo, item.last, await snapshot(repo))).toEqual([]);
+    await Bun.write(join(project, "a.txt"), "three"); // the user
+    const changed = await diff(repo, item.last, await snapshot(repo));
+    expect(changed.map((f) => f.path)).toContain("a.txt");
+});

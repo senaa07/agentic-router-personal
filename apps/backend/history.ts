@@ -2,8 +2,9 @@
 // The project's own .git is never touched: every command runs with our own GIT_DIR and index.
 import { rm, mkdir, lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import type { FileChange } from "commons/types";
 
-export type FileChange = { path: string; added: number; removed: number };
+export type { FileChange };
 export type Repo = { dir: string; workTree: string; index: string; ref: string };
 
 const IDENTITY = "AgenticRouter";

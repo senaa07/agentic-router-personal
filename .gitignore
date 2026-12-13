@@ -40,3 +40,6 @@ yarn-error.log*
 # Personal AI-tool files (claude-mem memory, Serena config): local only
 CLAUDE.local.md
 .serena/
+
+# Checkpoints, memory and file snapshots
+.AgenticRouter/

@@ -267,3 +267,29 @@ export type ClientSettings = {
         note: string; // e.g. "Leave empty to use your Claude Code login."
     }[];
 };
+
+export type Todo = { text: string; done: boolean };
+export type FileChange = { path: string; added: number; removed: number };
+export type Task = {
+    n: number;
+    agent: AgentId;
+    prompt: string;
+    messageId: string;
+    continues?: number;
+    status: "running" | "done" | "interrupted" | "undone";
+    reason?: string;
+    todos: Todo[];
+    undoneFrom?: number; // steps from this number on were undone
+    startedAt: string;
+    endedAt?: string; // ISO
+};
+export type TaskStep = {
+    n: number;
+    at: string;
+    name: string;
+    file?: string;
+    command?: string;
+    ok: boolean;
+    exitCode?: number;
+    files: FileChange[];
+};
