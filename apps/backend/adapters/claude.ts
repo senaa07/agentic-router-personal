@@ -191,13 +191,26 @@ function toStep(
             typeof input.command === "string" ? input.command : undefined; // uncut
         if (response.ok) {
             const r = asObject(response.value);
-            step.output = str(r.stdout) + str(r.stderr);
-            step.exitCode = 0;
+            // A call that hasn't finished has no exit code
+            const note = r.backgroundTaskId
+                ? "[still running in the background]"
+                : r.timedOutAfterMs
+                  ? "[timed out, still running in the background]"
+                  : r.interrupted === true
+                    ? "[interrupted]"
+                    : str(r.returnCodeInterpretation)
+                      ? `[${str(r.returnCodeInterpretation)}]`
+                      : "";
+            step.output =
+                (note ? note + "\n" : "") + str(r.stdout) + str(r.stderr);
+            if (r.interrupted === true) step.ok = false;
+            if (!note) step.exitCode = 0;
         }
     }
     if (!response.ok) {
         step.output = response.error;
-        const code = /exit code (\d+)/i.exec(response.error);
+        const code =
+            call.kind === "command" && /exit code (\d+)/i.exec(response.error);
         if (code) step.exitCode = Number(code[1]);
     }
     return step;
@@ -380,6 +393,7 @@ export const claudeAdapter: AgentAdapter = {
             if (name === "TodoWrite") {
                 todos.clear();
                 const list = Array.isArray(input.todos) ? input.todos : [];
+                // ponytail: ids are indexes, so mixing TodoWrite and TaskCreate in one run can collide
                 list.forEach((t, i) => {
                     const o = asObject(t);
                     todos.set(String(i), {
@@ -397,8 +411,11 @@ export const claudeAdapter: AgentAdapter = {
             } else if (name === "TaskUpdate") {
                 const id = String(input.taskId);
                 const t = todos.get(id);
+                // ponytail: a task made in an earlier run is unknown here; ignored, so a
+                // partial list never replaces the saved one
+                if (!t || asObject(response).success === false) return true;
                 if (input.status === "deleted") todos.delete(id);
-                else if (t) {
+                else {
                     if (typeof input.subject === "string")
                         t.text = input.subject;
                     if (typeof input.status === "string")
@@ -422,9 +439,9 @@ export const claudeAdapter: AgentAdapter = {
                 maxBudgetUsd: ctx.limits.maxBudgetUsd,
                 env: await claudeEnv(),
                 permissionMode: ctx.mode,
-                ...(ctx.memoryDir && {
-                    additionalDirectories: [ctx.memoryDir],
-                }),
+                // No additionalDirectories for memoryDir: the SDK loads skills (and their
+                // allowed-tools) from those folders, so memory could pre-approve tools
+                // in later runs. Reads go through allowedTools + the policy instead.
                 skills: ctx.skills,
                 mcpServers,
                 plugins,

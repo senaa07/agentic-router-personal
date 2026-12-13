@@ -486,7 +486,7 @@ export const codexAdapter: AgentAdapter = {
                 { once: true },
             );
             const prompt = ctx.context
-                ? `<context>\n${ctx.context}\n</context>\n\n<prompt>\n${ctx.prompt}\n</prompt>`
+                ? `<context>\n${ctx.context}\n</context>\n\n${ctx.prompt}`
                 : ctx.prompt;
             const { events } = await thread.runStreamed(prompt, {
                 signal: sdkAbort.signal,
