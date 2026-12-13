@@ -1,6 +1,3 @@
-import type { AgentId, Message, Workspace } from "commons/types";
-import { SessionModel } from "db/client";
-import { clientTasks, type StoredTask } from "./tasks";
 
 // Sessions with an agent run in progress -> the controller that stops it. Shared across connections.
 // ponytail: in-memory, so it only works with a single backend process
@@ -13,26 +10,22 @@ export function invalid(type: string, error: { issues: { message: string }[] }) 
     );
 }
 
-type WorkspaceDoc = { _id: unknown; name: string; path: string; integrations?: unknown[] };
-type SessionDoc = Awaited<ReturnType<typeof SessionModel.find>>[number];
+// Projects where an undo, redo or integration change is working: no run may start there meanwhile
+// ponytail: in-memory, so it only works with a single backend process
+export const busyWorkspaces = new Set<string>();
 
-// A project as the browser sees it, with its sessions
-export function toClientWorkspace(w: WorkspaceDoc, sessions: SessionDoc[]): Workspace {
-    return {
-        id: String(w._id),
-        name: w.name,
-        path: w.path,
-        integrations: (w.integrations ?? []).map(String),
-        sessions: sessions
-            .filter((s) => String(s.workspace) === String(w._id))
-            .map((s) => ({
-                id: s._id.toString(),
-                agent: s.agent as AgentId,
-                name: s.name ?? undefined,
-                messages: s.conversation as Message[],
-                skills: s.skills,
-                tasks: clientTasks(s.tasks as StoredTask[]),
-                canRedo: !!s.redo,
-            })),
-    };
-}
+// Logging a thrown error can print its message, which may hold keys or tokens; the kind is enough to look into
+export const errorKind = (e: unknown) =>
+    e instanceof Error ? `${e.name}${(e as { code?: unknown }).code ? ` (${String((e as { code?: unknown }).code)})` : ""}` : typeof e;
+
+// Resolves once the database is connected and migrated. Tabs may connect before that (the port is
+// opened first on purpose), so their first load and their messages wait for it.
+let ready!: () => void;
+let failed!: (e: Error) => void;
+export const databaseReady = new Promise<void>((res, rej) => {
+    ready = res;
+    failed = rej;
+});
+databaseReady.catch(() => {}); // each waiter handles it; this keeps it from being reported as unhandled
+export const markDatabaseReady = () => ready();
+export const markDatabaseFailed = () => failed(new Error("The database isn't available. Check the connection and restart the app."));

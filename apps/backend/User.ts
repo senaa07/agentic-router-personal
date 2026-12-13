@@ -35,7 +35,7 @@ import {
 } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { handleIntegration, resolveIntegrations } from "./integrations";
-import { invalid, runningSessions } from "./shared";
+import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
 import {
     createPolicy,
     isInside,
@@ -71,10 +71,6 @@ async function loadSkills(sessionId: string): Promise<SkillInfo[]> {
     if (!adapter.capabilities.skills) return [];
     return adapter.listCommands(workspace.path, await resolveIntegrations(workspace._id));
 }
-
-// Workspaces where an undo or redo is working: no run may start there meanwhile
-// ponytail: in-memory, so it only works with a single backend process
-const busyWorkspaces = new Set<string>();
 
 // Runs fn with the workspace held, if it isn't held already and none of the `watch` sessions is running
 async function holdWorkspace<T>(
@@ -905,7 +901,7 @@ export class User {
             }
             return { type: "session-updated", payload: await sessionState(data.sessionId) };
         } catch (e) {
-            console.error("switch-agent failed:", e);
+            console.error(`switch-agent failed: ${errorKind(e)}`);
             return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
         } finally {
             if (claimed) runningSessions.delete(claimed);
@@ -932,7 +928,7 @@ export class User {
                 payload: { sessionId: data.sessionId, title: "Compact", text: "Started a fresh thread. The next message carries the project memory and a summary." },
             };
         } catch (e) {
-            console.error("compact-session failed:", e);
+            console.error(`compact-session failed: ${errorKind(e)}`);
             return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
         } finally {
             if (claimed) runningSessions.delete(claimed);
@@ -980,7 +976,7 @@ export class User {
             if (incomplete) lines.push("Some step logs couldn't be read, so this list may be incomplete.");
             return { type: "notice", payload: { sessionId, title: "Status", text: lines.join("\n\n").replace(/\n\n(- )/g, "\n$1") } };
         } catch (e) {
-            console.error("session-info failed:", e);
+            console.error(`session-info failed: ${errorKind(e)}`);
             return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
         }
     }
@@ -1044,7 +1040,7 @@ export class User {
             }
             return await this.afterUndo(sessionId, await holdSession(sessionId, () => undo(sessionId, { n, step })));
         } catch (e) {
-            console.error(`${msg.type} failed:`, e);
+            console.error(`${msg.type} failed: ${errorKind(e)}`);
             // A failed undo or redo may still have left a redo behind: show the Redo button
             const sessionId = (msg.payload as { sessionId?: unknown }).sessionId;
             if ((msg.type === "undo" || msg.type === "redo") && typeof sessionId === "string") {

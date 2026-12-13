@@ -2,7 +2,7 @@ import { uuid } from "uuidv4";
 import WebSocket from "ws";
 import { pendingRequests, User } from "./User";
 import { listIntegrations } from "./integrations";
-import { toClientWorkspace } from "./shared";
+import { databaseReady, errorKind } from "./shared";
 import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Message, Workspace } from "commons/types";
 import { getAdapter, listAgents } from "./adapters";
@@ -40,13 +40,14 @@ export class UserManager {
                 return;
             }
             try {
+                await databaseReady;
                 const responsePayload =
                     await user.handleIncomingMessage(parsedMessage);
 
                 user.sendMessage(responsePayload);
             } catch (e) {
-                console.error("Failed to handle message:", e);
-                console.log(msg.toString());
+                // Not the message or the error text: they can hold API keys and tokens
+                console.error(`Failed to handle ${typeof parsedMessage?.type === "string" ? parsedMessage.type.slice(0, 40) : "a message"}: ${errorKind(e)}`);
                 // sessionId lets the UI clear that session's "Working..." state
                 const sessionId = parsedMessage?.payload?.sessionId;
                 user.sendMessage({
@@ -68,10 +69,27 @@ export class UserManager {
         });
 
         try {
+            await databaseReady;
             const workspaces = await WorkspaceModel.find();
             const sessions = await SessionModel.find();
 
-            const response: Workspace[] = workspaces.map((w) => toClientWorkspace(w, sessions));
+            const response: Workspace[] = workspaces.map((w) => ({
+                id: w._id.toString(),
+                name: w.name,
+                path: w.path,
+                integrations: w.integrations.map(String),
+                sessions: sessions
+                    .filter((s) => s.workspace.equals(w._id))
+                    .map((s) => ({
+                        id: s._id.toString(),
+                        agent: s.agent as AgentId,
+                        name: s.name ?? undefined,
+                        messages: s.conversation as Message[],
+                        skills: s.skills,
+                        tasks: clientTasks(s.tasks as StoredTask[]),
+                        canRedo: !!s.redo,
+                    })),
+            }));
 
             user.release({ type: "init", workspaces: response });
             // A run may be waiting for an answer this tab never saw
@@ -112,7 +130,7 @@ export class UserManager {
             }
         } catch (e) {
             // e.g. MongoDB is down; without this the rejection goes unhandled
-            console.error("Failed to load workspaces:", e);
+            console.error("Failed to load workspaces:", errorKind(e));
             user.release();
             user.sendMessage({
                 type: "error",

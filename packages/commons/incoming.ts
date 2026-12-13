@@ -145,7 +145,7 @@ export const CreateSkillSchema = z.object({
 export type CreateSkillSchemaType = z.infer<typeof CreateSkillSchema>;
 
 // No underscores: MCP tools are named mcp__<server>__<tool>, so "__" would be ambiguous
-const integrationName = z
+export const integrationName = z
     .string()
     .regex(
         /^[a-zA-Z0-9-]{1,40}$/,

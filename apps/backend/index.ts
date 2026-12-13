@@ -5,6 +5,7 @@ import { migrate } from "db/client";
 import { UserManager } from "./UserManager";
 import { recoverTasks } from "./tasks";
 import { originAllowed } from "./origin";
+import { markDatabaseFailed, markDatabaseReady } from "./shared";
 
 const processStart = new Date();
 
@@ -69,4 +70,8 @@ await mongoose
     .then((r) => console.log("Migrations:", r))
     .then(() => recoverTasks(processStart))
     .then((n) => console.log("Interrupted tasks recovered:", n))
-    .catch((err) => console.error("MongoDB connection/migration error:", err));
+    .then(markDatabaseReady)
+    .catch((err) => {
+        console.error("MongoDB connection/migration error:", err);
+        markDatabaseFailed();
+    });

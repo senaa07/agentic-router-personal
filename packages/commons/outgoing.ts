@@ -143,9 +143,9 @@ export type OutgoingMessageType =
           payload: { integrations: Integration[] };
       }
     | {
-          // A project changed (e.g. an integration switched on or off): the whole project
+          // The project's switched-on integrations changed; the rest of the project is left as the tab has it
           type: "workspace-updated";
-          payload: Workspace;
+          payload: { id: string; integrations: string[] };
       }
     | {
           // Reply to list-skills / create-skill

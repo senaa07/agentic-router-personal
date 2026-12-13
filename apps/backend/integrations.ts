@@ -3,6 +3,7 @@ import { stat } from "node:fs/promises";
 import {
     CreateIntegrationSchema,
     IntegrationIdSchema,
+    integrationName,
     SetIntegrationSchema,
     TrustIntegrationSchema,
     type Integration,
@@ -12,7 +13,7 @@ import {
 } from "commons/types";
 import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter, type RunIntegration } from "./adapters";
-import { invalid, runningSessions, toClientWorkspace } from "./shared";
+import { busyWorkspaces, invalid, runningSessions } from "./shared";
 
 type IntegrationDoc = {
     _id: unknown;
@@ -37,11 +38,43 @@ const withDefaults = (config: unknown): IntegrationConfig => {
     };
 };
 
-export const toRunIntegration = (i: IntegrationDoc): RunIntegration => ({
+const toRunIntegration = (i: IntegrationDoc): RunIntegration => ({
     name: i.name,
     trusted: i.trusted,
     config: withDefaults(i.config),
 });
+
+// A server name as the agents tell them apart: Claude turns other characters into "_" in tool
+// names, and a name that differs only by case or punctuation would be confusing at best
+const agentKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "_");
+
+// A plugin's servers run as "<plugin>-<server>"; Claude's tool names are mcp__<server>__<tool>, so no "__"
+const runName = (plugin: string, server: string) => {
+    if (!integrationName.safeParse(server).success) {
+        throw new Error(`Plugin "${plugin}" has a server named "${server}". Server names are letters, numbers and dashes (max 40).`);
+    }
+    return `${plugin}-${server}`;
+};
+
+// Every name the agents will see among all stored integrations, plugin servers included
+async function usedNames(): Promise<string[]> {
+    const docs = await IntegrationModel.find().select("name config");
+    return docs.flatMap((d) => {
+        const c = withDefaults(d.config);
+        return [d.name, ...(c.kind === "plugin" ? c.servers.map((s) => runName(d.name, s.name)) : [])];
+    });
+}
+
+// Throws if any of these names would be seen as an existing one (installing a plugin passes all of its server names too)
+export async function assertNamesFree(names: string[]) {
+    const used = new Set((await usedNames()).map(agentKey));
+    const seen = new Set<string>();
+    for (const n of names) {
+        const k = agentKey(n);
+        if (used.has(k) || seen.has(k)) throw new Error(`The name "${n}" is already used by another integration or plugin server.`);
+        seen.add(k);
+    }
+}
 
 // What a run gets for a project: its switched-on integrations, a plugin as its own entry
 // plus its servers as "<plugin>-<server>" (trusted together with the plugin)
@@ -49,19 +82,27 @@ export async function resolveIntegrations(workspaceId: unknown): Promise<RunInte
     const workspace = await WorkspaceModel.findById(workspaceId).select("integrations");
     if (!workspace?.integrations.length) return [];
     const docs = await IntegrationModel.find({ _id: { $in: workspace.integrations } }).sort({ createdAt: 1 });
-    return docs.flatMap((doc) => {
+    const runs = docs.flatMap((doc) => {
         const run = toRunIntegration(doc);
         const plugin = run.config as PluginConfig;
         if (plugin.kind !== "plugin") return [run];
         return [
             run,
-            ...plugin.servers.map((s) => ({ name: `${doc.name}-${s.name}`, trusted: doc.trusted, config: s.config })),
+            ...plugin.servers.map((s) => ({ name: runName(doc.name, s.name), trusted: doc.trusted, config: s.config })),
         ];
     });
+    // Backstop: a trusted plugin's server must never run under an untrusted entry's name (or the other way round)
+    const seen = new Map<string, string>();
+    for (const r of runs) {
+        const k = agentKey(r.name);
+        if (seen.has(k)) throw new Error(`"${r.name}" and "${seen.get(k)}" would run under the same server name. Rename or remove one of them.`);
+        seen.set(k, r.name);
+    }
+    return runs;
 }
 
 // What the browser sees: never the env/header values, which are usually API keys
-export function toClientIntegration(i: IntegrationDoc): Integration {
+function toClientIntegration(i: IntegrationDoc): Integration {
     const c = withDefaults(i.config);
     const base = { id: String(i._id), name: i.name, kind: c.kind, trusted: i.trusted };
     if (c.kind === "plugin") {
@@ -87,19 +128,32 @@ export async function listIntegrations(): Promise<Integration[]> {
     return all.map(toClientIntegration);
 }
 
-// Throws if a task runs in any of these projects: its integrations must not change mid-run
-async function refuseWhileRunning(workspaceIds: any[], what: string) {
-    if (!workspaceIds.length) return;
-    const ids = (await SessionModel.distinct("_id", { workspace: { $in: workspaceIds } })).map(String);
-    if (ids.some((id) => runningSessions.has(id))) {
-        throw new Error(`Wait for the running task to finish before ${what}.`);
+// Runs fn with these projects held: no run, undo or other change can start in them meanwhile.
+// `which` is read twice: after the claim it must not name a project that wasn't claimed.
+// Claim and running check have no await between, as in holdWorkspace in User.ts.
+async function holdProjects<T>(which: () => Promise<unknown[]>, what: string, fn: () => Promise<T>): Promise<T> {
+    const ids = (await which()).map(String);
+    if (ids.some((id) => busyWorkspaces.has(id))) throw new Error("This project is busy (an undo or another change is in progress). Try again in a moment.");
+    for (const id of ids) busyWorkspaces.add(id);
+    try {
+        if ((await which()).some((id) => !ids.includes(String(id)))) throw new Error("The integrations changed meanwhile. Try again.");
+        // A run that claimed runningSessions earlier belongs to a session that exists now
+        const sessionIds = (await SessionModel.distinct("_id", { workspace: { $in: ids } })).map(String);
+        if (sessionIds.some((id) => runningSessions.has(id))) {
+            throw new Error(`Wait for the running task to finish before ${what}.`);
+        }
+        return await fn();
+    } finally {
+        for (const id of ids) busyWorkspaces.delete(id);
     }
 }
 
-async function clientWorkspace(id: unknown) {
-    const workspace = await WorkspaceModel.findById(id);
-    if (!workspace) return null;
-    return toClientWorkspace(workspace, await SessionModel.find({ workspace: workspace._id } as Record<string, unknown>));
+const switchedOn = (id: string) => WorkspaceModel.distinct("_id", { integrations: id });
+
+async function integrationsOf(workspaceId: unknown): Promise<OutgoingMessageType> {
+    const w = await WorkspaceModel.findById(workspaceId).select("integrations");
+    if (!w) throw new Error("This project no longer exists.");
+    return { type: "workspace-updated", payload: { id: String(w._id), integrations: w.integrations.map(String) } };
 }
 
 const NOT_FOUND = "Integration not found. It may have been deleted.";
@@ -108,7 +162,7 @@ const NOT_FOUND = "Integration not found. It may have been deleted.";
 // including the one that asked; the returned message is that tab's answer (others get it too, see SHARED).
 export async function handleIntegration(
     msg: IncomingMessgageType,
-    announce: (m: OutgoingMessageType) => void = () => {},
+    announce: (m: OutgoingMessageType) => void,
 ): Promise<OutgoingMessageType | null> {
     const list = async (): Promise<OutgoingMessageType> => ({
         type: "integrations",
@@ -129,9 +183,7 @@ export async function handleIntegration(
         } else {
             config = data.config;
         }
-        if (await IntegrationModel.exists({ name: data.name })) {
-            throw new Error(`An integration named "${data.name}" already exists.`);
-        }
+        await assertNamesFree([data.name]);
         await IntegrationModel.create({ name: data.name, trusted: data.trusted, config, createdAt: new Date() });
         return list();
     }
@@ -140,16 +192,15 @@ export async function handleIntegration(
         const { success, data, error } = IntegrationIdSchema.safeParse(msg.payload);
         if (!success) throw invalid(msg.type, error);
 
-        const affected = await WorkspaceModel.distinct("_id", { integrations: data.id });
-        await refuseWhileRunning(affected, "removing it");
-        const result = await IntegrationModel.deleteOne({ _id: data.id });
-        if (result.deletedCount === 0) throw new Error(NOT_FOUND);
-        await WorkspaceModel.updateMany({ _id: { $in: affected } }, { $pull: { integrations: data.id } });
-        for (const id of affected) {
-            const w = await clientWorkspace(id);
-            if (w) announce({ type: "workspace-updated", payload: w });
-        }
-        return list();
+        return holdProjects(() => switchedOn(data.id), "removing it", async () => {
+            // Switches first, then the document, so a retry after a failure still finds everything
+            const affected = await switchedOn(data.id);
+            await WorkspaceModel.updateMany({ _id: { $in: affected } }, { $pull: { integrations: data.id } });
+            const result = await IntegrationModel.deleteOne({ _id: data.id });
+            if (result.deletedCount === 0) throw new Error(NOT_FOUND);
+            for (const id of affected) announce(await integrationsOf(id));
+            return list();
+        });
     }
 
     if (msg.type === "set-integration") {
@@ -160,25 +211,24 @@ export async function handleIntegration(
             throw new Error("This project no longer exists.");
         }
         if (data.enabled && !(await IntegrationModel.exists({ _id: data.id }))) throw new Error(NOT_FOUND);
-        await refuseWhileRunning([data.workspaceId], "changing this project's integrations");
-        await WorkspaceModel.updateOne(
-            { _id: data.workspaceId },
-            data.enabled ? { $addToSet: { integrations: data.id } } : { $pull: { integrations: data.id } },
-        );
-        const w = await clientWorkspace(data.workspaceId);
-        if (!w) throw new Error("This project no longer exists.");
-        return { type: "workspace-updated", payload: w };
+        return holdProjects(async () => [data.workspaceId], "changing this project's integrations", async () => {
+            await WorkspaceModel.updateOne(
+                { _id: data.workspaceId },
+                data.enabled ? { $addToSet: { integrations: data.id } } : { $pull: { integrations: data.id } },
+            );
+            return integrationsOf(data.workspaceId);
+        });
     }
 
     if (msg.type === "trust-integration") {
         const { success, data, error } = TrustIntegrationSchema.safeParse(msg.payload);
         if (!success) throw invalid(msg.type, error);
 
-        const affected = await WorkspaceModel.distinct("_id", { integrations: data.id });
-        await refuseWhileRunning(affected, "changing trust");
-        const result = await IntegrationModel.updateOne({ _id: data.id }, { trusted: data.trusted });
-        if (result.matchedCount === 0) throw new Error(NOT_FOUND);
-        return list();
+        return holdProjects(() => switchedOn(data.id), "changing trust", async () => {
+            const result = await IntegrationModel.updateOne({ _id: data.id }, { trusted: data.trusted });
+            if (result.matchedCount === 0) throw new Error(NOT_FOUND);
+            return list();
+        });
     }
 
     if (msg.type === "test-integration") {

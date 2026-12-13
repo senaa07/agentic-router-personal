@@ -272,9 +272,9 @@ export function App() {
                     if (sessionId) endRun(sessionId);
                 }
                 if (data.type === "workspace-updated") {
-                    const updated = data.payload;
+                    const { id, integrations } = data.payload;
                     setWorkspaces((workspaces) =>
-                        workspaces.map((w) => (w.id === updated.id ? updated : w)),
+                        workspaces.map((w) => (w.id === id ? { ...w, integrations } : w)),
                     );
                 }
                 if (data.type === "workspace-created") {
@@ -1241,7 +1241,7 @@ What should the agent do when this skill applies?
 ## Notes
 - `;
 
-// Right-click a session -> pick its skills and enable MCP servers / plugins.
+// Right-click a session -> pick its skills.
 // `session` null = closed.
 function SessionToolsDialog({
     session,
@@ -1644,8 +1644,8 @@ function IntegrationsDialog({ workspace }: { workspace?: Workspace }) {
                 <DialogHeader>
                     <DialogTitle>Integrations</DialogTitle>
                     <p className="text-sm text-muted-foreground">
-                        MCP servers and plugins. Enable them per session from
-                        its right-click menu.
+                        MCP servers and plugins. They are switched on per
+                        project, with the switch below.
                     </p>
                 </DialogHeader>
 
