@@ -425,11 +425,12 @@ function run(s: RegistryServer, choice: Choice, values: Record<string, string> |
     if (JSON.stringify(built.config).includes(EXPANDS)) throw expandsError();
     const inputs: CatalogInput[] = [...keys].map(([key, m]) => ({
         key,
-        description: [m.description, m.repeated ? "(one per line)" : ""].filter(Boolean).join(" ") || undefined,
+        description: m.description || undefined,
         required: m.required,
         secret: m.secret,
         default: m.default,
         choices: m.choices?.length ? m.choices : undefined,
+        ...(m.repeated ? { repeated: true } : {}),
     }));
     return { ...built, inputs, pairs: ctx.pairs };
 }

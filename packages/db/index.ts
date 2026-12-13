@@ -55,6 +55,8 @@ export const Integration = new mongoose.Schema(
         auth: { type: mongoose.Schema.Types.Mixed, required: false },
         // Values the user filled in when installing (never sent to the browser)
         values: { type: mongoose.Schema.Types.Mixed, required: false },
+        // Where it was installed from (catalogue, name, version); none when added by hand
+        origin: { type: mongoose.Schema.Types.Mixed, required: false },
         createdAt: { type: Date, required: true },
     },
     // Keep empty env/headers objects; by default Mongoose drops them on save

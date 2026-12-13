@@ -1,4 +1,4 @@
-import type { CatalogOption, IncomingMessgageType, Integration, OutgoingMessageType, Workspace } from "commons/types";
+import type { CatalogOption, IncomingMessgageType, Integration, Workspace } from "commons/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -143,9 +143,8 @@ export type Ctx = {
     tests: Record<string, Test>;
     signIns: Record<string, SignIn>;
     cursor: Record<string, CursorStatus>;
-    run: (key: string, msg: IncomingMessgageType, done: (m: OutgoingMessageType) => boolean, then?: () => void) => void;
+    run: (key: string, msg: IncomingMessgageType, then?: () => void) => void;
 };
-export const listed = (m: OutgoingMessageType) => m.type === "integrations";
 
 export function InstalledCard({ i, c, onUninstall }: { i: Integration; c: Ctx; onUninstall: () => void }) {
     const p = c.project;
@@ -178,10 +177,10 @@ export function InstalledCard({ i, c, onUninstall }: { i: Integration; c: Ctx; o
             {i.secretKeys.length > 0 && <p className="break-all text-xs text-muted-foreground">{i.kind === "stdio" ? "env" : "headers"}: {i.secretKeys.map(clean).join(", ")}</p>}
             <div className="flex flex-wrap gap-x-6 gap-y-2">
                 <label className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" role="switch" className="accent-primary" checked={on} disabled={!p || hold} onChange={(e) => p && c.run(`set:${i.id}`, { type: "set-integration", payload: { workspaceId: p.id, id: i.id, enabled: e.target.checked } }, (m) => m.type === "workspace-updated" && m.payload.id === p.id)} />
+                    <input type="checkbox" role="switch" className="accent-primary" checked={on} disabled={!p || hold} onChange={(e) => p && c.run(`set:${i.id}`, { type: "set-integration", payload: { workspaceId: p.id, id: i.id, enabled: e.target.checked } })} />
                     {p ? `Use in ${p.name}` : "Pick a project to switch it on"}
                 </label>
-                <TrustSwitch name={i.name} checked={i.trusted} disabled={hold} onChange={(trusted) => c.run(`trust:${i.id}`, { type: "trust-integration", payload: { id: i.id, trusted } }, listed)} />
+                <TrustSwitch name={i.name} checked={i.trusted} disabled={hold} onChange={(trusted) => c.run(`trust:${i.id}`, { type: "trust-integration", payload: { id: i.id, trusted } })} />
             </div>
             {p && on ? (
                 <ul className="space-y-0.5 text-xs">
@@ -199,7 +198,7 @@ export function InstalledCard({ i, c, onUninstall }: { i: Integration; c: Ctx; o
             ) : (
                 p && <p className="text-xs text-muted-foreground">Off in {p.name}.</p>
             )}
-            <MissingValues i={i} busy={hold} saving={here && c.busy!.startsWith("values:")} error={c.errors[`values:${i.id}`]} onSave={(values) => c.run(`values:${i.id}`, { type: "set-plugin-values", payload: { id: i.id, values } }, listed)} />
+            <MissingValues i={i} busy={hold} saving={here && c.busy!.startsWith("values:")} error={c.errors[`values:${i.id}`]} onSave={(values) => c.run(`values:${i.id}`, { type: "set-plugin-values", payload: { id: i.id, values } })} />
             {test && (
                 <p className={cn("break-words text-xs", test.ok ? "text-green-700 dark:text-green-400" : "text-destructive")}>
                     Test: {clean(test.status)}
@@ -227,19 +226,19 @@ export function InstalledCard({ i, c, onUninstall }: { i: Integration; c: Ctx; o
             })}
             <Problem>{mine.map(([, e]) => e).filter((e) => e !== c.errors[`values:${i.id}`]).join(" ")}</Problem>
             <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="outline" disabled={hold} onClick={() => c.run(`test:${i.id}`, { type: "test-integration", payload: { id: i.id } }, (m) => m.type === "integration-tested" && m.payload.id === i.id)}>
+                <Button size="sm" variant="outline" disabled={hold} onClick={() => c.run(`test:${i.id}`, { type: "test-integration", payload: { id: i.id } })}>
                     {c.busy === `test:${i.id}` ? "Testing..." : "Test"}
                 </Button>
                 {signs.map((s) => (
-                    <Button key={s} size="sm" variant="outline" disabled={hold} onClick={() => c.run(`signin:${i.id}:${s}`, { type: "sign-in", payload: { id: i.id, ...(s && { server: s }) } }, (m) => m.type === "sign-in-url" && m.payload.id === i.id && m.payload.server === s)}>
+                    <Button key={s} size="sm" variant="outline" disabled={hold} onClick={() => c.run(`signin:${i.id}:${s}`, { type: "sign-in", payload: { id: i.id, ...(s && { server: s }) } })}>
                         Sign in{s ? ` (${clean(s)})` : ""}
                     </Button>
                 ))}
-                {remote && !i.needsAuth && (
-                    <Button size="sm" variant="outline" disabled={hold} onClick={() => c.run(`signout:${i.id}`, { type: "sign-out", payload: { id: i.id } }, listed)}>
-                        Sign out
+                {(i.signedIn ?? []).map((s) => (
+                    <Button key={s} size="sm" variant="outline" disabled={hold} onClick={() => c.run(`signout:${i.id}:${s}`, { type: "sign-out", payload: { id: i.id, ...(s && { server: s }) } })}>
+                        Sign out{s ? ` (${clean(s)})` : ""}
                     </Button>
-                )}
+                ))}
                 <Button size="sm" variant="ghost" disabled={hold} onClick={onUninstall} aria-label={`Uninstall ${i.name}`}>
                     <Trash2 /> Uninstall
                 </Button>
@@ -270,7 +269,7 @@ export function AddByHand({ c, onAdded }: { c: Ctx; onAdded: () => void }) {
                   ? { kind: "plugin" as const, path: f.path.trim() }
                   : { kind: f.kind as "http" | "sse", url: f.url.trim(), headers: parsePairs(f.headers, ":") };
         const name = f.name.trim();
-        c.run("add:", { type: "create-integration", payload: { name, trusted: f.trusted, config } }, (m) => m.type === "integrations" && m.payload.integrations.some((i) => i.name === name), onAdded);
+        c.run("add:", { type: "create-integration", payload: { name, trusted: f.trusted, config } }, onAdded);
     };
     const adding = c.busy === "add:";
     const field = (id: string, label: string, el: React.ReactNode) => (

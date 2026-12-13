@@ -171,6 +171,40 @@ export async function listPlugins(): Promise<CatalogPlugin[]> {
     return plugins;
 }
 
+// A repository address for the browser: https only, no user name, password, token or query. Short "owner/name" is GitHub.
+function publicRepo(u: unknown): string | undefined {
+    if (typeof u !== "string") return undefined;
+    try {
+        const url = new URL(/^[\w.-]+\/[\w.-]+$/.test(u) ? `https://github.com/${u}` : u);
+        if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return undefined;
+        return `${url.origin}${url.pathname.replace(/\.git$/, "").replace(/\/+$/, "")}`;
+    } catch {
+        return undefined;
+    }
+}
+const MARKETPLACE_REPO = "https://github.com/anthropics/claude-plugins-official";
+const SHA = /^([0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+function sourceOf(s: CatalogPlugin["source"]): MarketplacePlugin["source"] {
+    if (typeof s === "string") return s.startsWith("./") ? { url: MARKETPLACE_REPO, path: s.slice(2).slice(0, 200) || undefined } : undefined;
+    const o = s as Record<string, unknown>;
+    const url = publicRepo(o.source === "github" ? o.repo : o.url);
+    if (!url) return undefined;
+    const commit = typeof o.sha === "string" && SHA.test(o.sha) ? o.sha.toLowerCase() : undefined;
+    const path = typeof o.path === "string" ? o.path.slice(0, 200) : undefined;
+    return { url, ...(commit && { commit }), ...(path && { path }) };
+}
+
+// How many things an entry declares: a list, a path, or a map
+const count = (v: unknown) => (Array.isArray(v) ? v.length : typeof v === "string" ? 1 : v && typeof v === "object" ? Object.keys(v).length : undefined);
+const names = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? Object.keys(v).slice(0, 20).map((k) => k.slice(0, 60)) : undefined);
+
+function declaresOf(p: CatalogPlugin): MarketplacePlugin["declares"] {
+    const d = { skills: count(p.skills), commands: count(p.commands), agents: count(p.agents), mcpServers: names(p.mcpServers), lspServers: names(p.lspServers), hooks: p.hooks ? true : undefined };
+    const out = Object.fromEntries(Object.entries(d).filter(([, v]) => v !== undefined && v !== 0));
+    return Object.keys(out).length ? out : undefined;
+}
+
 // What the browser sees, filtered by the search words (name, description, category)
 export function searchPlugins(all: CatalogPlugin[], search: string): MarketplacePlugin[] {
     const q = search.toLowerCase();
@@ -183,6 +217,8 @@ export function searchPlugins(all: CatalogPlugin[], search: string): Marketplace
             homepage: p.homepage?.startsWith("https://") ? p.homepage : undefined,
             author: typeof p.author === "string" ? p.author : p.author?.name || undefined,
             version: p.version || undefined,
+            source: sourceOf(p.source),
+            declares: declaresOf(p),
             unsupported: p.unsupported,
         }));
 }

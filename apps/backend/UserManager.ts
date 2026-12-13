@@ -39,12 +39,14 @@ export class UserManager {
                 });
                 return;
             }
+            // Optional: the answer and any error for this message carry it back
+            const requestId = typeof parsedMessage?.requestId === "string" ? parsedMessage.requestId.slice(0, 60) : undefined;
             try {
                 await databaseReady;
                 const responsePayload =
                     await user.handleIncomingMessage(parsedMessage);
 
-                user.sendMessage(responsePayload);
+                user.sendMessage(requestId ? { ...responsePayload, requestId } : responsePayload);
             } catch (e) {
                 // Not the message or the error text: they can hold API keys and tokens
                 console.error(`Failed to handle ${typeof parsedMessage?.type === "string" ? parsedMessage.type.slice(0, 40) : "a message"}: ${errorKind(e)}`);
@@ -59,6 +61,7 @@ export class UserManager {
                                 ? sessionId
                                 : undefined,
                     },
+                    ...(requestId && { requestId }),
                 });
             }
         });

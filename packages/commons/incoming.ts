@@ -345,7 +345,9 @@ export const VerifyProviderSchema = z.object({
 
 export type VerifyProviderSchemaType = z.infer<typeof VerifyProviderSchema>;
 
-export type IncomingMessgageType =
+// requestId: optional, chosen by the sender; the answer and any error for this request carry it back
+export type IncomingMessgageType = IncomingBody & { requestId?: string };
+type IncomingBody =
     | {
           type: "create-workspace";
           payload: CreateWorkspaceSchemaType;

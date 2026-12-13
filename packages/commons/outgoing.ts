@@ -41,7 +41,9 @@ export type AssistantMessageAddedType = {
     message: Message;
 };
 
-export type OutgoingMessageType =
+// requestId: set on the answer to (or the error for) a request that had one; never on broadcasts
+export type OutgoingMessageType = OutgoingBody & { requestId?: string };
+type OutgoingBody =
     | {
           type: "workspace-created";
           payload: WorkspaceCreatedSchemaType;
@@ -207,6 +209,7 @@ export type CatalogInput = {
     secret: boolean;
     default?: string;
     choices?: string[];
+    repeated?: boolean; // several values, one per line
 };
 // One way to run a registry server: a package or a remote
 export type CatalogOption = {
@@ -239,6 +242,11 @@ export type MarketplacePlugin = {
     homepage?: string;
     author?: string;
     version?: string;
+    // Where it is fetched from, shown before Install. https only, never with a user name, password or token.
+    // commit: the commit the catalogue pins (absent = the repository's current head is fetched)
+    source?: { url: string; commit?: string; path?: string };
+    // What the catalogue entry itself declares (the files may hold more or less: the install shows what was found)
+    declares?: { skills?: number; commands?: number; agents?: number; hooks?: boolean; mcpServers?: string[]; lspServers?: string[] };
     unsupported?: string;
 };
 
@@ -260,6 +268,10 @@ export type Integration = {
     needsAuth?: boolean; // a remote server that needs signing in
     serversNeedingAuth?: string[]; // plugin: names of its remote servers that need signing in
     servers?: string[];
+    // Where it was installed from; none for what was added by hand
+    origin?: { catalog: "registry" | "plugins"; name: string; version?: string };
+    // Remote servers with a usable stored sign-in: "" is the integration itself, else a plugin's server name
+    signedIn?: string[];
 };
 
 export type PermissionRequest = {

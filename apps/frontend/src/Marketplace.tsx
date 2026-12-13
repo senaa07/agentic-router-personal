@@ -27,78 +27,53 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { cn } from "@/lib/utils";
 import { ArrowLeft, ExternalLink, Loader2, Plus, Store, Trash2, TriangleAlert } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
+import { browseClosed, browseFailed, browseHeard, browseSent, emptyBrowse, LOST, opHeard, type Browse } from "./marketplaceFlow";
 
-import { AddByHand, Found, InstalledCard, Link, NAME_OK, Problem, TrustSwitch, clean, httpsUrl, labelFor, listed, typeOf, MissingValues } from "./MarketplaceParts";
+import { AddByHand, Found, InstalledCard, Link, NAME_OK, Problem, TrustSwitch, clean, httpsUrl, labelFor, typeOf, MissingValues } from "./MarketplaceParts";
 import type { Ctx, CursorStatus, SignIn, Tab, Test } from "./MarketplaceParts";
 
-// One catalogue tab: search (300 ms), Load more, one request at a time so an old answer can't replace a newer search
-function useBrowse<T extends { name: string }>(tab: "mcp" | "plugins", on: boolean, socket: WebSocket | null, busy: React.RefObject<unknown>) {
+// A request id per message: the answer and any error come back with it, so an old or foreign one is simply not matched
+let counter = 0;
+export const newRequestId = () => `mp${Date.now().toString(36)}-${++counter}`;
+
+// One catalogue tab: search (300 ms), Load more. Only the answer to the latest request is used.
+function useBrowse<T extends { name: string }>(tab: "mcp" | "plugins", on: boolean, socket: WebSocket | null) {
     const [q, setQ] = useState("");
     const [applied, setApplied] = useState("");
-    const [items, setItems] = useState<T[]>([]);
-    const [next, setNext] = useState<string>();
-    const [status, setStatus] = useState<"idle" | "loading" | "ok" | "error">("idle");
-    const [more, setMore] = useState(false);
-    const [error, setError] = useState("");
-    const want = useRef("");
-    const flight = useRef<{ search: string; more: boolean } | null>(null);
-    const nextRef = useRef<string | undefined>(undefined);
-    nextRef.current = next;
+    const [b, setB] = useState<Browse<T>>(emptyBrowse);
+    const latest = useRef({ applied, next: b.next });
+    latest.current = { applied, next: b.next };
 
-    const request = (loadMore: boolean) => {
-        if (socket?.readyState !== WebSocket.OPEN) {
-            setStatus("error");
-            setError("Not connected to the server. Try again once it reconnects.");
-            return;
-        }
-        flight.current = { search: want.current, more: loadMore };
-        setError("");
-        loadMore ? setMore(true) : setStatus("loading");
-        const msg: IncomingMessgageType = {
-            type: "browse-marketplace",
-            payload: { tab, search: want.current, ...(loadMore && nextRef.current ? { cursor: nextRef.current } : {}) },
-        };
+    const request = (more: boolean) => {
+        if (socket?.readyState !== WebSocket.OPEN) return setB((x) => browseFailed(x, "Not connected to the server. Try again once it reconnects."));
+        const id = newRequestId();
+        setB((x) => browseSent(x, id, more));
+        const { applied: search, next } = latest.current;
+        const msg: IncomingMessgageType = { type: "browse-marketplace", requestId: id, payload: { tab, search, ...(more && next ? { cursor: next } : {}) } };
         socket.send(JSON.stringify(msg));
-    };
-    const fail = (message: string) => {
-        flight.current = null;
-        setMore(false);
-        setError(message);
-        setStatus("error");
     };
 
     useEffect(() => {
         const t = setTimeout(() => setApplied(q), q === applied ? 0 : 300);
         return () => clearTimeout(t);
     }, [q]);
+    // Closing the dialog drops what is in flight; opening it (or a new search) asks again
     useEffect(() => {
-        if (!on) return;
-        want.current = applied;
-        if (!flight.current) request(false);
-        else setStatus("loading"); // the answer in flight is for an older search: it is dropped and this one is sent
+        if (!on) setB(browseClosed);
+        else request(false);
     }, [applied, on, socket]);
 
     useEffect(() => {
         if (!socket) return;
         const onMsg = (e: MessageEvent) => {
-            let m: OutgoingMessageType;
             try {
-                m = JSON.parse(e.data);
+                const m: OutgoingMessageType = JSON.parse(e.data);
+                setB((x) => browseHeard(x, m, tab));
             } catch {
-                return;
+                /* not JSON: App reports it */
             }
-            if (m.type === "error" && flight.current && !busy.current) return fail(m.payload.message);
-            if (m.type !== "marketplace" || m.payload.tab !== tab || !flight.current) return;
-            const f = flight.current;
-            flight.current = null;
-            if (f.search !== want.current) return request(false);
-            const got = (m.payload.tab === "mcp" ? m.payload.servers : m.payload.plugins) as unknown as T[];
-            setItems((old) => (f.more ? [...old, ...got.filter((g) => !old.some((o) => o.name === g.name))] : got));
-            setNext(m.payload.tab === "mcp" ? m.payload.next : undefined);
-            setMore(false);
-            setStatus("ok");
         };
-        const onClose = () => flight.current && fail("The connection was lost. Retry once it is back.");
+        const onClose = () => setB((x) => (x.flight ? browseFailed(x, "The connection was lost. Retry once it is back.") : x));
         socket.addEventListener("message", onMsg);
         socket.addEventListener("close", onClose);
         return () => {
@@ -107,7 +82,7 @@ function useBrowse<T extends { name: string }>(tab: "mcp" | "plugins", on: boole
         };
     }, [socket]);
 
-    return { q, setQ, items, next, status, more, error, retry: () => request(false), loadMore: () => request(true) };
+    return { q, setQ, ...b, retry: () => request(false), loadMore: () => request(true) };
 }
 
 // Typed values show as typed, secret ones stay <KEY>; the backend built the rest
@@ -118,8 +93,6 @@ function shown(text: string, o: CatalogOption, vals: Record<string, string>) {
         return input && !input.secret && v ? v : m;
     });
 }
-
-type Repeatable = { repeated?: boolean }; // ponytail: not in CatalogInput yet; see the report
 
 function McpDetail({ server, busy, error, installing, onBack, onInstall }: {
     server: CatalogServer;
@@ -199,7 +172,6 @@ function McpDetail({ server, busy, error, installing, onBack, onInstall }: {
                     {o.inputs.map((i) => {
                         const id = `in-${idx}-${i.key}`;
                         const set = (v: string) => setVals((all) => ({ ...all, [i.key]: v }));
-                        const rep = (i as Repeatable & typeof i).repeated;
                         return (
                             <div key={i.key} className="space-y-1">
                                 <label htmlFor={id} className="text-sm font-medium break-words">
@@ -221,7 +193,7 @@ function McpDetail({ server, busy, error, installing, onBack, onInstall }: {
                                             ))}
                                         </SelectContent>
                                     </Select>
-                                ) : rep ? (
+                                ) : i.repeated ? (
                                     <Textarea id={id} className="min-h-16 font-mono text-sm" placeholder="One per line" aria-required={i.required} disabled={installing} value={vals[i.key] ?? ""} onChange={(e) => set(e.target.value)} />
                                 ) : (
                                     <Input id={id} className="font-mono" type={i.secret ? "password" : "text"} autoComplete="off" aria-required={i.required} disabled={installing} value={vals[i.key] ?? ""} onChange={(e) => set(e.target.value)} />
@@ -295,14 +267,45 @@ function PluginDetail({ plugin, busy, installing, error, found, onBack, onInstal
                     {[plugin.category, plugin.author && `by ${plugin.author}`, plugin.version && `version ${plugin.version}`].filter(Boolean).map(clean).join(" · ")}
                 </p>
                 <p className="mt-2 whitespace-pre-line break-words text-sm">{clean(plugin.description)}</p>
-                <p className="mt-1 text-sm">
-                    Source repository: <Link href={plugin.homepage}>{clean(plugin.homepage)}</Link>
-                    {!httpsUrl(plugin.homepage) && <span className="text-muted-foreground">not given</span>}
-                </p>
+                <div className="mt-2 space-y-1 rounded-md border p-2 text-sm break-words">
+                    <p>
+                        Source repository: {plugin.source ? <Link href={plugin.source.url}>{clean(plugin.source.url)}</Link> : <span className="text-muted-foreground">not given</span>}
+                        {plugin.source?.path ? <span className="text-muted-foreground"> (folder {clean(plugin.source.path)})</span> : null}
+                    </p>
+                    <p>
+                        Commit:{" "}
+                        {plugin.source?.commit ? <code className="break-all">{clean(plugin.source.commit)}</code> : <span className="text-muted-foreground">none pinned: the repository's current version is fetched</span>}
+                    </p>
+                    <p>
+                        Installing downloads this code to this computer. Hooks and servers in it can run code here. Install only if you trust it.
+                        {httpsUrl(plugin.homepage) && plugin.homepage !== plugin.source?.url && (
+                            <>
+                                {" "}
+                                <Link href={plugin.homepage}>Homepage</Link>
+                            </>
+                        )}
+                    </p>
+                </div>
+                {plugin.declares && (
+                    <p className="mt-2 text-sm break-words">
+                        The catalogue lists:{" "}
+                        {[
+                            plugin.declares.skills && `${plugin.declares.skills} skill(s)`,
+                            plugin.declares.commands && `${plugin.declares.commands} command(s)`,
+                            plugin.declares.agents && `${plugin.declares.agents} subagent(s)`,
+                            plugin.declares.hooks && "hooks",
+                            plugin.declares.mcpServers && `MCP servers ${plugin.declares.mcpServers.map(clean).join(", ")}`,
+                            plugin.declares.lspServers && `language servers ${plugin.declares.lspServers.map(clean).join(", ")}`,
+                        ]
+                            .filter(Boolean)
+                            .join("; ")}
+                        .
+                    </p>
+                )}
             </div>
             <p role="note" className="rounded-md border p-2 text-sm">
                 Skills, commands and MCP servers work in both Claude and Codex. Hooks, subagents and language servers work only in Claude, and hooks and language servers run code on this computer.
-                What this plugin contains is shown once it is installed, from the files that were really found.
+                What it really contains is shown once it is installed, from the files that were found.
             </p>
             {plugin.unsupported && <p className="rounded-md border border-amber-500/50 bg-amber-500/10 p-2 text-sm break-words">Can't be installed: {clean(plugin.unsupported)}</p>}
             {!found && !plugin.unsupported && (
@@ -393,14 +396,15 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
     const [justInstalled, setJustInstalled] = useState("");
     const [confirm, setConfirm] = useState<Integration | null>(null);
     const [handKey, setHandKey] = useState(0);
-    const op = useRef<{ key: string; done: (m: OutgoingMessageType) => boolean; then?: () => void; timer: number } | null>(null);
+    const op = useRef<{ id: string; key: string; then?: () => void; timer: number } | null>(null);
     const body = useRef<HTMLDivElement>(null);
     const back = useRef("");
 
-    const mcp = useBrowse<CatalogServer>("mcp", seen.mcp, socket, op);
-    const plugins = useBrowse<MarketplacePlugin>("plugins", seen.plugins, socket, op);
+    const mcp = useBrowse<CatalogServer>("mcp", open && seen.mcp, socket);
+    const plugins = useBrowse<MarketplacePlugin>("plugins", open && seen.plugins, socket);
     const project = workspaces.find((w) => w.id === projectId);
-    const have = new Set(integrations.map((i) => i.name));
+    // Matched on where it came from, not on its name; what was added by hand has no origin
+    const installedOf = (catalog: "registry" | "plugins", name: string) => integrations.find((i) => i.origin?.catalog === catalog && i.origin.name === name);
 
     const end = (err?: string) => {
         const o = op.current;
@@ -413,15 +417,16 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
             setSay(err);
         }
     };
-    const run: Ctx["run"] = (key, msg, done, then) => {
+    const run: Ctx["run"] = (key, msg, then) => {
         if (op.current) return;
         setErrors((e) => Object.fromEntries(Object.entries(e).filter(([k]) => k !== key)));
         if (socket?.readyState !== WebSocket.OPEN) {
             setErrors((e) => ({ ...e, [key]: "Not connected to the server. Try again once it reconnects." }));
             return;
         }
-        socket.send(JSON.stringify(msg));
-        op.current = { key, done, then, timer: window.setTimeout(() => end("The server didn't answer. Check the state and try again."), 180_000) };
+        const id = newRequestId();
+        socket.send(JSON.stringify({ ...msg, requestId: id }));
+        op.current = { id, key, then, timer: window.setTimeout(() => end("The server didn't answer. Check the state and try again."), 180_000) };
         setBusy(key);
         setNotice("");
     };
@@ -451,14 +456,14 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
                 setSignIns((all) => (all[`${id}\0${server}`] ? { ...all, [`${id}\0${server}`]: { ...all[`${id}\0${server}`]!, finished: { ok, message } } } : all));
                 setSay(ok ? "Signed in." : `Sign-in failed. ${message ?? ""}`);
             }
+            // Only the answer (or error) to the change in flight counts; broadcasts and old answers carry no matching id
             const o = op.current;
-            if (m.type === "error") return o ? end(m.payload.message) : undefined;
-            if (o?.done(m)) {
-                end();
-                o.then?.();
-            }
+            const r = opHeard(o, m);
+            if (!o || !r.done) return;
+            end(r.error);
+            if (!r.error) o.then?.();
         };
-        const onClose = () => op.current && end("The connection was lost. Check the state once it is back, then try again.");
+        const onClose = () => op.current && end(LOST);
         socket.addEventListener("message", onMsg);
         socket.addEventListener("close", onClose);
         return () => {
@@ -476,7 +481,11 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
     }, [detail]);
 
     const ctx: Ctx = { project, busy, errors, tests, signIns, cursor, run };
-    const mark = (name: string) => (have.has(labelFor(name)) ? <Badge variant="secondary">Installed</Badge> : null);
+    const mark = (catalog: "registry" | "plugins", name: string, version?: string) => {
+        const o = installedOf(catalog, name)?.origin;
+        if (!o) return null;
+        return <Badge variant="secondary">{o.version && version && o.version !== version ? `Installed (version ${clean(o.version)})` : "Installed"}</Badge>;
+    };
     const openDetail = (d: Detail) => {
         back.current = d.kind === "mcp" ? d.server.name : d.plugin.name;
         setJustInstalled("");
@@ -491,6 +500,7 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
             open={open}
             onOpenChange={(o) => {
                 setOpen(o);
+                if (!o) end(); // an answer that comes later is ignored
                 if (o) {
                     setProjectId(workspace?.id ?? workspaces[0]?.id ?? "");
                     setDetail(null);
@@ -578,7 +588,6 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
                                     run(
                                         "install",
                                         { type: "install-server", payload: { name: detail.server.name, version: detail.server.version, choice: { kind: o.kind, index: o.index }, values, label, trusted, ...(project && { workspaceId: project.id }) } },
-                                        (m) => m.type === "integrations" && m.payload.integrations.some((i) => i.name === label),
                                         () => {
                                             setNotice(`Installed ${label}${project ? ` and switched it on in ${project.name}` : ""}. Test it from the Installed tab.`);
                                             setSay(`Installed ${label}.`);
@@ -607,12 +616,12 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
                                                         </Badge>
                                                     ))}
                                                     {!kinds.length && <Badge variant="outline">Not supported yet</Badge>}
-                                                    {mark(s.name)}
+                                                    {mark("registry", s.name, s.version)}
                                                 </>
                                             }
                                             action={
-                                                <Button size="sm" variant="outline" aria-label={`${have.has(labelFor(s.name)) ? "Details of" : "Install"} ${clean(s.title || s.name)}`} onClick={() => openDetail({ kind: "mcp", server: s })}>
-                                                    {have.has(labelFor(s.name)) ? "Details" : "Install"}
+                                                <Button size="sm" variant="outline" aria-label={`${installedOf("registry", s.name) ? "Details of" : "Install"} ${clean(s.title || s.name)}`} onClick={() => openDetail({ kind: "mcp", server: s })}>
+                                                    {installedOf("registry", s.name) ? "Details" : "Install"}
                                                 </Button>
                                             }
                                         />
@@ -633,12 +642,11 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
                                     run(
                                         "install",
                                         { type: "install-plugin", payload: { name: detail.plugin.name, label, trusted, ...(project && { workspaceId: project.id }) } },
-                                        (m) => m.type === "integrations" && m.payload.integrations.some((i) => i.name === label),
                                         () => (setJustInstalled(label), setSay(`Installed ${label}.`)),
                                     )
                                 }
                             >
-                                {found && <Found i={found} busy={!!busy} saving={!!busy?.startsWith("values:")} error={errors[`values:${found.id}`]} onSave={(values) => run(`values:${found.id}`, { type: "set-plugin-values", payload: { id: found.id, values } }, listed)} />}
+                                {found && <Found i={found} busy={!!busy} saving={!!busy?.startsWith("values:")} error={errors[`values:${found.id}`]} onSave={(values) => run(`values:${found.id}`, { type: "set-plugin-values", payload: { id: found.id, values } })} />}
                             </PluginDetail>
                         ) : (
                             <Catalogue
@@ -669,12 +677,12 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
                                             <>
                                                 {p.category && <Badge variant="outline">{clean(p.category)}</Badge>}
                                                 {p.unsupported && <Badge variant="outline">Not supported yet</Badge>}
-                                                {mark(p.name)}
+                                                {mark("plugins", p.name, p.version)}
                                             </>
                                         }
                                         action={
-                                            <Button size="sm" variant="outline" aria-label={`${have.has(labelFor(p.name)) ? "Details of" : "Install"} ${clean(p.name)}`} onClick={() => openDetail({ kind: "plugin", plugin: p })}>
-                                                {have.has(labelFor(p.name)) ? "Details" : "Install"}
+                                            <Button size="sm" variant="outline" aria-label={`${installedOf("plugins", p.name) ? "Details of" : "Install"} ${clean(p.name)}`} onClick={() => openDetail({ kind: "plugin", plugin: p })}>
+                                                {installedOf("plugins", p.name) ? "Details" : "Install"}
                                             </Button>
                                         }
                                     />
@@ -714,7 +722,7 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
                         </AlertDialogHeader>
                         <AlertDialogFooter>
                             <AlertDialogCancel>Cancel</AlertDialogCancel>
-                            <AlertDialogAction onClick={() => confirm && run(`del:${confirm.id}`, { type: "delete-integration", payload: { id: confirm.id } }, listed, () => setSay(`Uninstalled ${confirm.name}.`))}>Uninstall</AlertDialogAction>
+                            <AlertDialogAction onClick={() => confirm && run(`del:${confirm.id}`, { type: "delete-integration", payload: { id: confirm.id } }, () => setSay(`Uninstalled ${confirm.name}.`))}>Uninstall</AlertDialogAction>
                         </AlertDialogFooter>
                     </AlertDialogContent>
                 </AlertDialog>

@@ -239,6 +239,12 @@ const needsSignIn = (doc: IntegrationDoc, server: string) => {
     return state === "dead" || (state === "none" && wantsSignIn(String(doc._id), server));
 };
 
+// Where it was installed from; nothing for what was added by hand
+const originOf = (i: IntegrationDoc): { origin?: Integration["origin"] } => {
+    const o = (i as { origin?: Integration["origin"] }).origin;
+    return o && (o.catalog === "registry" || o.catalog === "plugins") && typeof o.name === "string" ? { origin: { catalog: o.catalog, name: o.name, ...(typeof o.version === "string" && { version: o.version }) } } : {};
+};
+
 // What the browser sees: never the env/header values, which are usually API keys
 function toClientIntegration(i: IntegrationDoc): Integration {
     const c = withDefaults(i.config);
@@ -253,6 +259,8 @@ function toClientIntegration(i: IntegrationDoc): Integration {
             unsupported: c.unsupported,
             servers: c.servers.map((s) => s.name),
             serversNeedingAuth: c.servers.map((s) => s.name).filter((n) => needsSignIn(i, n)),
+            signedIn: c.servers.map((s) => s.name).filter((n) => signInState(i, n) === "ok"),
+            ...originOf(i),
         };
     }
     return {
@@ -260,7 +268,8 @@ function toClientIntegration(i: IntegrationDoc): Integration {
         summary: c.kind === "stdio" ? (c.secretArgs ? show(c.command) : [c.command, ...c.args].map(quoteArg).join(" ")) : remoteSummary(c),
         // ?? {}: records saved before the schema kept empty objects have no env/headers
         secretKeys: Object.keys((c.kind === "stdio" ? c.env : c.headers) ?? {}),
-        ...(c.kind === "stdio" ? {} : { needsAuth: needsSignIn(i, "") }),
+        ...(c.kind === "stdio" ? {} : { needsAuth: needsSignIn(i, ""), signedIn: signInState(i, "") === "ok" ? [""] : [] }),
+        ...originOf(i),
     };
 }
 
@@ -298,11 +307,11 @@ async function integrationsOf(workspaceId: unknown): Promise<OutgoingMessageType
 }
 
 // Installs a plugin and stores it, one at a time with other name checks. If storing fails, the files go too.
-function storePlugin(entry: Parameters<typeof installPlugin>[0], name: string, trusted: boolean) {
+function storePlugin(entry: Parameters<typeof installPlugin>[0], name: string, trusted: boolean, origin?: Integration["origin"]) {
     return oneAtATime(async () => {
         const config = await installPlugin(entry, name);
         try {
-            return await IntegrationModel.create({ name, trusted, config, createdAt: new Date() });
+            return await IntegrationModel.create({ name, trusted, config, ...(origin && { origin }), createdAt: new Date() });
         } catch (e) {
             await removePlugin(name).catch((r) => console.error(`plugin cleanup failed: ${errorKind(r)}`));
             throw e;
@@ -555,14 +564,16 @@ export async function handleIntegration(
         if (!success) throw invalid(msg.type, error);
 
         // The entry is fetched again here: the browser only says which one and what was typed
-        const config = buildConfig(await fetchServer(data.name, data.version), data.choice, data.values);
+        const registryEntry = await fetchServer(data.name, data.version);
+        const config = buildConfig(registryEntry, data.choice, data.values);
+        const origin = { catalog: "registry" as const, name: registryEntry.name, version: registryEntry.version };
         const program = runtimeOf(config);
         if (program && !Bun.which(program)) throw new Error(`"${program}" isn't installed on this computer, and this server needs it. Install it and try again.`);
         if (data.workspaceId && !(await WorkspaceModel.exists({ _id: data.workspaceId }))) throw new Error("This project no longer exists.");
         const create = () =>
             oneAtATime(async () => {
                 await assertNamesFree([data.label]);
-                return IntegrationModel.create({ name: data.label, trusted: data.trusted, config, createdAt: new Date() });
+                return IntegrationModel.create({ name: data.label, trusted: data.trusted, config, origin, createdAt: new Date() });
             });
         const workspaceId = data.workspaceId;
         if (!workspaceId) {
@@ -600,12 +611,12 @@ export async function handleIntegration(
         const workspaceId = data.workspaceId;
         if (workspaceId && !(await WorkspaceModel.exists({ _id: workspaceId }))) throw new Error("This project no longer exists.");
         if (!workspaceId) {
-            testInBackground((await storePlugin(entry, label, data.trusted))._id, announce);
+            testInBackground((await storePlugin(entry, label, data.trusted, { catalog: "plugins", name: entry.name, ...(entry.version && { version: entry.version }) }))._id, announce);
             return list();
         }
         // Held for the whole install, so a busy project refuses it before anything is fetched
         return holdProjects(async () => [workspaceId], "installing a plugin", async () => {
-            const doc = await storePlugin(entry, label, data.trusted);
+            const doc = await storePlugin(entry, label, data.trusted, { catalog: "plugins", name: entry.name, ...(entry.version && { version: entry.version }) });
             try {
                 await WorkspaceModel.updateOne({ _id: workspaceId }, { $addToSet: { integrations: String(doc._id) } });
                 announce(await integrationsOf(workspaceId));
