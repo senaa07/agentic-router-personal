@@ -25,18 +25,25 @@ const base = (sessionDir: string, task: Task) => join(sessionDir, task.agent, St
 export async function appendStep(sessionDir: string, task: Task, step: StepLine): Promise<void> {
     await mkdir(join(sessionDir, task.agent), { recursive: true, mode: 0o700 });
     const line = step.output && step.output.length > OUTPUT_CAP ? { ...step, output: step.output.slice(0, OUTPUT_CAP) } : step;
-    await appendFile(base(sessionDir, task) + ".jsonl", JSON.stringify(line) + "\n");
+    await appendFile(base(sessionDir, task) + ".jsonl", "\n" + JSON.stringify(line) + "\n");
 }
 
 export async function readSteps(sessionDir: string, task: Task): Promise<StepLine[]> {
     const file = Bun.file(base(sessionDir, task) + ".jsonl");
     if (!(await file.exists())) return [];
     const steps: StepLine[] = [];
-    for (const line of (await file.text()).split("\n")) {
+    const lines = (await file.text()).split("\n");
+    let warned = false;
+    lines.forEach((line, i) => {
+        if (!line) return;
         try {
-            if (line) steps.push(JSON.parse(line));
-        } catch {} // a half-written line from a crash
-    }
+            steps.push(JSON.parse(line));
+        } catch {
+            // A half-written last line is a crash leftover; anywhere else it means lost data. Don't print the line: it can hold secrets.
+            if (!warned && lines.slice(i + 1).some(Boolean)) console.warn(`Skipped an unreadable line in ${file.name}`);
+            warned = true;
+        }
+    });
     return task.undoneFrom ? steps.filter((s) => s.n < task.undoneFrom!) : steps;
 }
 
@@ -58,8 +65,11 @@ export async function writeCheckpoint(sessionDir: string, task: Task, threadId?:
         const target = s.command ? `\`${oneLine(s.command)}\`` : s.file ? oneLine(s.file, 120) : "";
         const added = s.files.reduce((n, f) => n + f.added, 0);
         const removed = s.files.reduce((n, f) => n + f.removed, 0);
-        const result = s.files.length ? `+${added} -${removed}` : s.exitCode !== undefined ? `exit ${s.exitCode}, no file changes` : "no file changes";
-        lines.push(`${s.n}. ${hhmm(s.at)} ${oneLine(s.name, 40)} ${target}`.trimEnd() + `   ${s.ok || s.exitCode !== undefined ? "" : "failed, "}${result}`);
+        const result = [
+            s.exitCode ? `exit ${s.exitCode}` : !s.ok ? "failed" : "",
+            s.files.length ? `+${added} -${removed}` : s.before ? "no file changes" : "",
+        ].filter(Boolean).join(", ");
+        lines.push(`${s.n}. ${hhmm(s.at)} ${oneLine(s.name, 40)} ${target}`.trimEnd() + (result ? `   ${result}` : ""));
     }
     if (lastMessage) lines.push(`Last message: "${oneLine(lastMessage, 300)}"`);
     await mkdir(join(sessionDir, task.agent), { recursive: true, mode: 0o700 });

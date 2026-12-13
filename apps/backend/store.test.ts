@@ -1,9 +1,9 @@
-import { test, expect, beforeEach, afterEach } from "bun:test";
+import { test, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { mkdtemp, mkdir, rm, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRepo, snapshot, diff } from "./history";
-import { appendStep, readSteps, planUndo, type StepLine } from "./store";
+import { appendStep, readSteps, writeCheckpoint, planUndo, type StepLine } from "./store";
 import type { Task } from "commons/types";
 
 let dir: string;
@@ -38,6 +38,20 @@ test("skips a half-written last line", async () => {
     await appendStep(dir, t, step(2, "a.txt", "s1", "s2"));
     await appendFile(join(dir, "claude/001.jsonl"), '{"n":3,"na');
     expect((await readSteps(dir, t)).map((s) => s.n)).toEqual([1, 2]);
+    // steps appended after the partial line must not be joined to it and lost
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    await appendStep(dir, t, step(3, "a.txt", "s2", "s3"));
+    await appendStep(dir, t, step(4, "a.txt", "s3", "s4"));
+    expect((await readSteps(dir, t)).map((s) => s.n)).toEqual([1, 2, 3, 4]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+});
+
+test("checkpoint shows a failed command that also changed a file", async () => {
+    const t = task(1);
+    await appendStep(dir, t, { ...step(1, "a.txt", "s0", "s1"), name: "Bash", kind: "command", command: "bun test", ok: false, exitCode: 1 });
+    await writeCheckpoint(dir, t);
+    expect(await Bun.file(join(dir, "claude/001.md")).text()).toContain("`bun test`   exit 1, +1 -0");
 });
 
 test("undo restores each file to just before we first touched it", () => {
