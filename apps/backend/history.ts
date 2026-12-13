@@ -67,7 +67,7 @@ export async function snapshot(repo: Repo): Promise<string> {
             break;
         } catch (e) {
             // A nested repo with no commits can't be indexed at all, so skip that folder.
-            // ponytail: folder names git C-quotes in its error (quotes, newlines) aren't matched and still throw.
+            // ponytail: names with control characters (newline, carriage return) are C-quoted by git, so they aren't matched and still throw.
             const dir = /error: '(.+)\/' does not have a commit checked out/.exec(String(e))?.[1];
             if (!dir || skipped.includes(dir)) throw e;
             skipped.push(dir);
@@ -101,16 +101,20 @@ async function onlyEmptyDirs(p: string): Promise<boolean> {
 
 // Returns the paths left alone because something we didn't record is in the way.
 export async function restore(repo: Repo, items: { path: string; from: string }[]): Promise<string[]> {
-    // Removals first, deepest first, so a file turning into a folder (or back) never collides with its replacement.
+    // Classify first, so the order of items doesn't matter. Only a blob (file or symlink) counts as present;
+    // a folder in the old snapshot means the file wasn't there.
     const present: { path: string; from: string }[] = [];
     const gone: string[] = [];
     for (const item of items) {
-        if (await git(repo, ["ls-tree", "-z", "--name-only", item.from, "--", item.path])) present.push(item);
+        const entry = await git(repo, ["ls-tree", "-z", item.from, "--", item.path]); // "<mode> <type> <sha>\t<path>"
+        if (entry.split(" ")[1] === "blob") present.push(item);
         else gone.push(item.path);
     }
+    // Removals first, deepest first, so a file turning into a folder (or back) never collides with its replacement.
     for (const path of gone.sort((a, b) => b.length - a.length)) {
+        if ((await parents(repo.workTree, path)) !== "ok") continue; // already gone, or outside the project via a symlink
         const full = join(repo.workTree, path);
-        const st = await stat(full); // missing, or parent is a file: already gone
+        const st = await stat(full);
         if (!st) continue;
         // A folder now stands there; clear it only if it holds nothing but empty folders.
         if (!st.isDirectory()) await rm(full, { force: true });
@@ -124,14 +128,21 @@ export async function restore(repo: Repo, items: { path: string; from: string }[
     return left;
 }
 
-// A file or symlink in the way of a parent, or a folder with real content at the path itself.
-async function blocked(root: string, path: string): Promise<boolean> {
+// Walks the parents of path: "bad" if one is a file or symlink, "missing" if one doesn't exist.
+async function parents(root: string, path: string): Promise<"ok" | "missing" | "bad"> {
     const parts = path.split("/");
     for (let i = 1; i < parts.length; i++) {
         const st = await stat(join(root, ...parts.slice(0, i)));
-        if (!st) return false;
-        if (!st.isDirectory()) return true;
+        if (!st) return "missing";
+        if (!st.isDirectory()) return "bad";
     }
+    return "ok";
+}
+
+// A file or symlink in the way of a parent, or a folder with real content at the path itself.
+async function blocked(root: string, path: string): Promise<boolean> {
+    const state = await parents(root, path);
+    if (state !== "ok") return state === "bad";
     const full = join(root, path);
     const st = await stat(full);
     if (!st?.isDirectory()) return false;

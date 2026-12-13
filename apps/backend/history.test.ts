@@ -1,5 +1,5 @@
 import { test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, rename, symlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -204,3 +204,34 @@ test("restore undoes a file that was later replaced by a folder", async () => {
     expect(existsSync(join(project, "x"))).toBe(false);
     expect(await read("zz")).toBe("z");
 });
+
+test("restore never deletes through a symlinked parent", async () => {
+    const c0 = await snapshot(repo);
+    await write("d/f", "inner");
+    await snapshot(repo);
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    await rename(join(project, "d"), join(outside, "d"));
+    await symlink(join(outside, "d"), join(project, "d"));
+    await snapshot(repo);
+    const left = await restore(repo, [{ path: "d/f", from: c0 }, { path: "d", from: c0 }]);
+    expect(left).toEqual([]);
+    expect(await Bun.file(join(outside, "d/f")).text()).toBe("inner");
+    expect(existsSync(join(project, "d"))).toBe(false);
+});
+
+for (const order of ["file first", "folder first"]) {
+    test(`restore treats a folder in the target snapshot as absent (${order})`, async () => {
+        await write("x/y", "c0");
+        const c0 = await snapshot(repo);
+        await write("x/y", "step1");
+        const c1 = await snapshot(repo);
+        await rm(join(project, "x"), { recursive: true });
+        await write("x", "now a file");
+        await snapshot(repo);
+        const items = [{ path: "x", from: c1 }, { path: "x/y", from: c0 }];
+        if (order === "folder first") items.reverse();
+        expect(await restore(repo, items)).toEqual([]);
+        expect(await read("x/y")).toBe("c0");
+    });
+}
