@@ -139,8 +139,11 @@ function define(ctx: Ctx, key: string, meta: Variable, own: Own = {}): { v: stri
         throw new Error(`The value for ${key} isn't one of the allowed choices.`);
     }
     if (ctx.mask && (m.secret ? v !== "" || m.required : v === "" && m.required)) {
-        ctx.holes?.add(`<${key}>`);
-        return { v: `<${key}>`, secret: m.secret };
+        // A repeated secret shows once per line that will be saved
+        const n = m.repeated && v !== "" ? Math.max(1, linesOf(v).length) : 1;
+        const hole = Array.from({ length: n }, () => `<${key}>`).join("\n");
+        ctx.holes?.add(hole);
+        return { v: hole, secret: m.secret };
     }
     return { v, secret: m.secret };
 }
@@ -466,12 +469,13 @@ function remoteConfig(ctx: Ctx, r: Remote): Built {
     if (ctx.keys) {
         // No URL parser accepts <KEY> in a host, so a preview is checked with the defaults, or stand-ins
         const stand = (k: string, m: { default?: string; choices?: string[] }) => m.default ?? m.choices?.[0] ?? (start.includes(`:{${k}}`) ? "1" : "x");
+        // In the form (mask) the check runs on harmless stand-ins for secrets and what is missing, never on <KEY>
         const values = ctx.values
             ? ctx.mask
-                ? Object.fromEntries([...ctx.keys].map(([k, m]) => [k, ctx.values![k] || stand(k, m)])) // typed ones as typed, the rest as stand-ins
+                ? Object.fromEntries([...ctx.keys].map(([k, m]) => [k, !m.secret && ctx.values![k] ? ctx.values![k]! : stand(k, m)]))
                 : ctx.values
             : Object.fromEntries([...ctx.keys].map(([k, m]) => [k, stand(k, m)]));
-        const [h, t] = parts({ ...ctx, values });
+        const [h, t] = parts({ ...ctx, values, mask: false, holes: undefined });
         checkUrl(h.text + t.text, h.text);
     }
     const headers = Object.fromEntries(pairsOf(ctx, r.headers, "header"));

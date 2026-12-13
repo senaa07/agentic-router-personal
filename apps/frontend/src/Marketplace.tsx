@@ -22,7 +22,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { AddByHand, Found, InstalledCard, Problem, clean, labelFor, typeOf } from "./MarketplaceParts";
 import type { Ctx, CursorStatus, SignIn, Tab, Test } from "./MarketplaceParts";
 import { McpDetail, PluginDetail, type Draft } from "./MarketplaceDetails";
-import { browseClosed, browseFailed, browseHeard, browseSent, defaultsOf, emptyBrowse, LOST, opHeard, type Browse } from "./marketplaceFlow";
+import { closedReport, browseClosed, browseFailed, browseHeard, browseSent, defaultsOf, emptyBrowse, LOST, opHeard, type Browse } from "./marketplaceFlow";
 
 // A request id per message: the answer and any error come back with it, so an old or foreign one is simply not matched
 let counter = 0;
@@ -230,7 +230,6 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
                 const { id, name, ...t } = m.payload;
                 setTests((all) => ({ ...all, [id]: t }));
                 setSay(`${name}: ${t.status}`);
-                if (!openRef.current && m.requestId?.startsWith("mp")) (t.ok ? toast.success : toast.error)(`${name}: ${t.status}${t.error ? ` - ${t.error}` : ""}`);
             }
             if (m.type === "sign-in-url") {
                 const { id, server, url, host, warning } = m.payload;
@@ -249,7 +248,9 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
             end(r.error);
             if (!r.error) {
                 const said = o.then?.();
-                if (!openRef.current) toast.success(said || "Done.");
+                // After the dialog was closed: one report per request, a test's result or a text that says what finished
+                const rep = openRef.current ? null : closedReport(m, said || undefined);
+                if (rep) (rep.ok ? toast.success : toast.error)(rep.text);
             }
         };
         const onClose = () => {
@@ -544,7 +545,7 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
                         </AlertDialogHeader>
                         <AlertDialogFooter>
                             <AlertDialogCancel>Cancel</AlertDialogCancel>
-                            <AlertDialogAction onClick={() => confirm && run(`del:${confirm.id}`, { type: "delete-integration", payload: { id: confirm.id } }, () => setSay(`Uninstalled ${confirm.name}.`))}>Uninstall</AlertDialogAction>
+                            <AlertDialogAction onClick={() => confirm && run(`del:${confirm.id}`, { type: "delete-integration", payload: { id: confirm.id } }, () => { const said = `Uninstalled ${confirm.name}.`; setSay(said); return said; })}>Uninstall</AlertDialogAction>
                         </AlertDialogFooter>
                     </AlertDialogContent>
                 </AlertDialog>

@@ -51,6 +51,9 @@ export function valuesToSend(o: CatalogOption, vals: Record<string, string>): Re
 
 // What will be saved, by the same code the server builds it with (run in commons/registry), in mask mode: a secret and a
 // required value still missing show as <KEY>. The server builds the real command itself from what is typed.
+// A run of more than a few spaces shows as visible marks, so blank space can't push text out of sight
+export const visible = (t: string) => t.replace(/ {4,}/g, (m) => "\u2423".repeat(m.length));
+
 export type Preview = { lines: string[]; pairs: { kind: "env" | "header"; name: string; value: string }[]; error?: string };
 export function previewOf(o: CatalogOption, vals: Record<string, string>): Preview {
     try {
@@ -109,4 +112,15 @@ export function usageOf(i: Integration): { Claude: Use[]; Codex: Use[] } {
     if (!Claude.length) Claude.push({ ok: true, text: "nothing to use in it" });
     if (!Codex.length) Codex.push({ ok: false, text: "nothing it can use in it" });
     return { Claude, Codex };
+}
+
+// The one toast for a request whose dialog was closed: an error is reported where it ends (never here), a test gives its
+// result, anything else only if it has a text that says what finished
+export function closedReport(m: OutgoingMessageType, said?: string): { ok: boolean; text: string } | null {
+    if (m.type === "error") return null;
+    if (m.type === "integration-tested") {
+        const { name, ok, status, error } = m.payload;
+        return { ok, text: `${name}: ${status}${error ? ` - ${error}` : ""}` };
+    }
+    return said ? { ok: true, text: said } : null;
 }

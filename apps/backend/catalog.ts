@@ -59,9 +59,21 @@ export async function searchServers(search: string, cursor?: string): Promise<{ 
     const body = page.safeParse(await getJson(`${REGISTRY}/servers?${q}`, "The MCP registry"));
     if (!body.success) throw new Error("The MCP registry sent a response in an unexpected shape.");
     return {
-        items: parseEntries(body.data.servers, "registry").map(toCatalogServer),
+        items: withinBudget(parseEntries(body.data.servers, "registry").map(toCatalogServer)),
         next: body.data.metadata?.nextCursor || undefined,
     };
+}
+
+// A page may send the browser at most this much of the registries' own text; entries past it are listed but can't be installed from here
+const MAX_PAGE = 1_500_000;
+function withinBudget(items: CatalogServer[]): CatalogServer[] {
+    let used = 0;
+    return items.map((s) => {
+        used += JSON.stringify(s).length;
+        if (used <= MAX_PAGE) return s;
+        const unsupported = "This page of the registry is too large to show in full. Search for this server by name to install it.";
+        return { ...s, options: s.options.map(({ raw: _raw, ...o }) => ({ ...o, inputs: [], preview: "", pairs: [], unsupported })), unsupported };
+    });
 }
 
 // One entry, fetched again at install time: the browser's copy is never trusted

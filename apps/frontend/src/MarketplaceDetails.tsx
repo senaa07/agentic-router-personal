@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ArrowLeft, Loader2, Plus, TriangleAlert } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Link, NAME_OK, Problem, TrustSwitch, clean, httpsUrl } from "./MarketplaceParts";
-import { defaultsOf, previewOf, valuesToSend } from "./marketplaceFlow";
+import { defaultsOf, previewOf, valuesToSend, visible } from "./marketplaceFlow";
 
 // What the user has typed for one item; kept while they look at another, dropped when the dialog closes or the install worked
 export type Draft = { idx: number; vals: Record<string, string>; label: string; trusted: boolean };
@@ -153,11 +153,11 @@ export function McpDetail({ server, draft, set, busy, installing, error, note, v
                     <div className="space-y-1">
                         <p className="text-sm font-medium">{o.kind === "package" ? "This command will be saved" : "This address will be saved"}</p>
                         <Problem>{preview.error}</Problem>
-                        {/* Whole, never cut, with invisible characters as escapes; a long one scrolls */}
+                        {/* Whole, never cut: invisible characters as escapes, long runs of spaces as marks, and it wraps */}
                         <ol className="space-y-0.5">
                             {lines.map((l, n) => (
                                 <li key={n}>
-                                    <code className="block overflow-x-auto whitespace-pre rounded bg-muted px-2 py-0.5 text-xs">{l}</code>
+                                    <code className="block break-all whitespace-pre-wrap rounded bg-muted px-2 py-0.5 text-xs">{visible(l)}</code>
                                 </li>
                             ))}
                         </ol>
@@ -165,7 +165,7 @@ export function McpDetail({ server, draft, set, busy, installing, error, note, v
                             <ul className="space-y-0.5 text-xs">
                                 {pairs.map((p, n) => (
                                     <li key={n} className="break-all">
-                                        <span className="text-muted-foreground">{p.kind === "env" ? "env" : "header"}</span> <code className="whitespace-pre-wrap">{p.name}</code> = <code className="whitespace-pre-wrap">{p.value}</code>
+                                        <span className="text-muted-foreground">{p.kind === "env" ? "env" : "header"}</span> <code className="break-all whitespace-pre-wrap">{visible(p.name)}</code> = <code className="break-all whitespace-pre-wrap">{visible(p.value)}</code>
                                     </li>
                                 ))}
                             </ul>
