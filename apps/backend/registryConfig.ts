@@ -101,7 +101,7 @@ function resolve(ctx: Ctx, item: NamedInput | Argument, key: string, strict: boo
         secret ||= f.secret;
         // "Bearer {token}" with no token is left out, not sent as "Bearer "
         if (f.used > 0 && f.filled === 0) vs = [];
-        else if (repeated && f.lines > 1) vs = Array.from({ length: f.lines }, (_, i) => fill(ctx, item.value!, item.variables, own, strict, i).text);
+        else if (repeated) vs = Array.from({ length: f.lines }, (_, i) => fill(ctx, item.value!, item.variables, own, strict, i).text);
         else vs = [f.text];
     } else {
         const d = define(ctx, key, item, own);
@@ -165,9 +165,17 @@ function pairsOf(ctx: Ctx, list: NamedInput[] | null | undefined, kind: Pair["ki
     return out;
 }
 
-const refuse = (what: string, v: string) => {
-    if (v.startsWith("-")) throw new Error(`The ${what} in this entry starts with "-", which isn't allowed.`);
-};
+// Strict patterns per registry type: a name or version can't be anything the launcher reads as another package or option
+const NPM_NAME = /^(?:@[A-Za-z0-9][A-Za-z0-9._~-]*\/)?[A-Za-z0-9][A-Za-z0-9._~-]*$/;
+const PY_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+const VERSION = /^[A-Za-z0-9][A-Za-z0-9.+!_-]*$/;
+const PART = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
+const IMAGE = new RegExp(`^(?:[A-Za-z0-9.-]+(?::[0-9]+)?/)?${PART}(?:/${PART})*(?::\\w[\\w.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$`);
+function checkPackage(type: "npm" | "pypi" | "oci", id: string, version?: string | null) {
+    const okId = type === "npm" ? NPM_NAME.test(id) : type === "pypi" ? PY_NAME.test(id) : IMAGE.test(id);
+    if (!okId) throw new Error(`The ${type} package name in this entry isn't a valid one.`);
+    if (version && !(type === "oci" ? /^\w[\w.-]{0,127}$/ : VERSION).test(version)) throw new Error("The version in this entry isn't a valid one.");
+}
 
 // The options before the package, read as (option, value) pairs from the templates, before any value is
 // filled in: "--opt" with a value, "--opt=value", or an option followed by one value. Flags take none.
@@ -202,16 +210,29 @@ function npxOptions(args: Argument[]) {
     for (const o of readOptions(args, new Set(["-y", "--yes"]))) if (o.src) throw unsupportedOpt(o.name, "npx");
 }
 
-// uvx: only --python <version>
-function uvxOptions(ctx: Ctx, args: Argument[]): string[] {
-    const out: string[] = [];
+// uvx: --python <version>, and --from / --with when they name the listed package itself
+const pyName = (n: string) => n.toLowerCase().replace(/[-_.]+/g, "-");
+function uvxOptions(ctx: Ctx, args: Argument[], p: Pkg): { rt: string[]; from?: string } {
+    const rt: string[] = [];
+    let from: string | undefined;
     for (const o of readOptions(args, new Set())) {
-        if (o.name !== "--python" || !o.src) throw unsupportedOpt(o.name, "uvx");
+        if (!["--python", "--from", "--with"].includes(o.name) || !o.src) throw unsupportedOpt(o.name, "uvx");
         const { v } = resolve(ctx, o.src, o.src.value ? "" : askedKey(ctx, o.src, 0), false);
-        if (ctx.values && v !== "" && !/^[0-9.]+$/.test(v)) throw new Error("The Python version must be digits and dots.");
-        if (v !== "") out.push("--python", v);
+        // A fixed value is checked now; a typed one when it is known
+        if (v === "" || (!ctx.values && /[{<]/.test(v) )) continue;
+        if (o.name === "--python") {
+            if (!/^[0-9.]+$/.test(v)) throw new Error("The Python version must be digits and dots.");
+            rt.push(o.name, v);
+            continue;
+        }
+        const m = /^([A-Za-z0-9._-]+)(\[[A-Za-z0-9._,-]+\])?(?:==(.+))?$/.exec(v);
+        if (!m || pyName(m[1]!) !== pyName(p.identifier) || (m[3] && m[3] !== p.version)) throw unsupportedOpt(o.name, "uvx");
+        // The pinned version is what runs
+        const spec = `${p.identifier}${m[2] ?? ""}${p.version ? `==${p.version}` : ""}`;
+        if (o.name === "--from") from = spec;
+        else rt.push("--with", spec);
     }
-    return out;
+    return { rt, from };
 }
 
 function loopback(host: string) {
@@ -232,12 +253,12 @@ function checkUrl(url: string) {
 
 const D_DROP = new Set(["-i", "--interactive", "-t", "--tty", "--rm"]); // we add -i --rm ourselves; no terminal
 const D_KEEP = new Set(["--init", "--read-only"]);
-const D_VALUE = new Set(["--name"]);
+const D_VALUE = new Set(["--name", "--cap-drop", "--memory", "-m"]);
 const D_ENV = new Set(["-e", "--env"]);
 const D_WARN = new Set(["-v", "--volume", "--mount", "-p", "--publish", "--network"]);
 
 // Docker options, from the templates only: so what is warned about can't change at install
-function dockerOptions(ctx: Ctx, args: Argument[]) {
+function dockerOptions(ctx: Ctx, args: Argument[], declared: Set<string>) {
     const out: string[] = [];
     const env: [string, string][] = [];
     const warnings = new Set<string>();
@@ -261,13 +282,15 @@ function dockerOptions(ctx: Ctx, args: Argument[]) {
         if (D_ENV.has(o.name)) {
             // -e NAME: the value is asked for (as a secret); nothing is passed on from the user's own environment
             if (src.value && !src.value.includes("=")) {
+                // The entry's own variable of that name is the one used (it is added after these options)
+                if (declared.has(src.value)) continue;
                 const d = define(ctx, src.value, { isRequired: true, isSecret: true });
                 if (d.v !== "") addEnv(src.value, d.v);
                 continue;
             }
             if (!src.value) throw new Error("A docker -e in this entry has no name to set.");
         }
-        const r = resolve(ctx, src, src.value ? "" : askedKey(ctx, src, n), false, !!src.isRepeated);
+        const r = resolve(ctx, src, src.value ? "" : askedKey(ctx, src, n), D_ENV.has(o.name), !!src.isRepeated);
         for (const v of r.vs) {
             if (v.startsWith("-")) throw new Error(`A value for ${o.name} starts with "-", which isn't allowed.`);
             if (!D_ENV.has(o.name)) {
@@ -286,8 +309,7 @@ function packageConfig(ctx: Ctx, p: Pkg): Built {
     const type = p.registryType;
     if (type !== "npm" && type !== "pypi" && type !== "oci") throw new Error(`Packages of type "${show(type).slice(0, 20)}" aren't supported yet.`);
     if (p.transport && p.transport.type !== "stdio") throw new Error(`Uses the "${show(p.transport.type).slice(0, 20)}" transport, which isn't supported yet.`);
-    refuse("package name", p.identifier);
-    if (p.version) refuse("version", p.version);
+    checkPackage(type, p.identifier, p.version);
 
     const rtArgs = p.runtimeArguments ?? [];
     const pa = (p.packageArguments ?? []).flatMap((a, i) => argTokens(ctx, a, rtArgs.length + i));
@@ -295,13 +317,14 @@ function packageConfig(ctx: Ctx, p: Pkg): Built {
     let rt: string[] = [];
     let env: [string, string][] = [];
     let warnings: string[] = [];
+    let from: string | undefined;
     let secretArgs = pa.some((x) => x.secret);
     if (type === "oci") {
-        const d = dockerOptions(ctx, rtArgs);
+        const d = dockerOptions(ctx, rtArgs, new Set((p.environmentVariables ?? []).map((e) => e.name)));
         ({ args: rt, env, warnings } = d);
         secretArgs ||= d.secret;
     } else if (type === "npm") npxOptions(rtArgs);
-    else rt = uvxOptions(ctx, rtArgs);
+    else ({ rt, from } = uvxOptions(ctx, rtArgs, p));
     const own = pairsOf(ctx, p.environmentVariables, "env");
     const names = [...env, ...own].map((e) => e[0]);
     if (new Set(names).size !== names.length) throw new Error("An environment variable is set twice in this entry.");
@@ -311,7 +334,7 @@ function packageConfig(ctx: Ctx, p: Pkg): Built {
     });
 
     if (type === "npm") return out("npx", ["-y", p.version ? `${p.identifier}@${p.version}` : p.identifier, ...paT]);
-    if (type === "pypi") return out("uvx", [...rt, p.version ? `${p.identifier}==${p.version}` : p.identifier, ...paT]);
+    if (type === "pypi") return out("uvx", from ? ["--from", from, ...rt, p.identifier, ...paT] : [...rt, p.version ? `${p.identifier}==${p.version}` : p.identifier, ...paT]);
     const last = p.identifier.split("/").pop() ?? "";
     const image = p.version && !/[:@]/.test(last) ? `${p.identifier}:${p.version}` : p.identifier;
     return out("docker", ["run", "-i", "--rm", ...rt, ...own.flatMap(([k]) => ["-e", k]), image, ...paT], warnings);
@@ -330,17 +353,23 @@ function remoteConfig(ctx: Ctx, r: Remote): Built {
     // A preview has <KEY> in place of values, which no URL parser accepts in a host
     if (ctx.values) {
         checkUrl(url);
-        if (new URL(url).username || new URL(url).password) throw new Error("The remote URL needs a host and no user name or password.");
+        if (/[\s\p{Cc}\\]/u.test(url)) throw new Error("The remote URL has a space, control character or backslash in it.");
+        // The host that was written is the host that is used, so a value can't turn a path into one
+        const written = /^https?:\/\/([^/?#]*)/i.exec(url)?.[1] ?? "";
+        const u = new URL(url);
+        const intended = fill(ctx, /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(r.url)?.[1] ?? "", r.variables, {}).text;
+        if (!written || written !== intended || u.username || u.password || u.host !== written.toLowerCase()) throw new Error("The remote URL needs a host and no user name or password.");
     } else if (!/^https:\/\//.test(r.url) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(r.url)) {
         throw new Error("The remote URL must be https (http only on this computer).");
     }
-    // A variable in the host may not be secret (the address is shown); one further on is hidden
+    // A variable in the host must be required and not secret (the address is shown); one further on may be secret and is hidden
     const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(r.url)?.[0].length ?? 0;
     let secretUrl: "path" | undefined;
     for (const m of r.url.matchAll(/\{([^{}]+)\}/g)) {
-        if (!ctx.keys?.get(m[1]!)?.secret) continue;
-        if (m.index! < authority) throw new Error("A secret can't be part of the remote address's host.");
-        secretUrl = "path";
+        const k = ctx.keys?.get(m[1]!);
+        if (!k) continue;
+        if (m.index! < authority && (k.secret || !k.required)) throw new Error("A variable in the remote address's host must be required and not secret.");
+        if (k.secret) secretUrl = "path";
     }
     return { config: { kind: r.type === "sse" ? "sse" : "http", url, headers: Object.fromEntries(pairsOf(ctx, r.headers, "header")), ...(secretUrl ? { secretUrl } : {}) } };
 }
