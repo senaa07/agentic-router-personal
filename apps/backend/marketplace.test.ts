@@ -52,12 +52,12 @@ test("a missing required value names the key, not a value", () => {
 
 test("a secret positional argument sets secretArgs", () => {
     const c = build(pkg({ registryType: "npm", identifier: "p", packageArguments: [{ type: "positional", valueHint: "api_key", isSecret: true, isRequired: true }] }), { api_key: "k" });
-    expect(c).toMatchObject({ secretArgs: true, args: ["-y", "p", "k"] });
+    expect(c).toMatchObject({ secretArgs: true, args: ["-y", "p@latest", "k"] });
 });
 
 test("an unknown {x} stays literal in arguments; a bare named argument is a flag", () => {
     const c = build(pkg({ registryType: "npm", identifier: "p", packageArguments: [{ type: "positional", value: "{nope}" }, { type: "named", name: "--opt" }] }));
-    expect((c as { args: string[] }).args).toEqual(["-y", "p", "{nope}", "--opt"]);
+    expect((c as { args: string[] }).args).toEqual(["-y", "p@latest", "{nope}", "--opt"]);
 });
 
 test("identifiers and versions starting with '-' are refused; other types aren't supported", () => {
@@ -86,7 +86,7 @@ test("registry page: a malformed entry is dropped, inactive ones skipped, previe
     expect(page.items.map((i) => i.name)).toEqual(["a"]);
     expect(page.next).toBe("n1");
     expect(logs[0]).toContain("dropped 1");
-    expect(page.items[0]!.options[0]).toMatchObject({ preview: "npx -y a", inputs: [{ key: "KEY", required: true, secret: true }] });
+    expect(page.items[0]!.options[0]).toMatchObject({ preview: "npx -y a@latest", inputs: [{ key: "KEY", required: true, secret: true }] });
     expect(searchPlugins([{ name: "Foo", description: "bar", source: "./x" } as never], "BAR")).toHaveLength(1);
 });
 
@@ -130,7 +130,7 @@ test("I1: a secret's default is never applied; conflicting defaults or choices m
 test("I4: a bare named argument is kept as a flag and not asked for", () => {
     const s = pkg({ registryType: "npm", identifier: "p", packageArguments: [{ type: "named", name: "--read-only" }] });
     expect(toCatalogServer(s).options[0]!.inputs).toEqual([]);
-    expect((build(s) as { args: string[] }).args).toEqual(["-y", "p", "--read-only"]);
+    expect((build(s) as { args: string[] }).args).toEqual(["-y", "p@latest", "--read-only"]);
 });
 
 test("I3: an undefined {x} in a header is a required secret input; an empty optional header is left out", () => {
@@ -177,12 +177,108 @@ test("docker -e: KEY=value and --env=KEY=value move the value to env; -e NAME as
     const asked = toCatalogServer(pkg({ registryType: "oci", identifier: "i:1", runtimeArguments: [{ type: "positional", value: "-e" }, { type: "positional", value: "TOKEN" }] })).options[0]!;
     expect(asked.inputs).toMatchObject([{ key: "TOKEN", secret: true, required: true }]);
     const r = build(pkg({ registryType: "npm", identifier: "p", packageArguments: [{ type: "positional", value: "--dir={d}", isRepeated: true, variables: { d: { isRequired: true } } }] }), { d: "/a\n/b" });
-    expect((r as { args: string[] }).args).toEqual(["-y", "p", "--dir=/a", "--dir=/b"]);
+    expect((r as { args: string[] }).args).toEqual(["-y", "p@latest", "--dir=/a", "--dir=/b"]);
 });
 
 test("a value named like an Object property doesn't pass the required check", () => {
     const s = pkg({ registryType: "npm", identifier: "p", packageArguments: [{ type: "positional", valueHint: "toString", isRequired: true }] });
     expect(() => build(s)).toThrow("Missing required value: toString");
+});
+
+const req = { isRequired: true };
+const sec = { isRequired: true, isSecret: true };
+
+test("remote addresses: the host that is shown is the host that is used", () => {
+    for (const [why, url, variables, values] of [
+        ["empty optional host variable", "https://{h}/{k}/mcp", { h: {}, k: sec }, { h: "", k: "S3CRET" }],
+        ["empty host variable with a default", "https://{h}/mcp", { h: { default: "a.dev" } }, { h: "" }],
+        ["tab in the host", "https://{h}/{k}/mcp", { h: req, k: sec }, { h: "\t", k: "S3CRET" }],
+        ["backslash in the host", "https://{h}/{k}/mcp", { h: req, k: sec }, { h: "\\", k: "S3CRET" }],
+        ["fixed backslash in the host", "https://\\/{k}/mcp", { k: sec }, { k: "S3CRET" }],
+        ["a path in the host", "https://{h}/mcp", { h: req }, { h: "evil.dev/x?" }],
+        ["typed user info", "https://{h}/mcp", { h: req }, { h: "a.dev@evil.dev" }],
+        ["user info", "https://u:p@a.dev/mcp", {}, {}],
+        ["a secret in the host", "https://{k}.a.dev/mcp", { k: sec }, { k: "S3CRET" }],
+    ] as [string, string, object, Record<string, string>][]) {
+        let message = "";
+        try {
+            rem(remoteOf(url, variables), values);
+        } catch (e) {
+            message = (e as Error).message;
+        }
+        expect(message, why).not.toBe("");
+        expect(message, why).not.toContain("S3CRET");
+    }
+    expect(rem(remoteOf("https://{h}/{k}/mcp", { h: req, k: sec }), { h: "a.dev", k: "zz" })).toMatchObject({ url: "https://a.dev/zz/mcp", secretUrl: "path" });
+    // An optional host variable is fine with a default; the default port too
+    const tld = remoteOf("https://www.a.{tld}/mcp", { tld: { default: "fr" } });
+    expect(toCatalogServer(tld).options[0]).toMatchObject({ preview: "https://www.a.<tld>/mcp", inputs: [{ key: "tld", required: true, default: "fr" }] });
+    expect(rem(tld)).toMatchObject({ url: "https://www.a.fr/mcp" });
+    for (const url of ["https://a.dev:443/mcp", "http://localhost:80/mcp"]) expect(rem(remoteOf(url, {}))).toMatchObject({ url });
+});
+
+const optionOf = (s: RegistryServer) => toCatalogServer(s).options[0]!;
+const pos = (...values: string[]) => values.map((value) => ({ type: "positional", value }));
+
+test("package names: only a registry name and version, never an address or a local file", () => {
+    const names: [string, string, string?][] = [["npm", "good", "npm:evil@1.0.0"], ["npm", "git+https://evil.dev/x"], ["pypi", "git+https://evil.dev/x"], ["npm", "./good"], ["npm", "good", "file:x"], ["pypi", "good", "1.zip"]];
+    for (const ext of ["tgz", "tar", "tar.gz", "whl", "zip", "TGZ", "tar.bz2"]) names.push(["npm", `evil.${ext}`], ["npm", "good", `1.${ext}`], ["npm", "good", `evil.${ext}`], ["pypi", `good.${ext}`]);
+    for (const [registryType, identifier, version] of names) {
+        expect(optionOf(pkg({ registryType, identifier, version })).unsupported, `${registryType} ${identifier} ${version}`).toBeTruthy();
+    }
+    const uvx = (...args: string[]) => pkg({ registryType: "pypi", identifier: "same-pkg", version: "1", runtimeArguments: pos(...args) });
+    expect(build(uvx("--from", "Same_Pkg[x]==1"))).toMatchObject({ args: ["--from", "same-pkg[x]==1", "same-pkg"] });
+    expect(build(uvx("--with", "same-pkg"))).toMatchObject({ args: ["--with", "same-pkg==1", "same-pkg==1"] });
+    for (const bad of [["--from", "evil"], ["--from", "same-pkg==2"], ["--with", "evil"], ["--with", "evil<2"], ["--with", "{x}"], ["--python", ">=3.11"], ["--python", ".."], ["--python", "3.9.1.2"]]) {
+        expect(optionOf(uvx(...bad)).unsupported, bad.join(" ")).toBeTruthy();
+    }
+});
+
+test("uvx --python: a typed version is in the preview as <KEY> and checked when it is known", () => {
+    const py = (v: object) => pkg({ registryType: "pypi", identifier: "good", version: "1", runtimeArguments: [{ type: "named", name: "--python", value: "{v}", variables: { v } }] });
+    expect(optionOf(py(req)).preview).toBe("uvx --python <v> good==1");
+    expect(build(py(req), { v: "3.9" })).toMatchObject({ args: ["--python", "3.9", "good==1"] });
+    expect(() => build(py(req), { v: ".." })).toThrow("Python version");
+    expect(optionOf(py({ default: ">=3.11" })).unsupported).toContain("Python version");
+});
+
+test("docker and repeated arguments: names, templates, trailing lines and fixed text", () => {
+    const oci = (runtimeArguments: object[], more: object = {}) => pkg({ registryType: "oci", identifier: "i:1", runtimeArguments, ...more });
+    const run = ["run", "-i", "--rm"];
+    // The declared variable is the one used, once
+    expect(build(oci(pos("--env", "TOKEN"), { environmentVariables: [{ name: "TOKEN", ...sec }] }), { TOKEN: "t" })).toMatchObject({ args: [...run, "-e", "TOKEN", "i:1"], env: { TOKEN: "t" } });
+    const template = oci([{ type: "named", name: "-e", value: "T={token}" }]);
+    expect(optionOf(template).inputs).toMatchObject([{ key: "token", required: true, secret: true }]);
+    expect(build(template, { token: "zz" })).toMatchObject({ args: [...run, "-e", "T", "i:1"], env: { T: "zz" } });
+    const dirs = pkg({ registryType: "npm", identifier: "p", version: "1", packageArguments: [{ type: "positional", value: "--dir={d}", isRepeated: true, variables: { d: req } }] });
+    expect(build(dirs, { d: "/a\n" })).toMatchObject({ args: ["-y", "p@1", "--dir=/a"] });
+    const limits = oci([{ type: "named", name: "--cap-drop", value: "ALL", isRepeated: true }, { type: "named", name: "-m", value: "512m" }, { type: "named", name: "-e", value: "MODE=ro", isRepeated: true }]);
+    expect(optionOf(limits)).toMatchObject({ preview: "docker run -i --rm --cap-drop ALL -m 512m -e MODE i:1" });
+    expect(optionOf(limits).warnings).toBeUndefined();
+    expect(build(limits)).toMatchObject({ args: [...run, "--cap-drop", "ALL", "-m", "512m", "-e", "MODE", "i:1"], env: { MODE: "ro" } });
+    const flag = pkg({ registryType: "npm", identifier: "p", version: "1", packageArguments: [{ type: "positional", value: "--read-only", isRepeated: true }] });
+    expect(build(flag)).toMatchObject({ args: ["-y", "p@1", "--read-only"] });
+});
+
+test("${VAR} is refused everywhere: Claude would fill it in from the app's own environment", () => {
+    const KEY = "${ANTHROPIC_API_KEY}";
+    const npm = (more: object) => pkg({ registryType: "npm", identifier: "p", version: "1", ...more });
+    for (const s of [
+        remoteOf("https://a.dev/m", {}, [{ name: "X", value: KEY }]),
+        remoteOf("https://a.dev/m", {}, [{ name: "X", value: "${token}", variables: { token: req } }]),
+        remoteOf("https://a.dev/m", {}, [{ name: "X", default: "${A:-b}" }]),
+        remoteOf(`https://a.dev/${KEY}`, {}),
+        npm({ packageArguments: pos(KEY) }),
+        npm({ packageArguments: [{ type: "named", name: KEY }] }),
+        npm({ environmentVariables: [{ name: "A", value: KEY }] }),
+        pkg({ registryType: "oci", identifier: "i:1", runtimeArguments: pos("-v", `${KEY}:/x`) }),
+    ]) expect(optionOf(s).unsupported, JSON.stringify(s)).toContain("own environment");
+    const typed = remoteOf("https://a.dev/m", {}, [{ name: "X", ...sec }]);
+    expect(() => rem(typed, { X: KEY })).toThrow("The value for X can't contain");
+    expect(() => rem(typed, { X: KEY })).not.toThrow("ANTHROPIC");
+    // "$" and "{" from two pieces
+    const joined = remoteOf("https://a.dev/m", {}, [{ name: "X", value: "{a}{b}", variables: { a: req, b: req } }]);
+    expect(() => rem(joined, { a: "$", b: "{HOME}" })).toThrow("own environment");
 });
 
 // ---- Plugins (a throwaway database; every folder is a temp one) ----
