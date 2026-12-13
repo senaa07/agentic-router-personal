@@ -6,14 +6,20 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { ExternalLink, Loader2, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { usageOf, type Use } from "./marketplaceFlow";
 
 export type Tab = "mcp" | "plugins" | "installed";
 export const NAME_OK = /^[a-zA-Z0-9-]{1,40}$/;
 
-// Registry and plugin text is untrusted: React shows it as plain text; this drops control and bidi-override characters
+// Registry and plugin text is untrusted: React shows it as plain text; this drops control characters (C0, C1),
+// direction marks and overrides, zero-width characters and the byte-order mark, limits the length and the blank lines
 // eslint-disable-next-line no-control-regex
-export const clean = (s?: string) => (s ?? "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f‪-‮⁦-⁩]/g, "");
+const UNSAFE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+export const clean = (s?: string, max = 2000) => {
+    const t = (s ?? "").replace(UNSAFE, "").replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n");
+    return t.length > max ? `${t.slice(0, max)}...` : t;
+};
 // A link only if it is https (no user name or password in it)
 export const httpsUrl = (s?: string) => {
     try {
@@ -78,7 +84,7 @@ export function TrustSwitch({ checked, onChange, disabled, name }: { checked: bo
 }
 
 // Values a plugin's servers still ask for (${NAME} in their config)
-export function MissingValues({ i, busy, saving, error, onSave }: { i: Integration; busy: boolean; saving: boolean; error?: string; onSave: (v: Record<string, string>) => void }) {
+export function MissingValues({ i, busy, saving, error, onSave }: { i: Integration; busy: boolean; saving: boolean; error?: string; onSave: (v: Record<string, string>, done: () => void) => void }) {
     const [vals, setVals] = useState<Record<string, string>>({});
     if (!i.missing?.length) return null;
     return (
@@ -86,7 +92,7 @@ export function MissingValues({ i, busy, saving, error, onSave }: { i: Integrati
             className="space-y-2 rounded-md border p-2"
             onSubmit={(e) => {
                 e.preventDefault();
-                onSave(Object.fromEntries(Object.entries(vals).filter(([, v]) => v !== "")));
+                onSave(Object.fromEntries(Object.entries(vals).filter(([, v]) => v !== "")), () => setVals({})); // typed values are cleared once saved
             }}
         >
             <p className="text-sm font-medium">Values to fill in for {i.name}</p>
@@ -95,7 +101,7 @@ export function MissingValues({ i, busy, saving, error, onSave }: { i: Integrati
                     <label htmlFor={`mv-${i.id}-${k}`} className="break-all text-xs">
                         {clean(k)}
                     </label>
-                    <Input id={`mv-${i.id}-${k}`} type="password" autoComplete="off" className="font-mono" disabled={saving} value={vals[k] ?? ""} onChange={(e) => setVals({ ...vals, [k]: e.target.value })} />
+                    <Input id={`mv-${i.id}-${k}`} type="password" autoComplete="new-password" className="font-mono" disabled={saving} value={vals[k] ?? ""} onChange={(e) => setVals({ ...vals, [k]: e.target.value })} />
                 </div>
             ))}
             <Problem>{error}</Problem>
@@ -107,7 +113,7 @@ export function MissingValues({ i, busy, saving, error, onSave }: { i: Integrati
 }
 
 // What was really found after the install
-export function Found({ i, busy, saving, error, onSave }: { i: Integration; busy: boolean; saving: boolean; error?: string; onSave: (v: Record<string, string>) => void }) {
+export function Found({ i, busy, saving, error, onSave }: { i: Integration; busy: boolean; saving: boolean; error?: string; onSave: (v: Record<string, string>, done: () => void) => void }) {
     const p = i.parts;
     const list = (what: string, names: string[]) => `${names.length} ${what}${names.length === 1 ? "" : "s"}`;
     return (
@@ -119,6 +125,7 @@ export function Found({ i, busy, saving, error, onSave }: { i: Integration; busy
                     <li>{list("command", p.commands)}{p.commands.length ? `: ${p.commands.map(clean).join(", ")}` : ""}</li>
                     <li>{list("subagent", p.agents)} (Claude only)</li>
                     <li>{p.hooks ? "Has hooks (Claude only, they run code on this computer)" : "No hooks"}</li>
+                    <li>{p.lspServers?.length ? `Language servers (Claude only, they run code on this computer): ${p.lspServers.map((x) => clean(x, 60)).join(", ")}` : "No language servers"}</li>
                     <li>{i.servers?.length ? `MCP servers: ${i.servers.map(clean).join(", ")}` : "No MCP servers"}</li>
                 </ul>
             )}
@@ -144,6 +151,7 @@ export type Ctx = {
     signIns: Record<string, SignIn>;
     cursor: Record<string, CursorStatus>;
     run: (key: string, msg: IncomingMessgageType, then?: () => void) => void;
+    forget: (id: string, server: string) => void; // drop a sign-in link
 };
 
 export function InstalledCard({ i, c, onUninstall }: { i: Integration; c: Ctx; onUninstall: () => void }) {
@@ -153,28 +161,32 @@ export function InstalledCard({ i, c, onUninstall }: { i: Integration; c: Ctx; o
     const here = c.busy?.split(":")[1] === i.id;
     const remote = i.kind === "http" || i.kind === "sse";
     const signs = i.kind === "plugin" ? (i.serversNeedingAuth ?? []) : remote && i.needsAuth ? [""] : [];
-    const missing = !!i.missing?.length;
     const cs = p && c.cursor[p.id];
     const names = i.kind === "plugin" ? (i.servers ?? []).map((s) => `${i.name}-${s}`) : [i.name];
-    const written = names.length > 0 && names.every((n) => cs?.written.includes(n));
     const test = c.tests[i.id];
     const mine = Object.entries(c.errors).filter(([k]) => k.split(":")[1] === i.id);
-    const why = (agent: string) => {
-        if (agent === "Codex" && !i.trusted) return "not used: untrusted (turn on the switch below)";
-        if (missing) return `not used: missing values (${i.missing!.map(clean).join(", ")})`;
-        if (signs.length) return "not used: sign-in needed";
-        return agent === "Claude" && !i.trusted ? "used, asks before each tool" : "used";
-    };
-    const cursorWhy = !names.length ? null : written ? "written to .cursor/mcp.json" : cs?.problems.length ? `not written: ${cs.problems.map((p) => clean(p.text)).join("; ")}` : missing ? "not written: missing values" : "not written";
+    const use = usageOf(i);
+    const gone = i.unsupported?.some((u) => u.startsWith("Not installed:"));
+    // Cursor, per server: what its file says, with the reason when a server is not in it
+    const cursorLines: Use[] = gone
+        ? []
+        : names.map((n) => {
+              const sv = i.kind === "plugin" ? n.slice(i.name.length + 1) : "";
+              const why = [...(cs?.problems.filter((x) => x.server === n || !x.server).map((x) => clean(x.text, 300)) ?? []), ...(i.serversMissing?.includes(sv) ? ["waiting for a value"] : [])];
+              const vars = cs?.envVars.filter((v) => v.server === n).map((v) => clean(v.name, 80)) ?? [];
+              const set = vars.length ? ` Set before starting Cursor: ${vars.join(", ")}.` : "";
+              return cs?.written.includes(n) ? { ok: true, text: `${clean(n, 80)}: written to .cursor/mcp.json.${set}` } : { ok: false, text: `${clean(n, 80)}: not written${why.length ? `. ${why.join("; ")}` : ""}.${set}` };
+          });
     return (
         <li className="space-y-2 rounded-md border bg-card p-3" data-row={i.name}>
             <div className="flex flex-wrap items-center gap-2">
-                <span className="break-all font-medium">{i.name}</span>
+                <span className="break-all font-medium">{clean(i.name, 100)}</span>
                 <Badge variant="outline">{i.kind === "plugin" ? "Plugin" : `MCP ${i.kind}`}</Badge>
                 {here && <Loader2 className="size-4 animate-spin" aria-hidden />}
             </div>
-            <code className="block break-all text-xs text-muted-foreground">{clean(i.summary)}</code>
-            {i.secretKeys.length > 0 && <p className="break-all text-xs text-muted-foreground">{i.kind === "stdio" ? "env" : "headers"}: {i.secretKeys.map(clean).join(", ")}</p>}
+            <code className="block break-all text-xs text-muted-foreground">{clean(i.summary, 500)}</code>
+            {i.kind === "plugin" && <Contents i={i} />}
+            {i.secretKeys.length > 0 && <p className="break-all text-xs text-muted-foreground">{i.kind === "stdio" ? "env" : "headers"}: {i.secretKeys.map((k) => clean(k, 80)).join(", ")}</p>}
             <div className="flex flex-wrap gap-x-6 gap-y-2">
                 <label className="flex items-center gap-2 text-sm">
                     <input type="checkbox" role="switch" className="accent-primary" checked={on} disabled={!p || hold} onChange={(e) => p && c.run(`set:${i.id}`, { type: "set-integration", payload: { workspaceId: p.id, id: i.id, enabled: e.target.checked } })} />
@@ -183,22 +195,24 @@ export function InstalledCard({ i, c, onUninstall }: { i: Integration; c: Ctx; o
                 <TrustSwitch name={i.name} checked={i.trusted} disabled={hold} onChange={(trusted) => c.run(`trust:${i.id}`, { type: "trust-integration", payload: { id: i.id, trusted } })} />
             </div>
             {p && on ? (
-                <ul className="space-y-0.5 text-xs">
-                    {(["Claude", "Codex"] as const).map((a) => (
-                        <li key={a} className="break-words">
-                            <Badge variant={why(a).startsWith("not") ? "destructive" : "secondary"}>{a}</Badge> {why(a)}
-                        </li>
-                    ))}
-                    {cursorWhy && (
-                        <li className="break-words">
-                            <Badge variant={written ? "secondary" : "destructive"}>Cursor</Badge> {cursorWhy}
-                        </li>
+                <ul className="space-y-1 text-xs">
+                    {([["Claude", use.Claude], ["Codex", use.Codex], ["Cursor", cursorLines]] as const).map(([a, lines]) =>
+                        lines.length ? (
+                            <li key={a} className="break-words">
+                                <Badge variant={lines.every((l) => l.ok) ? "secondary" : "destructive"}>{a}</Badge>
+                                {lines.map((l, n) => (
+                                    <span key={n} className={cn("ml-1 block", !l.ok && "text-destructive")}>
+                                        {l.text}
+                                    </span>
+                                ))}
+                            </li>
+                        ) : null,
                     )}
                 </ul>
             ) : (
                 p && <p className="text-xs text-muted-foreground">Off in {p.name}.</p>
             )}
-            <MissingValues i={i} busy={hold} saving={here && c.busy!.startsWith("values:")} error={c.errors[`values:${i.id}`]} onSave={(values) => c.run(`values:${i.id}`, { type: "set-plugin-values", payload: { id: i.id, values } })} />
+            <MissingValues i={i} busy={hold} saving={c.busy === `values:${i.id}`} error={c.errors[`values:${i.id}`]} onSave={(values, done) => c.run(`values:${i.id}`, { type: "set-plugin-values", payload: { id: i.id, values } }, done)} />
             {test && (
                 <p className={cn("break-words text-xs", test.ok ? "text-green-700 dark:text-green-400" : "text-destructive")}>
                     Test: {clean(test.status)}
@@ -208,7 +222,7 @@ export function InstalledCard({ i, c, onUninstall }: { i: Integration; c: Ctx; o
             {(i.kind === "plugin" ? i.servers ?? [] : [""]).map((s) => {
                 const si = c.signIns[`${i.id}\0${s}`];
                 const u = si && signInUrl(si.url);
-                return si ? (
+                return si && !i.signedIn?.includes(s) ? (
                     <div key={s} className="space-y-1 text-xs break-words">
                         {si.warning && <p role="alert" className="rounded-md border-2 border-amber-500 bg-amber-500/10 p-2 font-medium">{clean(si.warning)}</p>}
                         {u ? (
@@ -219,7 +233,7 @@ export function InstalledCard({ i, c, onUninstall }: { i: Integration; c: Ctx; o
                             <span className="text-destructive">The sign-in address wasn't a safe link, so it isn't shown.</span>
                         )}
                         <p role="status" className="text-muted-foreground">
-                            {si.finished ? (si.finished.ok ? "Signed in." : `Sign-in failed${si.finished.message ? `: ${clean(si.finished.message)}` : "."}`) : "Waiting for you to finish signing in..."}
+                            {si.finished ? `Sign-in failed${si.finished.message ? `: ${clean(si.finished.message, 300)}` : "."}` : "Waiting for you to finish signing in..."}
                         </p>
                     </div>
                 ) : null;
@@ -235,7 +249,7 @@ export function InstalledCard({ i, c, onUninstall }: { i: Integration; c: Ctx; o
                     </Button>
                 ))}
                 {(i.signedIn ?? []).map((s) => (
-                    <Button key={s} size="sm" variant="outline" disabled={hold} onClick={() => c.run(`signout:${i.id}:${s}`, { type: "sign-out", payload: { id: i.id, ...(s && { server: s }) } })}>
+                    <Button key={s} size="sm" variant="outline" disabled={hold} onClick={() => c.run(`signout:${i.id}:${s}`, { type: "sign-out", payload: { id: i.id, ...(s && { server: s }) } }, () => c.forget(i.id, s))}>
                         Sign out{s ? ` (${clean(s)})` : ""}
                     </Button>
                 ))}
@@ -323,3 +337,29 @@ export function AddByHand({ c, onAdded }: { c: Ctx; onAdded: () => void }) {
     );
 }
 
+
+// What a plugin contains, and what could not be used
+function Contents({ i }: { i: Integration }) {
+    const p = i.parts;
+    const names = (xs: string[]) => (xs.length ? ` (${xs.slice(0, 8).map((x) => clean(x, 60)).join(", ")}${xs.length > 8 ? ", ..." : ""})` : "");
+    const parts = p
+        ? [
+              p.skills.length && `${p.skills.length} skill(s)${names(p.skills)}`,
+              p.commands.length && `${p.commands.length} command(s)${names(p.commands)}`,
+              p.agents.length && `${p.agents.length} subagent(s)${names(p.agents)}`,
+              p.hooks && "hooks",
+              p.lspServers?.length && `language servers${names(p.lspServers)}`,
+              i.servers?.length && `MCP servers${names(i.servers)}`,
+          ].filter(Boolean)
+        : [];
+    return (
+        <div className="space-y-1 text-xs break-words">
+            <p>Contains: {parts.length ? parts.join("; ") : "nothing that can be used"}.</p>
+            {i.unsupported?.map((u) => (
+                <p key={u} className="text-amber-700 dark:text-amber-400">
+                    {clean(u, 300)}
+                </p>
+            ))}
+        </div>
+    );
+}

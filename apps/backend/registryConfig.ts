@@ -450,7 +450,8 @@ export function toCatalogServer(s: RegistryServer): CatalogServer {
             const c = r.config;
             const preview = c.kind === "stdio" ? [c.command, ...c.args].map(quoteArg).join(" ") : c.kind === "plugin" ? "" : show(c.url);
             const pairs = r.pairs.map((p) => ({ ...p, name: show(p.name), value: show(p.value) }));
-            return { ...o, inputs: r.inputs, preview, pairs, ...(r.warnings?.length ? { warnings: r.warnings.map(show) } : {}) };
+            const argv = c.kind === "stdio" ? [c.command, ...c.args].map(show) : undefined;
+            return { ...o, inputs: r.inputs, preview, ...(argv && { argv }), pairs, ...(r.warnings?.length ? { warnings: r.warnings.map(show) } : {}) };
         } catch (e) {
             return { ...o, inputs: [], preview: "", pairs: [], unsupported: (e as Error).message };
         }

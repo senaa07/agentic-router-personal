@@ -192,6 +192,7 @@ export type IntegrationConfig =
               commands: string[];
               agents: string[];
               hooks: boolean;
+              lspServers?: string[]; // language servers (Claude only)
           };
           missing: string[];
           // Parts that can't be used (an MCP bundle, an unreadable server entry, a missing folder)
@@ -270,6 +271,8 @@ export const InstallPluginSchema = z.object({
     label: integrationName.optional(), // the name it is saved under; default: the catalogue name made valid
     trusted: z.boolean(),
     workspaceId: objectId.optional(), // switch it on here too
+    // The source and commit the user was shown; the install is refused if the catalogue now says otherwise
+    shown: z.object({ url: z.string().max(500), commit: z.string().max(100).optional(), ref: z.string().max(100).optional(), path: z.string().max(300).optional() }).optional(),
 });
 export type InstallPluginSchemaType = z.infer<typeof InstallPluginSchema>;
 

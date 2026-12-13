@@ -94,7 +94,6 @@ import {
     Moon,
     MoreHorizontal,
     Pencil,
-    Plug,
     Plus,
     Sparkles,
     Square,
@@ -268,7 +267,8 @@ export function App() {
                     setModels((all) => ({ ...all, [agent]: models }));
                 }
                 if (data.type === "error") {
-                    toast.error(data.payload.message);
+                    // The Marketplace dialog shows its own errors next to the control (its request ids start with "mp")
+                    if (!data.requestId?.startsWith("mp")) toast.error(data.payload.message);
                     const { sessionId } = data.payload;
                     if (sessionId) endRun(sessionId);
                 }

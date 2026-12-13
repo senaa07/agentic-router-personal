@@ -18,7 +18,7 @@ import {
 } from "commons/types";
 import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter, type RunIntegration } from "./adapters";
-import { buildConfig, fetchServer, listPlugins, runtimeOf, searchPlugins, searchServers } from "./catalog";
+import { buildConfig, fetchServer, listPlugins, runtimeOf, searchPlugins, searchServers, sourceOf } from "./catalog";
 import { fillServer, installPlugin, placeholders, pluginName, removePlugin, type PluginConfig } from "./plugins";
 import { accessToken, cancelSignIn, hasManualAuth, remoteOf, signInState, signOut, startSignIn, TemporaryAuthError } from "./oauth";
 import { plainlySafeUrl, projectKey, removeStrayCursorDirs, syncCursor } from "./cursorConfig";
@@ -258,6 +258,7 @@ function toClientIntegration(i: IntegrationDoc): Integration {
             missing: c.missing,
             unsupported: c.unsupported,
             servers: c.servers.map((s) => s.name),
+            serversMissing: c.servers.filter((s) => !fillServer(s.config, valuesOf(i))).map((s) => s.name),
             serversNeedingAuth: c.servers.map((s) => s.name).filter((n) => needsSignIn(i, n)),
             signedIn: c.servers.map((s) => s.name).filter((n) => signInState(i, n) === "ok"),
             ...originOf(i),
@@ -638,6 +639,13 @@ export async function handleIntegration(
         const entry = (await listPlugins()).find((p) => p.name === data.name);
         if (!entry) throw new Error("This plugin isn't in the catalogue.");
         if (entry.unsupported) throw new Error(entry.unsupported);
+        // Before anything is downloaded: what was confirmed on the screen must be what would be fetched
+        if (data.shown) {
+            const now = sourceOf(entry.source);
+            if (now?.url !== data.shown.url || now?.commit !== data.shown.commit || now?.ref !== data.shown.ref || now?.path !== data.shown.path) {
+                throw new Error("The catalogue's source for this plugin has changed since you looked at it. Open the plugin again, check the repository and commit, and confirm again.");
+            }
+        }
         const label = data.label ?? pluginName(data.name);
         const workspaceId = data.workspaceId;
         if (workspaceId && !(await WorkspaceModel.exists({ _id: workspaceId }))) throw new Error("This project no longer exists.");

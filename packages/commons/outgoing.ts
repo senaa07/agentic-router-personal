@@ -219,6 +219,7 @@ export type CatalogOption = {
     label: string; // e.g. "npm @a/b 1.2.0"
     inputs: CatalogInput[];
     preview: string; // command or URL, with <KEY> where a value goes
+    argv?: string[]; // stdio: the command and each argument on its own, with <KEY> where a value goes (preview is these joined)
     // Every env var and header that will be saved: fixed values as they are, typed ones as <KEY>
     pairs: { kind: "env" | "header"; name: string; value: string }[];
     // Docker arguments that widen what the container can reach, to show before Install
@@ -245,7 +246,7 @@ export type MarketplacePlugin = {
     version?: string;
     // Where it is fetched from, shown before Install. https only, never with a user name, password or token.
     // commit: the commit the catalogue pins (absent = the repository's current head is fetched)
-    source?: { url: string; commit?: string; path?: string };
+    source?: { url: string; commit?: string; ref?: string; path?: string };
     // What the catalogue entry itself declares (the files may hold more or less: the install shows what was found)
     declares?: { skills?: number; commands?: number; agents?: number; hooks?: boolean; mcpServers?: string[]; lspServers?: string[] };
     unsupported?: string;
@@ -263,10 +264,11 @@ export type Integration = {
     summary: string; // command line, URL or plugin folder
     secretKeys: string[];
     // Plugins: what they contain, what is missing, their servers' names
-    parts?: { skills: string[]; commands: string[]; agents: string[]; hooks: boolean };
+    parts?: { skills: string[]; commands: string[]; agents: string[]; hooks: boolean; lspServers?: string[] };
     missing?: string[];
     unsupported?: string[]; // plugin parts that can't be used, and why
     needsAuth?: boolean; // a remote server that needs signing in
+    serversMissing?: string[]; // plugin: names of its servers that wait for a value
     serversNeedingAuth?: string[]; // plugin: names of its remote servers that need signing in
     servers?: string[];
     // Where it was installed from; none for what was added by hand

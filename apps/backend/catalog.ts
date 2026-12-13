@@ -185,14 +185,15 @@ function publicRepo(u: unknown): string | undefined {
 const MARKETPLACE_REPO = "https://github.com/anthropics/claude-plugins-official";
 const SHA = /^([0-9a-f]{40}|[0-9a-f]{64})$/i;
 
-function sourceOf(s: CatalogPlugin["source"]): MarketplacePlugin["source"] {
+export function sourceOf(s: CatalogPlugin["source"]): MarketplacePlugin["source"] {
     if (typeof s === "string") return s.startsWith("./") ? { url: MARKETPLACE_REPO, path: s.slice(2).slice(0, 200) || undefined } : undefined;
     const o = s as Record<string, unknown>;
     const url = publicRepo(o.source === "github" ? o.repo : o.url);
     if (!url) return undefined;
     const commit = typeof o.sha === "string" && SHA.test(o.sha) ? o.sha.toLowerCase() : undefined;
     const path = typeof o.path === "string" ? o.path.slice(0, 200) : undefined;
-    return { url, ...(commit && { commit }), ...(path && { path }) };
+    const ref = !commit && typeof o.ref === "string" && o.ref ? o.ref.slice(0, 100) : undefined;
+    return { url, ...(commit && { commit }), ...(ref && { ref }), ...(path && { path }) };
 }
 
 // How many things an entry declares: a list, a path, or a map
