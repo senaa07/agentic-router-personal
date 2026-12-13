@@ -16,7 +16,8 @@ import {
 import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter, type RunIntegration } from "./adapters";
 import { buildConfig, fetchServer, listPlugins, runtimeOf, searchPlugins, searchServers } from "./catalog";
-import { busyWorkspaces, invalid, runningSessions } from "./shared";
+import { quoteArg } from "./registryConfig";
+import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
 
 type IntegrationDoc = {
     _id: unknown;
@@ -104,6 +105,25 @@ export async function resolveIntegrations(workspaceId: unknown): Promise<RunInte
     return runs;
 }
 
+// A URL with a secret in it shows its origin only, or nothing if the secret is in the host part
+function remoteSummary(c: Extract<IntegrationConfig, { kind: "http" | "sse" }>) {
+    if (!c.secretUrl) return c.url;
+    if (c.secretUrl === "host") return "(hidden: the address holds a secret)";
+    try {
+        return `${new URL(c.url).origin}/ (the rest of the address is hidden)`;
+    } catch {
+        return "(hidden: the address holds a secret)";
+    }
+}
+
+// Name check and create happen one at a time, so two installs of the same (or a case-variant) name can't both pass
+let queue: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+    const r = queue.then(fn);
+    queue = r.catch(() => {});
+    return r;
+}
+
 // What the browser sees: never the env/header values, which are usually API keys
 function toClientIntegration(i: IntegrationDoc): Integration {
     const c = withDefaults(i.config);
@@ -120,7 +140,7 @@ function toClientIntegration(i: IntegrationDoc): Integration {
     }
     return {
         ...base,
-        summary: c.kind === "stdio" ? (c.secretArgs ? c.command : [c.command, ...c.args].join(" ")) : c.url,
+        summary: c.kind === "stdio" ? (c.secretArgs ? c.command : [c.command, ...c.args].map(quoteArg).join(" ")) : remoteSummary(c),
         // ?? {}: records saved before the schema kept empty objects have no env/headers
         secretKeys: Object.keys((c.kind === "stdio" ? c.env : c.headers) ?? {}),
     };
@@ -186,8 +206,10 @@ export async function handleIntegration(
         } else {
             config = data.config;
         }
-        await assertNamesFree([data.name]);
-        await IntegrationModel.create({ name: data.name, trusted: data.trusted, config, createdAt: new Date() });
+        await oneAtATime(async () => {
+            await assertNamesFree([data.name]);
+            await IntegrationModel.create({ name: data.name, trusted: data.trusted, config, createdAt: new Date() });
+        });
         return list();
     }
 
@@ -263,9 +285,12 @@ export async function handleIntegration(
         const config = buildConfig(await fetchServer(data.name, data.version), data.choice, data.values);
         const program = runtimeOf(config);
         if (program && !Bun.which(program)) throw new Error(`"${program}" isn't installed on this computer, and this server needs it. Install it and try again.`);
-        await assertNamesFree([data.label]);
         if (data.workspaceId && !(await WorkspaceModel.exists({ _id: data.workspaceId }))) throw new Error("This project no longer exists.");
-        const create = () => IntegrationModel.create({ name: data.label, trusted: data.trusted, config, createdAt: new Date() });
+        const create = () =>
+            oneAtATime(async () => {
+                await assertNamesFree([data.label]);
+                return IntegrationModel.create({ name: data.label, trusted: data.trusted, config, createdAt: new Date() });
+            });
         const workspaceId = data.workspaceId;
         if (!workspaceId) {
             await create();
@@ -277,9 +302,12 @@ export async function handleIntegration(
                 await WorkspaceModel.updateOne({ _id: workspaceId }, { $addToSet: { integrations: String(doc._id) } });
                 announce(await integrationsOf(workspaceId));
             } catch (e) {
-                // No half-done install: no entry, no switch
-                await WorkspaceModel.updateOne({ _id: workspaceId }, { $pull: { integrations: String(doc._id) } });
-                await IntegrationModel.deleteOne({ _id: doc._id });
+                // No half-done install: no entry, no switch. Each step on its own, and the original error is the one reported
+                const undo = [
+                    IntegrationModel.deleteOne({ _id: doc._id }),
+                    WorkspaceModel.updateOne({ _id: workspaceId }, { $pull: { integrations: String(doc._id) } }),
+                ];
+                for (const r of await Promise.allSettled(undo)) if (r.status === "rejected") console.error(`install-server rollback failed: ${errorKind(r.reason)}`);
                 throw e;
             }
             return list();

@@ -199,6 +199,10 @@ export type CatalogOption = {
     label: string; // e.g. "npm @a/b 1.2.0"
     inputs: CatalogInput[];
     preview: string; // command or URL, with <KEY> where a value goes
+    // Every env var and header that will be saved: fixed values as they are, typed ones as <KEY>
+    pairs: { kind: "env" | "header"; name: string; value: string }[];
+    // Docker arguments that widen what the container can reach, to show before Install
+    warnings?: string[];
     unsupported?: string;
 };
 // Catalogue text is untrusted: show it as plain text, links only if https
