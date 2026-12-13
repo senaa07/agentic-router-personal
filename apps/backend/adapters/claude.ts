@@ -614,6 +614,9 @@ export const claudeAdapter: AgentAdapter = {
                         }
                     }
                 } else if (event.type === "result") {
+                    // Resuming after a cut-off background command: the SDK first reports that
+                    // command with an empty result of its own. The reply comes after it
+                    if (event.origin?.kind === "task-notification") continue;
                     const usage = toUsage(event, lastCall);
                     if (ctx.signal.aborted) return { ...stopped, usage };
                     if (event.subtype === "success") {
