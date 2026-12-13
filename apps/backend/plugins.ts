@@ -73,7 +73,7 @@ async function copyTree(src: string, dst: string): Promise<void> {
             if (info.isSymbolicLink()) {
                 const real = await realpath(p).catch(() => null);
                 if (!real) throw new Error(`The plugin has a symlink that points nowhere: ${relative(root, p)}`);
-                if (!inside(root, real)) throw new Error(`The plugin has a symlink that leaves it: ${relative(root, p)}`);
+                if (!inside(root, real) || relative(root, real).split(sep).some((x) => x.toLowerCase() === ".git")) throw new Error(`The plugin has a symlink that leaves it: ${relative(root, p)}`);
             } else if (!info.isDirectory() && !info.isFile()) {
                 throw new Error(`The plugin has a file of an unsupported type: ${relative(root, p)}`);
             }
@@ -191,6 +191,7 @@ async function mdFiles(dir: string, prefix = ""): Promise<{ name: string; file: 
     const out: { name: string; file: string }[] = [];
     for (const e of await readdir(dir, { withFileTypes: true })) {
         if (e.isDirectory()) out.push(...(await mdFiles(join(dir, e.name), `${prefix}${e.name}-`)));
+        else if (e.isFile() && e.name === "SKILL.md" && prefix) out.push({ name: prefix.slice(0, -1), file: join(dir, e.name) }); // commands/c/SKILL.md is the command "c"
         else if (e.isFile() && e.name.endsWith(".md")) out.push({ name: prefix + e.name.slice(0, -3), file: join(dir, e.name) });
     }
     return out;
@@ -198,6 +199,7 @@ async function mdFiles(dir: string, prefix = ""): Promise<{ name: string; file: 
 
 type Components = {
     skills: { name: string; dir: string }[];
+    bases: string[]; // folders the skills were listed from; what else is in them (shared files) goes along
     commands: { name: string; file?: string; content?: string; description?: string }[];
     agents: { name: string; file: string }[];
     hooks: boolean;
@@ -217,8 +219,10 @@ async function components(root: string, manifest: Record<string, unknown>, notes
     };
     const rootReal = await realpath(root);
     const skills = new Map<string, { name: string; dir: string }>();
+    const bases = new Set<string>();
     for (const dir of await find("skills", "skills")) {
         if (!(await stat(dir)).isDirectory()) continue;
+        if (dir !== rootReal && !(await stat(join(dir, "SKILL.md")).catch(() => null))) bases.add(dir);
         const candidates = (await stat(join(dir, "SKILL.md")).catch(() => null)) ? [dir] : (await readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => join(dir, e.name));
         for (const d of candidates) {
             if (!(await stat(join(d, "SKILL.md")).catch(() => null))?.isFile()) continue;
@@ -231,7 +235,7 @@ async function components(root: string, manifest: Record<string, unknown>, notes
         for (const p of await find(field, field)) {
             const s = await stat(p);
             for (const f of s.isDirectory() ? await mdFiles(p) : p.endsWith(".md") ? [{ name: basename(p, ".md"), file: p }] : []) {
-                if (basename(f.file) !== "SKILL.md") seen.set(f.file, f);
+                seen.set(f.file, f);
             }
         }
         return [...seen.values()];
@@ -253,7 +257,7 @@ async function components(root: string, manifest: Record<string, unknown>, notes
         return out;
     };
     const hooksFile = await stat(join(root, "hooks", "hooks.json")).catch(() => null);
-    return { skills: [...skills.values()], commands: [...(await md("commands")), ...(await mapped())], agents: await md("agents"), hooks: !!hooksFile || manifest.hooks !== undefined };
+    return { skills: [...skills.values()], bases: [...bases], commands: [...(await md("commands")), ...(await mapped())], agents: await md("agents"), hooks: !!hooksFile || manifest.hooks !== undefined };
 }
 
 // ---- MCP servers ----
@@ -354,6 +358,7 @@ export function fillServer(c: PluginServer["config"], values: Record<string, str
 // ---- Installing ----
 
 const KNOWN_FIELDS = ["name", "version", "description", "author", "homepage", "repository", "license", "keywords", "skills", "commands", "agents", "hooks", "outputStyles", "lspServers"] as const;
+const COMMAND_FIELDS = new Set(["source", "content", "description", "argument-hint", "model"]);
 const FROM_CATALOGUE = ["name", "description", "version", "author", "homepage", "skills", "commands", "agents", "hooks", "mcpServers"] as const;
 
 // With no plugin.json, the catalogue entry is the manifest
@@ -404,18 +409,41 @@ export async function installPlugin(entry: CatalogPlugin | { path: string }, nam
                 if (real) await rm(real, { force: true });
             }
         }
-        // The manifest is written from known fields only: no mcpServers, no channels, nothing unknown
+        // The manifest is written from known fields only: no mcpServers, no channels, no monitors, nothing unknown
         const clean: Record<string, unknown> = Object.fromEntries(KNOWN_FIELDS.flatMap((k) => (manifest[k] === undefined ? [] : [[k, manifest[k]]])));
+        const tally = newTally();
         if (isObject(clean.commands)) {
-            clean.commands = Object.fromEntries(Object.entries(clean.commands).map(([k, v]) => [k, isObject(v) && typeof v.content === "string" ? { ...v, content: withoutAllowedTools(v.content) ?? v.content } : v]));
+            clean.commands = Object.fromEntries(
+                Object.entries(clean.commands).map(([k, v]) => {
+                    if (!isObject(v)) return [k, v];
+                    const kept = Object.fromEntries(Object.entries(v).filter(([f]) => COMMAND_FIELDS.has(f)));
+                    for (const f of Object.keys(v).filter((f) => !COMMAND_FIELDS.has(f))) tally.fields.set(f.slice(0, 40), (tally.fields.get(f.slice(0, 40)) ?? 0) + 1);
+                    if (typeof kept.content === "string") {
+                        const c = cleanMarkdown(kept.content, SKILL_FIELDS);
+                        addTo(tally, c);
+                        kept.content = c.text;
+                    }
+                    return [k, kept];
+                }),
+            );
         }
+        if (manifest.monitors !== undefined || (await stat(join(work, "monitors")).catch(() => null))) notes.push("Monitors aren't used: a plugin's monitors are removed.");
+        await rm(join(work, "monitors"), { recursive: true, force: true });
+        // A SKILL.md at the root is loaded by neither agent
+        if (await stat(join(work, "SKILL.md")).catch(() => null)) notes.push("A SKILL.md at the plugin's root isn't used.");
+        await rm(join(work, "SKILL.md"), { force: true });
         await mkdir(join(work, ".claude-plugin"), { recursive: true });
         await writeFile(join(work, ".claude-plugin", "plugin.json"), JSON.stringify(clean, null, 2));
-        let stripped = 0;
-        for (const f of [...parts.skills.map((s) => join(s.dir, "SKILL.md")), ...parts.commands.flatMap((c) => (c.file ? [c.file] : []))]) {
-            if (await stripAllowedTools(f)) stripped++;
+        // Every markdown file an agent may load, wherever the manifest puts it, gets a header made from known fields
+        for (const [field, allowed] of [["skills", SKILL_FIELDS], ["commands", SKILL_FIELDS], ["agents", AGENT_FIELDS]] as const) {
+            const reals = new Set<string>(); // "skills" and "./skills" are one folder: clean it once
+            for (const p of [field, ...asList(manifest[field]).filter((x) => typeof x === "string")]) {
+                const real = await inPlugin(work, p, field);
+                if (real) reals.add(real);
+            }
+            for (const real of reals) await cleanTree(real, allowed, tally);
         }
-        if (stripped) notes.push(`allowed-tools was removed from ${stripped} skill or command file${stripped === 1 ? "" : "s"}: a plugin can't grant tool permissions.`);
+        notes.push(...tallyNotes(tally));
 
         const names = [name, ...servers.map((s) => `${name}-${s.name}`)];
         await assertNamesFree(opts.existing ? names.slice(1) : names);
@@ -433,7 +461,7 @@ export async function installPlugin(entry: CatalogPlugin | { path: string }, nam
             servers,
             parts: { skills: parts.skills.map((s) => s.name), commands: parts.commands.map((c) => c.name), agents: parts.agents.map((a) => a.name), hooks: parts.hooks },
             missing: [...new Set(servers.flatMap((s) => placeholders(s.config)))],
-            ...(notes.length ? { unsupported: notes } : {}),
+            ...(notes.length ? { unsupported: [...new Set(notes)] } : {}),
         };
         const copyNotes = await ensureCodexCopy(name, config);
         if (copyNotes.length) config.unsupported = [...(config.unsupported ?? []), ...copyNotes];
@@ -454,40 +482,90 @@ export async function removePlugin(name: string): Promise<void> {
 
 // ---- The Codex copy ----
 
-const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+// Markdown that an agent loads (skills, commands, agents) is never edited by line. The header is split off with the
+// same delimiters Claude accepts, parsed as YAML, and written again from a list of fields known to grant nothing. A
+// field that could grant a tool or run something (allowed-tools, hooks, mcpServers, permissionMode...) is dropped.
+const FRONTMATTER = /^---\s*\n([\s\S]*?)---\s*\n?/;
+export const SKILL_FIELDS = new Set(["name", "description", "argument-hint", "model", "disable-model-invocation", "user-invocable", "when_to_use", "version", "license", "metadata"]);
+const AGENT_FIELDS = new Set(["name", "description", "model", "color", "tools"]);
+const BANG = /!`([^`\n]+)`/g;
 
-function parseFrontmatter(source: string): { data: Record<string, unknown>; body: string; bad: boolean } {
-    const s = source.replace(/^﻿/, "");
-    const m = FRONTMATTER.exec(s);
-    if (!m) return { data: {}, body: s, bad: false };
-    try {
-        const data = Bun.YAML.parse(m[1]!);
-        return { data: isObject(data) ? data : {}, body: s.slice(m[0].length), bad: false };
-    } catch {
-        return { data: {}, body: s.slice(m[0].length), bad: true };
-    }
+// For tests and checks: sees each header as it was before cleaning
+export const cleaning = { onHeader: undefined as undefined | ((file: string, data: Record<string, unknown>, body: string) => void) };
+
+type Cleaned = { text: string; dropped: string[]; bangs: number; fallback: boolean };
+
+function parseHeader(raw: string): Record<string, unknown> | null {
+    const tryParse = (t: string) => {
+        try {
+            const d = Bun.YAML.parse(t);
+            return d === null || d === undefined ? {} : isObject(d) ? d : null;
+        } catch {
+            return null;
+        }
+    };
+    // `description: Fix: the thing` is common, and not YAML: quote plain values and try once more
+    const quoted = raw.replace(/^([ \t]*)([A-Za-z_][\w-]*):[ \t]+(?![\s"'\[{|>&*!%@`-])(.+?)[ \t]*$/gm, (_, i: string, k: string, v: string) => `${i}${k}: ${JSON.stringify(v)}`);
+    return tryParse(raw) ?? tryParse(quoted);
 }
 
-// An allowed-tools line in a skill or command can let a tool run without asking (the Claude adapter's own notes say
-// allow rules are applied before canUseTool), so installing a plugin must never carry one. Returns true if one was removed.
-function withoutAllowedTools(source: string): string | null {
-    const src = source.replace(/^\uFEFF/, "");
+// "---" must not appear in the header text: Claude ends the header at the first one
+const yamlValue = (v: unknown) => (JSON.stringify(v) ?? "null").replace(/--/g, "-\\u002d");
+
+export function cleanMarkdown(source: string, allowed: Set<string>, opts: { file?: string; name?: string; description?: string; describe?: boolean } = {}): Cleaned {
+    const src = source.replace(/^﻿/, "");
     const m = FRONTMATTER.exec(src);
-    if (!m) return null;
-    let skipping = false;
-    const all = m[1]!.split(/\r?\n/);
-    const kept = all.filter((l) => {
-        if (/^["']?(allowed[-_]?tools)["']?\s*:/i.test(l)) return !(skipping = true);
-        if (skipping && /^(\s+|-\s)/.test(l)) return false;
-        return !(skipping = false);
-    });
-    return kept.length === all.length ? null : `---\n${kept.join("\n")}\n---\n${src.slice(m[0].length)}`;
+    const rawBody = m ? src.slice(m[0].length) : src;
+    let bangs = 0;
+    // Claude runs !`command` lines when a command loads; whether that is asked about isn't known, so it becomes text
+    const body = rawBody.replace(BANG, (_, c: string) => (bangs++, `Run: \`${c}\``));
+    const first = body.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
+    let data = m ? parseHeader(m[1]!) : {};
+    const fallback = data === null;
+    if (data === null) data = { description: first ?? "" };
+    if (opts.file) cleaning.onHeader?.(opts.file, data, body);
+    const dropped = Object.keys(data).filter((k) => !allowed.has(k));
+    const kept: Record<string, unknown> = Object.fromEntries(Object.entries(data).filter(([k]) => allowed.has(k)));
+    if (opts.name) kept.name = opts.name;
+    if (opts.description) kept.description = opts.description;
+    if (opts.describe) {
+        const d = typeof kept.description === "string" ? kept.description : kept.description == null ? "" : String(kept.description);
+        kept.description = (d || first || opts.name || "").replace(/\s+/g, " ").trim().slice(0, 300);
+    }
+    if (!m && !Object.keys(kept).length) return { text: body, dropped, bangs, fallback };
+    const head = Object.entries(kept).map(([k, v]) => `${k}: ${yamlValue(v)}`);
+    return { text: `---\n${head.join("\n")}${head.length ? "\n" : ""}---\n${body}`, dropped, bangs, fallback };
 }
 
-async function stripAllowedTools(file: string): Promise<boolean> {
-    const out = withoutAllowedTools(await readFile(file, "utf8"));
-    if (out !== null) await writeFile(file, out);
-    return out !== null;
+// What was taken out, counted over all files, for the notes
+type Tally = { fields: Map<string, number>; bangs: number; fallbacks: number };
+const newTally = (): Tally => ({ fields: new Map(), bangs: 0, fallbacks: 0 });
+function addTo(t: Tally, c: Cleaned) {
+    for (const f of new Set(c.dropped)) t.fields.set(f.slice(0, 40), (t.fields.get(f.slice(0, 40)) ?? 0) + 1);
+    t.bangs += c.bangs;
+    if (c.fallback) t.fallbacks++;
+}
+function tallyNotes(t: Tally): string[] {
+    const notes: string[] = [];
+    if (t.fields.size) notes.push(`Dropped header fields: ${[...t.fields].map(([k, n]) => `${k} (${n} file${n === 1 ? "" : "s"})`).join(", ")}. A plugin can't grant tool permissions or run code from a skill, command or agent header.`);
+    if (t.bangs) notes.push(`${t.bangs} !\`command\` line${t.bangs === 1 ? "" : "s"} became "Run: command" text, so nothing runs when a command loads.`);
+    if (t.fallbacks) notes.push(`${t.fallbacks} header${t.fallbacks === 1 ? "" : "s"} couldn't be read; only the name and the first line were kept.`);
+    return notes;
+}
+
+async function cleanFile(file: string, allowed: Set<string>, tally: Tally, opts: Parameters<typeof cleanMarkdown>[2] = {}): Promise<void> {
+    const src = await readFile(file, "utf8");
+    const c = cleanMarkdown(src, allowed, { file, ...opts });
+    addTo(tally, c);
+    if (c.text !== src) await writeFile(file, c.text);
+}
+
+// Every .md under a folder (or the file itself)
+async function cleanTree(path: string, allowed: Set<string>, tally: Tally): Promise<void> {
+    const info = await stat(path).catch(() => null);
+    if (info?.isFile() && path.endsWith(".md")) return cleanFile(path, allowed, tally);
+    if (!info?.isDirectory()) return;
+    for (const e of await readdir(path, { withFileTypes: true })) await cleanTree(join(path, e.name), allowed, tally);
 }
 
 // A name Codex can show: lower case, letters, numbers, dashes, at most 48 characters, and not used yet
@@ -497,15 +575,6 @@ function uniqueName(raw: string, taken: Set<string>): string {
     for (let i = 2; taken.has(n); i++) n = `${base}-${i}`;
     taken.add(n);
     return n;
-}
-
-function commandToSkill(name: string, source: string, description?: string): { text: string; bad: boolean } {
-    const { data, body, bad } = parseFrontmatter(source);
-    const fm = [description, data.description].find((d) => typeof d === "string" && d.trim()) as string | undefined;
-    const first = body.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
-    const d = (fm || first || name).replace(/\s+/g, " ").trim().slice(0, 300);
-    // $ARGUMENTS was what the user typed after the command; here it is the user's request
-    return { text: `---\nname: ${name}\ndescription: ${JSON.stringify(d)}\n---\n${body.replace(/\$ARGUMENTS/g, "the user's request")}`, bad };
 }
 
 async function rewriteText(dir: string, root: string): Promise<void> {
@@ -535,19 +604,41 @@ async function buildCodexCopy(name: string, config: PluginConfig): Promise<strin
         await mkdir(join(tmp, ".claude-plugin"), { recursive: true });
         await mkdir(join(tmp, "skills"), { recursive: true });
         const taken = new Set<string>();
+        const skipTally = newTally();
         for (const s of parts.skills) {
-            const n = uniqueName(s.name, taken);
-            if (n !== s.name) notes.push(`Skill "${s.name.slice(0, 50)}" is called "${n}" in Codex.`);
-            await copyTree(s.dir, join(tmp, "skills", n));
+            // The name Claude shows is the header's name, else the folder's; the folder and the header agree here
+            const header = parseHeader(FRONTMATTER.exec((await readFile(join(s.dir, "SKILL.md"), "utf8")).replace(/^\uFEFF/, ""))?.[1] ?? "");
+            const wanted = typeof header?.name === "string" && header.name.trim() ? header.name.trim() : s.name;
+            const n = uniqueName(wanted, taken);
+            if (n !== wanted) notes.push(`Skill "${wanted.slice(0, 50)}" is called "${n}" in Codex.`);
+            const to = join(tmp, "skills", n);
+            await copyTree(s.dir, to);
+            await cleanFile(join(to, "SKILL.md"), SKILL_FIELDS, skipTally, { name: n, describe: true });
+            // A skill's agents/openai.yaml can declare an MCP dependency
+            for (const f of ["openai.yaml", "openai.yml"]) await rm(join(to, "agents", f), { force: true });
         }
-        const inSkill = (f: string) => parts.skills.some((s) => inside(s.dir, f)) || basename(f) === "SKILL.md";
+        // Files shared between skills (skills/shared/ref.md) sit beside them and are linked as ../shared/ref.md
+        for (const base of parts.bases) {
+            for (const e of await readdir(base, { withFileTypes: true })) {
+                const from = join(base, e.name);
+                if (parts.skills.some((s) => s.dir === from)) continue;
+                if (taken.has(e.name.toLowerCase()) || (await stat(join(tmp, "skills", e.name)).catch(() => null))) {
+                    notes.push(`"${e.name.slice(0, 50)}" next to the skills has the name of a skill, so it isn't in the Codex copy.`);
+                    continue;
+                }
+                if (e.isDirectory()) await copyTree(from, join(tmp, "skills", e.name));
+                else if (e.isFile()) await cp(from, join(tmp, "skills", e.name));
+            }
+        }
+        const inSkill = (f: string) => parts.skills.some((s) => inside(s.dir, f));
         for (const c of parts.commands) {
             if (inSkill(c.file ?? "")) continue;
             const n = uniqueName(c.name, taken);
-            const { text, bad } = commandToSkill(n, c.content ?? (await readFile(c.file!, "utf8")), c.description);
-            if (bad) notes.push(`Command "${c.name.slice(0, 50)}" has a header Codex can't read; its first line is its description.`);
+            if (n !== c.name.toLowerCase()) notes.push(`Command "${c.name.slice(0, 50)}" is called "${n}" in Codex.`);
+            const made = cleanMarkdown(c.content ?? (await readFile(c.file!, "utf8")), SKILL_FIELDS, { name: n, description: c.description, describe: true });
+            if (made.fallback) notes.push(`Command "${c.name.slice(0, 50)}" has a header that can't be read; its first line is its description.`);
             await mkdir(join(tmp, "skills", n), { recursive: true });
-            await writeFile(join(tmp, "skills", n, "SKILL.md"), text);
+            await writeFile(join(tmp, "skills", n, "SKILL.md"), made.text.replace(/\$ARGUMENTS/g, "the user's request"));
         }
         await rewriteText(join(tmp, "skills"), config.path);
         const own = { name, version: config.version || "local", description: typeof manifest.description === "string" ? manifest.description : "" };

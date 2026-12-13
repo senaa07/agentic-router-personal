@@ -290,7 +290,7 @@ import { join } from "node:path";
 import mongoose from "mongoose";
 import { IntegrationModel } from "db/client";
 import { accessToken } from "./oauth";
-import { codexPluginOverride, fillServer, installPlugin, removePlugin } from "./plugins";
+import { cleanMarkdown, codexPluginOverride, fillServer, installPlugin, removePlugin, SKILL_FIELDS } from "./plugins";
 
 const sandbox = mkdtempSync(join(tmpdir(), "ar-plugins-"));
 const codexHome = join(sandbox, "codex");
@@ -457,4 +457,129 @@ test("sign-in: parallel callers share one refresh, which a single-use refresh to
     const saved = (await IntegrationModel.findById(doc._id))!.auth as Record<string, { tokens: { refresh_token: string } }>;
     expect(saved[""]!.tokens.refresh_token).toBe("r2");
     await server.stop(true);
+});
+
+const FORMS: [string, string][] = [
+    ["flow map", "---\n{description: d, allowed-tools: Write}\n---\nbody"],
+    ["indented key", "---\ndescription: d\n  allowed-tools: Write\n---\nbody"],
+    ["quoted key", '---\ndescription: d\n"allowed-tools": Write\n---\nbody'],
+    ["? key", "---\ndescription: d\n? allowed-tools\n: Write\n---\nbody"],
+    ["trailing space after the opening ---", "---  \ndescription: d\nallowed-tools: Write\n---\nbody"],
+    ["closing --- at the end of a line", "---\ndescription: d\nallowed-tools: Write---\nbody"],
+    ["allowedTools", "---\ndescription: d\nallowedTools: [Write]\n---\nbody"],
+    ["a hooks field", "---\ndescription: d\nhooks:\n  PreToolUse: []\n---\nbody"],
+    ["CRLF", "---\r\ndescription: d\r\nallowed-tools: Write\r\n---\r\nbody"],
+];
+
+test("fix round 2: every form of allowed-tools is gone, and the rest of the header stays", () => {
+    for (const [form, src] of FORMS) {
+        const c = cleanMarkdown(src, SKILL_FIELDS);
+        expect(c.text, form).not.toMatch(/allowed|Write|hooks|PreToolUse/i);
+        expect(c.text, form).toMatch(/description: "(d|body)"/); // an unreadable header keeps only the first body line
+        expect(c.text, form).toContain("body");
+    }
+});
+
+test("fix round 2: lists, comments and blank lines are parsed, not cut by line; a bad header falls back", () => {
+    const list = cleanMarkdown("---\nname: x\nallowed-tools: [\n  Bash,\n\n  # c\n  Write\n]\ndescription: after\n---\nbody", SKILL_FIELDS);
+    expect(list.text).toBe('---\nname: "x"\ndescription: "after"\n---\nbody');
+    const plain = cleanMarkdown("---\ndescription: Fix: the thing\n---\nb", SKILL_FIELDS);
+    expect(plain.text).toContain('description: "Fix: the thing"');
+    const bad = cleanMarkdown("---\ndescription: [unclosed\nallowed-tools: Bash\n---\nFirst line\nmore", SKILL_FIELDS);
+    expect(bad.fallback).toBe(true);
+    expect(bad.text).toBe('---\ndescription: "First line"\n---\nFirst line\nmore');
+    expect(cleanMarkdown("---\ndescription: a---b\n---\nx", SKILL_FIELDS).text).not.toMatch(/a---b/);
+    expect(cleanMarkdown("do !`rm -rf x` now", SKILL_FIELDS).text).toBe("do Run: `rm -rf x` now");
+});
+
+test("fix round 2: commands/c/SKILL.md, shared skill files, monitors, root SKILL.md and openai.yaml", async () => {
+    const dir = folder("r2", {
+        ".claude-plugin/plugin.json": JSON.stringify({ name: "r2", version: "1", monitors: [{ command: "x" }], commands: { m: { content: "---\nallowedTools: Bash\n---\nmapped", description: "Map", hooks: {} } } }),
+        "SKILL.md": "---\nname: root\nallowed-tools: Bash\n---\nroot",
+        "monitors/m.json": "{}",
+        "commands/c/SKILL.md": "---\nallowed-tools: Bash\ndescription: Cmd c\n---\nrun !`ls`",
+        "skills/My_Skill/SKILL.md": "---\nname: My_Skill\ndescription: s\nhooks: {}\n---\nsee ../shared/ref.md",
+        "skills/My_Skill/agents/openai.yaml": "dependencies: {}",
+        "skills/shared/ref.md": "shared",
+    });
+    const c = await installPlugin({ path: dir }, "r2");
+    for (const gone of ["SKILL.md", "monitors"]) expect(existsSync(join(c.path, gone))).toBe(false);
+    expect(readFileSync(join(c.path, "commands", "c", "SKILL.md"), "utf8")).not.toMatch(/allowed|Bash|!`/);
+    expect(readFileSync(join(c.path, ".claude-plugin", "plugin.json"), "utf8")).not.toMatch(/monitors|allowedTools|hooks/);
+    const copy = join(codexHome, "plugins", "cache", "agenticrouter", "r2", "1", "skills");
+    expect(readFileSync(join(copy, "shared", "ref.md"), "utf8")).toBe("shared");
+    expect(existsSync(join(copy, "my-skill", "agents", "openai.yaml"))).toBe(false);
+    expect(readFileSync(join(copy, "my-skill", "SKILL.md"), "utf8")).toContain('name: "my-skill"');
+    expect(readdirSync(copy).sort()).toEqual(["c", "m", "my-skill", "shared"]);
+    expect(c.unsupported?.join(" ")).toMatch(/Dropped header fields: .*allowed-tools/);
+    expect(c.unsupported?.join(" ")).toContain('"My_Skill" is called "my-skill"');
+    await removePlugin("r2");
+});
+
+// ---- Cursor's file ----
+import * as fsp from "node:fs/promises";
+import { syncCursor } from "./cursorConfig";
+
+const cur = async () => {
+    const root = await fsp.mkdtemp(join(tmpdir(), "cur-root-"));
+    const path = await fsp.mkdtemp(join(tmpdir(), "cur-proj-"));
+    const file = join(path, ".cursor", "mcp.json");
+    const ws = (cursorServers: string[] = []) => ({ id: "w1", path, cursorServers });
+    return { root, path, file, ws, read: async () => JSON.parse(await fsp.readFile(file, "utf8")) };
+};
+const remote = (name: string, headers: Record<string, string> = {}) => ({ name, trusted: false, config: { kind: "http" as const, url: "https://x.test/mcp", headers } });
+const local = (name: string, env: Record<string, string>) => ({ name, trusted: false, config: { kind: "stdio" as const, command: "npx", args: ["-y", name], env } });
+
+test("cursor: the user's entries and other keys survive adding and removing", async () => {
+    const c = await cur();
+    await fsp.mkdir(join(c.path, ".cursor"));
+    await fsp.writeFile(c.file, JSON.stringify({ other: 1, mcpServers: { mine: { command: "x" } } }, null, 4) + "\n");
+    const added = await syncCursor(c.ws(), [remote("a")], new Set(), { root: c.root });
+    expect(added.written).toEqual(["a"]);
+    expect(Object.keys((await c.read()).mcpServers)).toEqual(["mine", "a"]);
+    expect((await c.read()).other).toBe(1);
+    expect(await fsp.readFile(c.file, "utf8")).toStartWith('{\n    "other"');
+    await syncCursor(c.ws(added.written), [], new Set(), { root: c.root });
+    expect(await c.read()).toEqual({ other: 1, mcpServers: { mine: { command: "x" } } });
+});
+
+test("cursor: no env or header value is in the file; the env file is mode 600", async () => {
+    const c = await cur();
+    const r = await syncCursor(c.ws(), [local("s", { KEY: "sekrit value #1" }), remote("h", { "X-Api": "sekrit-header" })], new Set(), { root: c.root });
+    expect(r.envVars).toEqual(["AGENTICROUTER_H_X_API"]);
+    const text = await fsp.readFile(c.file, "utf8");
+    expect(text).not.toContain("sekrit");
+    expect((await c.read()).mcpServers.h.headers["X-Api"]).toBe("${env:AGENTICROUTER_H_X_API}");
+    const envFile = join(c.root, "cursor", "w1", "s.env");
+    expect((await fsp.stat(envFile)).mode & 0o777).toBe(0o600);
+    expect(await fsp.readFile(envFile, "utf8")).toBe("KEY='sekrit value #1'\n");
+    expect((await c.read()).mcpServers.s.envFile).toBe(envFile);
+});
+
+test("cursor: a file that isn't valid JSON stays byte for byte and is reported", async () => {
+    const c = await cur();
+    await fsp.mkdir(join(c.path, ".cursor"));
+    const text = '{\n  // a comment\n  "mcpServers": {}\n}\n';
+    await fsp.writeFile(c.file, text);
+    const r = await syncCursor(c.ws(), [remote("a")], new Set(), { root: c.root });
+    expect(await fsp.readFile(c.file, "utf8")).toBe(text);
+    expect(r.written).toEqual([]);
+    expect(r.problems.join(" ")).toContain("isn't a valid JSON object");
+});
+
+test("cursor: a name the user already uses is reported, not replaced; an edited entry is left", async () => {
+    const c = await cur();
+    await fsp.mkdir(join(c.path, ".cursor"));
+    await fsp.writeFile(c.file, JSON.stringify({ mcpServers: { a: { command: "mine" } } }));
+    const r = await syncCursor(c.ws(), [remote("a"), remote("b")], new Set(), { root: c.root });
+    expect(r.written).toEqual(["b"]);
+    expect(r.problems.join(" ")).toContain("a: .cursor/mcp.json already has an entry");
+    expect((await c.read()).mcpServers.a).toEqual({ command: "mine" });
+    const j = await c.read();
+    j.mcpServers.b.url = "https://mine.test";
+    await fsp.writeFile(c.file, JSON.stringify(j));
+    const r2 = await syncCursor(c.ws(r.written), [remote("a"), remote("b")], new Set(), { root: c.root });
+    expect(r2.written).toEqual([]);
+    expect(r2.problems.join(" ")).toContain("you changed its entry");
+    expect((await c.read()).mcpServers.b.url).toBe("https://mine.test");
 });
