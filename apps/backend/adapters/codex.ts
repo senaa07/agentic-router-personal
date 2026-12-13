@@ -64,7 +64,8 @@ function findCodexBinary(): string | undefined {
 }
 const CODEX_BIN = findCodexBinary();
 
-// Runs the CLI with the app's OpenAI key (if any) and returns stdout
+// Runs the CLI with the app's OpenAI key (if any) and returns its output. `login status`
+// prints only to stderr, so that's the fallback when stdout is empty
 async function codexCli(args: string[], cwd?: string): Promise<string> {
     if (!CODEX_BIN) throw new Error("The Codex CLI isn't installed.");
     const key = await getApiKey("openai");
@@ -83,7 +84,7 @@ async function codexCli(args: string[], cwd?: string): Promise<string> {
         throw new Error(
             `codex ${args[0]} failed: ${err.trim() || `exit ${code}`}`,
         );
-    return out;
+    return out.trim() ? out : err;
 }
 
 // Stop: the SDK only SIGTERMs `codex`, which exits without killing the commands it
