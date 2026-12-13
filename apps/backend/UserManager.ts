@@ -1,7 +1,7 @@
 import { uuid } from "uuidv4";
 import WebSocket from "ws";
 import { pendingRequests, User } from "./User";
-import { listIntegrations } from "./integrations";
+import { cursorStatuses, listIntegrations } from "./integrations";
 import { databaseReady, errorKind } from "./shared";
 import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Message, Workspace } from "commons/types";
@@ -101,6 +101,7 @@ export class UserManager {
                 type: "integrations",
                 payload: { integrations: await listIntegrations() },
             });
+            for (const m of cursorStatuses()) user.sendMessage(m); // the badges are right after a reload too
             user.sendMessage({
                 type: "settings",
                 payload: { settings: toClientSettings(await getSettings()) },

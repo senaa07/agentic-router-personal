@@ -520,7 +520,7 @@ test("fix round 2: commands/c/SKILL.md, shared skill files, monitors, root SKILL
 
 // ---- Cursor's file ----
 import * as fsp from "node:fs/promises";
-import { syncCursor } from "./cursorConfig";
+import { plainlySafeUrl, syncCursor } from "./cursorConfig";
 
 const cur = async () => {
     const root = await fsp.mkdtemp(join(tmpdir(), "cur-root-"));
@@ -549,10 +549,11 @@ test("cursor: no env or header value is in the file; the env file is mode 600", 
     const c = await cur();
     const r = await syncCursor(c.ws(), [local("s", { KEY: "sekrit value #1" }), remote("h", { "X-Api": "sekrit-header" })], new Set(), { root: c.root });
     expect(r.envVars).toHaveLength(1);
-    expect(r.envVars[0]).toMatch(/^AGENTICROUTER_H_X_API_[0-9A-F]{6}$/);
+    expect(r.envVars[0]).toMatchObject({ server: "h" });
+    expect(r.envVars[0]!.name).toMatch(/^AGENTICROUTER_H_X_API_[0-9A-F]{6}$/);
     const text = await fsp.readFile(c.file, "utf8");
     expect(text).not.toContain("sekrit");
-    expect((await c.read()).mcpServers.h.headers["X-Api"]).toBe(`\${env:${r.envVars[0]}}`);
+    expect((await c.read()).mcpServers.h.headers["X-Api"]).toBe(`\${env:${r.envVars[0]!.name}}`);
     const envFile = join(c.root, "cursor", "w1", "s.env");
     expect((await fsp.stat(envFile)).mode & 0o777).toBe(0o600);
     expect(await fsp.readFile(envFile, "utf8")).toBe("KEY='sekrit value #1'\n");
@@ -567,7 +568,7 @@ test("cursor: a file that isn't valid JSON stays byte for byte and is reported",
     const r = await syncCursor(c.ws(), [remote("a")], new Set(), { root: c.root });
     expect(await fsp.readFile(c.file, "utf8")).toBe(text);
     expect(r.written).toEqual([]);
-    expect(r.problems.join(" ")).toContain("isn't a valid JSON object");
+    expect(r.problems.map((p) => p.text).join(" ")).toContain("isn't a valid JSON object");
 });
 
 test("cursor: a name the user already uses is reported, not replaced; an edited entry is left", async () => {
@@ -576,14 +577,14 @@ test("cursor: a name the user already uses is reported, not replaced; an edited 
     await fsp.writeFile(c.file, JSON.stringify({ mcpServers: { a: { command: "mine" } } }));
     const r = await syncCursor(c.ws(), [remote("a"), remote("b")], new Set(), { root: c.root });
     expect(r.written).toEqual(["b"]);
-    expect(r.problems.join(" ")).toContain("a: .cursor/mcp.json already has an entry");
+    expect(r.problems).toMatchObject([{ server: "a", text: expect.stringContaining("already has an entry") }]);
     expect((await c.read()).mcpServers.a).toEqual({ command: "mine" });
     const j = await c.read();
     j.mcpServers.b.url = "https://mine.test";
     await fsp.writeFile(c.file, JSON.stringify(j));
     const r2 = await syncCursor(c.ws(r.written), [remote("a"), remote("b")], new Set(), { root: c.root });
     expect(r2.written).toEqual([]);
-    expect(r2.problems.join(" ")).toContain("you changed its entry");
+    expect(r2.problems.filter((p) => p.server === "b")).toMatchObject([{ text: expect.stringContaining("You changed its entry") }]);
     expect((await c.read()).mcpServers.b.url).toBe("https://mine.test");
 });
 
@@ -651,19 +652,42 @@ for (const [name, text, afterRemove] of SPLICES) test(`cursor: only our entry ch
     else expect(JSON.parse(back)).toEqual(JSON.parse(afterRemove));
 });
 
-test("cursor: keys in arguments or addresses, old records, a failed write and an edited entry's env file", async () => {
+test("cursor: a launcher carries secret arguments exactly, and nothing secret is in the project folder", async () => {
     const c = await cur();
+    const args = ["%s|", "it's \"q\" $HOME `x` \\n", "two  spaces #1", "line1\nline2", "--api-key=SECRETARG"];
+    const hand = { name: "h", trusted: false, config: { kind: "stdio" as const, command: "printf", args, env: { K: "v1" }, secretArgs: true } };
+    const r = await syncCursor(c.ws(), [hand], new Set(), { root: c.root });
+    expect(r.written).toEqual(["h"]);
+    const entry = (await c.read()).mcpServers.h;
+    expect(entry.args).toBeUndefined();
+    const script = join(c.root, "cursor", "w1", "h.sh");
+    expect(entry).toEqual({ command: script, envFile: join(c.root, "cursor", "w1", "h.env") });
+    expect((await fsp.stat(script)).mode & 0o777).toBe(0o700);
+    const out = await new Response(Bun.spawn([script], { stdout: "pipe" }).stdout).text();
+    expect(out).toBe(args.slice(1).map((a) => `${a}|`).join(""));
+    for (const f of await fsp.readdir(c.path, { recursive: true })) {
+        const full = join(c.path, f);
+        if ((await fsp.stat(full)).isFile()) expect(await fsp.readFile(full, "utf8")).not.toContain("SECRETARG");
+    }
+    await syncCursor(c.ws(r.written), [], new Set(), { root: c.root }); // the launcher goes with its entry
+    expect(existsSync(script)).toBe(false);
+});
+
+test("cursor: addresses, old records, a failed write and an edited entry's env file", async () => {
+    const c = await cur();
+    expect(["https://x.test/mcp", "https://x.test/v1/", "http://localhost:3000/a-b"].map(plainlySafeUrl)).toEqual([true, true, true]);
+    expect(["http://x.test/mcp", "https://u:p@x.test/mcp", "https://x.test/mcp?k=1", "https://x.test/Abc", "https://x.test/mcp/abc123"].map(plainlySafeUrl)).toEqual([false, false, false, false, false]);
     const stdio = (name: string, args: string[], env: Record<string, string> = {}) => ({ name, trusted: false, config: { kind: "stdio" as const, command: "npx", args, env } });
-    const bad = [stdio("a", ["--api-key=abc"]), stdio("b", ["--token", "abc"]), stdio("c", ["TOKEN=abc"]), { ...remote("d"), config: { ...remote("d").config, url: "https://x.test/mcp?api_key=abc" } }, { ...remote("e"), config: { ...remote("e").config, url: "https://u:p@x.test/mcp" } }];
+    const secretUrl = { ...remote("d"), config: { ...remote("d").config, url: "https://x.test/mcp?api_key=abc", secretUrl: "path" as const } };
     const old = { name: "old", trusted: false, config: { kind: "stdio" as const, command: "x", args: [] } } as never; // saved before env existed
-    const r = await syncCursor(c.ws(), [...bad, stdio("ok", ["-e", "GITHUB_TOKEN"]), old], new Set(), { root: c.root });
-    expect(r.written).toEqual(["ok", "old"]);
-    expect(r.problems).toHaveLength(5);
-    expect(JSON.stringify(r)).not.toContain("abc");
-    await fsp.chmod(join(c.path, ".cursor"), 0o555); // the write fails, and the entry stays the app's
+    const r = await syncCursor(c.ws(), [secretUrl, stdio("ok", ["-e", "GITHUB_TOKEN"]), old], new Set(), { root: c.root });
+    expect(r.written).toEqual(["d", "ok", "old"]);
+    expect((await c.read()).mcpServers.d.url).toBe(`\${env:${r.envVars[0]!.name}}`);
+    expect(JSON.stringify(await c.read())).not.toContain("abc");
+    await fsp.chmod(join(c.path, ".cursor"), 0o555); // the write fails, and the entries stay the app's
     const failed = await syncCursor(c.ws(r.written), [stdio("ok", ["-e", "OTHER"])], new Set(), { root: c.root });
     await fsp.chmod(join(c.path, ".cursor"), 0o755);
-    expect(failed.written).toEqual(["ok", "old"]);
+    expect(failed.written).toEqual(["d", "ok", "old"]);
     const again = await syncCursor(c.ws(failed.written), [stdio("ok", ["-e", "OTHER"], { K: "v1" })], new Set(), { root: c.root });
     expect(again.written).toEqual(["ok"]);
     const j = await c.read();

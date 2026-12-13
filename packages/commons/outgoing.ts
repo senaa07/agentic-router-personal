@@ -186,9 +186,10 @@ type OutgoingBody =
           payload: { id: string; server: string; ok: boolean; message?: string };
       }
     | {
-          // How a project's Cursor file stands after a sync: names only, never values
+          // How a project's Cursor file stands after a sync (and when a tab connects): names only, never values.
+          // `server` is the resolved server name (<plugin>-<server> for a plugin's); no server = the whole file or folder.
           type: "cursor-status";
-          payload: { workspaceId: string; written: string[]; problems: string[]; envVars: string[] };
+          payload: { workspaceId: string; written: string[]; problems: { server?: string; text: string }[]; envVars: { server: string; name: string }[] };
       }
     | {
           type: "integration-tested";

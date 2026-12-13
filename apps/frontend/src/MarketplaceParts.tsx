@@ -133,7 +133,7 @@ export function Found({ i, busy, saving, error, onSave }: { i: Integration; busy
 }
 
 export type SignIn = { url: string; host: string; warning?: string; finished?: { ok: boolean; message?: string } };
-export type CursorStatus = { written: string[]; problems: string[]; envVars: string[] };
+export type CursorStatus = { written: string[]; problems: { server?: string; text: string }[]; envVars: { server: string; name: string }[] };
 export type Test = { ok: boolean; status: string; error?: string };
 // What the installed list needs from the dialog
 export type Ctx = {
@@ -165,7 +165,7 @@ export function InstalledCard({ i, c, onUninstall }: { i: Integration; c: Ctx; o
         if (signs.length) return "not used: sign-in needed";
         return agent === "Claude" && !i.trusted ? "used, asks before each tool" : "used";
     };
-    const cursorWhy = !names.length ? null : written ? "written to .cursor/mcp.json" : cs?.problems.length ? `not written: ${cs.problems.map(clean).join("; ")}` : missing ? "not written: missing values" : "not written";
+    const cursorWhy = !names.length ? null : written ? "written to .cursor/mcp.json" : cs?.problems.length ? `not written: ${cs.problems.map((p) => clean(p.text)).join("; ")}` : missing ? "not written: missing values" : "not written";
     return (
         <li className="space-y-2 rounded-md border bg-card p-3" data-row={i.name}>
             <div className="flex flex-wrap items-center gap-2">

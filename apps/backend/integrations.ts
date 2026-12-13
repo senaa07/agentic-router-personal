@@ -21,7 +21,7 @@ import { getAdapter, type RunIntegration } from "./adapters";
 import { buildConfig, fetchServer, listPlugins, runtimeOf, searchPlugins, searchServers } from "./catalog";
 import { fillServer, installPlugin, placeholders, pluginName, removePlugin, type PluginConfig } from "./plugins";
 import { accessToken, cancelSignIn, hasManualAuth, remoteOf, signInState, signOut, startSignIn, TemporaryAuthError } from "./oauth";
-import { projectKey, removeStrayCursorDirs, syncCursor } from "./cursorConfig";
+import { plainlySafeUrl, projectKey, removeStrayCursorDirs, syncCursor } from "./cursorConfig";
 import { quoteArg, show } from "./registryConfig";
 import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
 
@@ -152,10 +152,17 @@ export async function resolveRun(workspaceId: unknown, tokens = true): Promise<{
     const docs = await IntegrationModel.find({ _id: { $in: workspace.integrations } }).sort({ createdAt: 1 });
     const runs: RunIntegration[] = [];
     const skipped: string[] = [];
-    const add = async (doc: IntegrationDoc, server: string, run: RunIntegration) => {
+    const add = async (doc: IntegrationDoc, server: string, run: RunIntegration, filled = false) => {
         if (!tokens) {
-            runs.push(run);
-            const c = run.config;
+            // For Cursor's file: what could show a secret there is marked, and cursorConfig keeps it out of the file
+            // (a launcher script, or a ${env:NAME} address). Registry servers are written as they are unless they say otherwise.
+            const registry = (doc as { origin?: { catalog?: string } }).origin?.catalog === "registry";
+            const c0 = run.config;
+            const c: IntegrationConfig =
+                c0.kind === "stdio"
+                    ? filled || (server === "" && !registry) ? { ...c0, secretArgs: true } : c0
+                    : c0.kind === "plugin" ? c0 : c0.secretUrl || filled || (!registry && !plainlySafeUrl(c0.url)) ? { ...c0, secretUrl: c0.secretUrl ?? "path" } : c0;
+            runs.push({ ...run, config: c });
             if ((c.kind === "http" || c.kind === "sse") && !hasManualAuth(c.headers) && (signInState(doc, server) !== "none" || wantsSignIn(String(doc._id), server))) oauth.add(run.name);
             return;
         }
@@ -178,15 +185,11 @@ export async function resolveRun(workspaceId: unknown, tokens = true): Promise<{
         runs.push(run);
         const values = valuesOf(doc);
         for (const s of plugin.servers) {
-            let config = fillServer(s.config, values);
-            // For Cursor's file: a value typed for the command, arguments or address would show in plain text there.
-            // (A placeholder that took its default was already filled in when the plugin was installed.)
-            if (config && !tokens) {
-                const t = s.config;
-                if (t.kind === "stdio" && [t.command, ...(t.args ?? [])].some((x) => x.includes("${")) && config.kind === "stdio") config = { ...config, secretArgs: true };
-                if (t.kind !== "stdio" && t.url.includes("${") && config.kind !== "stdio") config = { ...config, secretUrl: "path" };
-            }
-            if (config) await add(doc, s.name, { name: runName(doc.name, s.name), trusted: doc.trusted, config });
+            const config = fillServer(s.config, values);
+            // A value typed for the command, arguments or address would show in plain text in Cursor's file (a default was filled in at install)
+            const t = s.config;
+            const filled = t.kind === "stdio" ? [t.command, ...(t.args ?? [])].some((x) => x.includes("${")) : t.url.includes("${");
+            if (config) await add(doc, s.name, { name: runName(doc.name, s.name), trusted: doc.trusted, config }, filled);
             else unfilled.push(runName(doc.name, s.name));
         }
     }
@@ -360,44 +363,69 @@ function testInBackground(id: unknown, announce: (m: OutgoingMessageType) => voi
 // ---- Cursor's file ----
 
 type Announce = (m: OutgoingMessageType) => void;
-const realPath = (p: string) => realpath(p).catch(() => resolve(p));
+type CursorStatus = Extract<OutgoingMessageType, { type: "cursor-status" }>;
+// Disk calls get a time limit: a stuck folder must not hold anything else
+const realPath = (p: string) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<string>((res) => (timer = setTimeout(() => res(resolve(p)), 5_000)));
+    return Promise.race([realpath(p).catch(() => resolve(p)), late]).finally(() => clearTimeout(timer));
+};
+
+// What each project's tabs were last told, for tabs that connect later
+const lastCursor = new Map<string, CursorStatus>();
+export const cursorStatuses = () => [...lastCursor.values()];
 
 // Projects on the same folder share one Cursor file, so they are synced together with whatever any of them
-// has switched on. `leaving`: this project is being deleted and no longer counts.
-async function syncCursorOnce(id: string, announce: Announce, leaving: boolean) {
-    const me = await WorkspaceModel.findById(id).select("path");
-    if (!me) return;
-    const real = await realPath(me.path);
-    const group = [];
-    for (const w of await WorkspaceModel.find().select("path cursorServers")) if ((await realPath(w.path)) === real) group.push(w);
+// has switched on. `leaving`: this project is being deleted and no longer counts. If any project of the folder
+// can't be read, the file is left alone and that is reported (nothing is removed on a guess).
+async function syncCursorOnce(me: { path: string }, id: string, real: string, announce: Announce, leaving: boolean) {
+    const all = await WorkspaceModel.find().select("path cursorServers");
+    const group: typeof all = [];
+    for (const w of all) if ((await realPath(w.path)) === real) group.push(w);
     const live = group.filter((w) => !(leaving && String(w._id) === id));
+    const send = (list: typeof group, r: Omit<CursorStatus["payload"], "workspaceId">) =>
+        list.forEach((w) => {
+            const m: CursorStatus = { type: "cursor-status", payload: { workspaceId: String(w._id), ...r } };
+            lastCursor.set(String(w._id), m);
+            announce(m);
+        });
     const servers = new Map<string, RunIntegration>();
     const oauth = new Set<string>();
-    const extra = new Set<string>();
+    const extra: CursorStatus["payload"]["problems"] = [];
+    const before = [...new Set(group.flatMap((w) => w.cursorServers))];
     for (const w of live) {
         try {
             const r = await resolveRun(w._id, false);
             for (const s of r.integrations) if (!servers.has(s.name)) servers.set(s.name, s);
             r.oauth.forEach((n) => oauth.add(n));
-            r.unfilled.forEach((n) => extra.add(`${n}: not written to Cursor, it still needs values.`));
+            r.unfilled.forEach((n) => extra.push({ server: n, text: "It still needs values, so it wasn't written to Cursor." }));
         } catch (e) {
             console.error(`Cursor sync: a project's servers couldn't be read: ${errorKind(e)}`);
-            extra.add("Some servers couldn't be read, so they weren't written to Cursor.");
+            return send(live, { written: before, problems: [{ text: "A project on this folder couldn't be read, so Cursor's file was left as it is." }], envVars: [] });
         }
     }
-    const before = [...new Set(group.flatMap((w) => w.cursorServers))];
     const setAll = (names: string[]) => WorkspaceModel.updateMany({ _id: { $in: live.map((w) => w._id) } }, { cursorServers: names });
     // The names go on record before the file is touched, so a crash in between leaves entries the app still knows as its own
     await setAll([...new Set([...before, ...[...servers.values()].filter((r) => r.config.kind !== "plugin").map((r) => r.name)])]);
-    const r = await syncCursor({ id: projectKey(real), path: me.path, cursorServers: before }, [...servers.values()], oauth, { extra: [...extra], drop: !live.length });
+    const r = await syncCursor({ id: projectKey(real), path: me.path, cursorServers: before }, [...servers.values()], oauth, { extra, drop: !live.length, paths: live.map((w) => w.path) });
     await setAll(r.written);
-    for (const w of leaving && r.problems.length ? group : live) announce({ type: "cursor-status", payload: { workspaceId: String(w._id), ...r } });
+    send(leaving && r.problems.length ? group : live, r);
 }
 
-// One sync at a time; a call made for a project meanwhile makes it go round again with the latest state.
-// Never throws: a Cursor problem must not fail an install, a switch or a run. Not awaited by the callers
-// that hold a project, so a slow disk never keeps the project busy.
-let cursorChain: Promise<unknown> = Promise.resolve();
+// One queue per real folder, so a stuck folder stops only its own projects, and a call made for a project
+// meanwhile makes it go round again with the latest state. Never throws: a Cursor problem must not fail an
+// install, a switch or a run. Callers that hold a project don't wait for it, so a slow disk never keeps one busy.
+const cursorChains = new Map<string, Promise<unknown>>();
+async function cursorTurn(id: string, announce: Announce, leaving: boolean) {
+    const me = await WorkspaceModel.findById(id).select("path");
+    if (!me) return;
+    const real = await realPath(me.path);
+    const run = (cursorChains.get(real) ?? Promise.resolve()).then(() => syncCursorOnce(me, id, real, announce, leaving));
+    const tail = run.catch(() => {});
+    cursorChains.set(real, tail);
+    void tail.then(() => cursorChains.get(real) === tail && cursorChains.delete(real));
+    await run;
+}
 const cursorJobs = new Map<string, { again: boolean; leaving: boolean; done: Promise<void> }>();
 export function syncCursorFor(workspaceId: unknown, announce: Announce, leaving = false): Promise<void> {
     const id = String(workspaceId);
@@ -412,9 +440,7 @@ export function syncCursorFor(workspaceId: unknown, announce: Announce, leaving 
     job.done = (async () => {
         do {
             job.again = false;
-            const turn = cursorChain.then(() => syncCursorOnce(id, announce, job.leaving));
-            cursorChain = turn.catch(() => {});
-            await turn.catch((e) => console.error(`Cursor sync failed: ${errorKind(e)}`));
+            await cursorTurn(id, announce, job.leaving).catch((e) => console.error(`Cursor sync failed: ${errorKind(e)}`));
         } while (job.again);
         cursorJobs.delete(id);
     })();
@@ -427,13 +453,13 @@ export const cursorIdle = async () => {
 // Before a project is deleted: its entries and env files go too (what can't be removed is reported)
 export const dropCursor = (w: { _id: unknown }, announce: Announce = () => {}) => syncCursorFor(w._id, announce, true);
 
-// At startup: repairs what a crash left half-done, and removes env files no project owns
+// At startup (not waited for): repairs what a crash left half-done, and removes folders no project owns
 export async function syncAllCursor(announce: Announce) {
     const all = await WorkspaceModel.find().select("path cursorServers integrations");
     const keep = new Set<string>();
     for (const w of all) keep.add(projectKey(await realPath(w.path)));
-    for (const w of all) if (w.cursorServers.length || w.integrations.length) await syncCursorFor(w._id, announce);
-    await removeStrayCursorDirs(keep);
+    await Promise.all(all.filter((w) => w.cursorServers.length || w.integrations.length).map((w) => syncCursorFor(w._id, announce)));
+    await removeStrayCursorDirs(keep, new Set(all.map((w) => w.path)));
 }
 
 // The integration messages. null = not one of them. `announce` sends to every open tab,

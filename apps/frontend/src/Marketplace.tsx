@@ -693,10 +693,10 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
                         <>
                             {cs && (cs.problems.length > 0 || cs.envVars.length > 0) && (
                                 <div className="space-y-1 rounded-md border p-2 text-sm break-words">
-                                    {cs.problems.map((p) => (
-                                        <p key={p}>Cursor: {clean(p)}</p>
+                                    {cs.problems.map((p, n) => (
+                                        <p key={n}>Cursor: {clean(p.text)}</p>
                                     ))}
-                                    {cs.envVars.length > 0 && <p>For Cursor, set these environment variables before starting it: {cs.envVars.map(clean).join(", ")}</p>}
+                                    {cs.envVars.length > 0 && <p>For Cursor, set these environment variables before starting it: {cs.envVars.map((v) => clean(v.name)).join(", ")}</p>}
                                 </div>
                             )}
                             {integrations.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">Nothing installed yet.</p>}

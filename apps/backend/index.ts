@@ -74,7 +74,7 @@ await mongoose
     .then((n) => console.log("Interrupted tasks recovered:", n))
     .then(clearPluginTemp) // folders a crash left half-built
     .then(upgradePlugins) // plugins added before the marketplace get their installed copy
-    .then(() => syncAllCursor(() => {})) // Cursor files a crash left half-written are repaired (no tab is connected yet)
+    .then(() => void syncAllCursor(() => {}).catch((e) => console.error("Cursor repair failed:", e))) // repairs what a crash left half-written; not waited for, a stuck disk must not keep the app from starting
     .then(markDatabaseReady)
     .catch((err) => {
         console.error("MongoDB connection/migration error:", err);
