@@ -1,0 +1,88 @@
+import { test, expect, beforeEach, afterEach } from "bun:test";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openRepo, snapshot, diff, restore, type Repo } from "./history";
+
+let root: string, project: string, dir: string, repo: Repo;
+const sessionId = "s1";
+
+// Runs git inside the project's own repo (test setup and "did we leave it alone" checks only).
+async function userGit(...args: string[]): Promise<string> {
+    const p = Bun.spawn(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args],
+        { cwd: project, stdout: "pipe", stderr: "pipe" },
+    );
+    const out = await new Response(p.stdout).text();
+    await p.exited;
+    return out.trim();
+}
+const read = (p: string) => Bun.file(join(project, p)).text();
+const exists = (p: string) => Bun.file(join(project, p)).exists();
+const write = (p: string, s: string) => Bun.write(join(project, p), s);
+
+beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "history-"));
+    project = join(root, "project");
+    dir = join(root, "history.git");
+    await mkdir(project);
+    await userGit("init", "-q", ".");
+    await write("a.txt", "one");
+    await write("del.txt", "gone");
+    await write("mine.txt", "mine");
+    await userGit("add", "-A");
+    await userGit("commit", "-qm", "init");
+    repo = await openRepo(dir, project, sessionId);
+});
+afterEach(() => rm(root, { recursive: true, force: true }));
+
+test("restores edited, added and deleted files, then redoes it", async () => {
+    const head = await userGit("rev-parse", "HEAD");
+    const c0 = await snapshot(repo);
+    await write("a.txt", "two");
+    await write("b.txt", "new");
+    await rm(join(project, "del.txt"));
+    const c1 = await snapshot(repo);
+    await write("mine.txt", "my edit");
+
+    expect((await diff(repo, c0, c1)).map((f) => f.path).sort()).toEqual(["a.txt", "b.txt", "del.txt"]);
+    const pre = await snapshot(repo);
+    const paths = ["a.txt", "b.txt", "del.txt"];
+
+    await restore(repo, paths.map((path) => ({ path, from: c0 })));
+    expect(await read("a.txt")).toBe("one");
+    expect(await exists("b.txt")).toBe(false);
+    expect(await read("del.txt")).toBe("gone");
+    expect(await read("mine.txt")).toBe("my edit");
+
+    await restore(repo, paths.map((path) => ({ path, from: pre })));
+    expect(await read("a.txt")).toBe("two");
+    expect(await exists("b.txt")).toBe(true);
+    expect(await exists("del.txt")).toBe(false);
+
+    // the project's own git is untouched: same HEAD, nothing staged
+    expect(await userGit("rev-parse", "HEAD")).toBe(head);
+    expect(await userGit("diff", "--cached", "--name-only")).toBe("");
+});
+
+test("treats file names literally", async () => {
+    await write("app/[id]/page.tsx", "old");
+    await write("app/i/page.tsx", "old");
+    const c0 = await snapshot(repo);
+    await write("app/[id]/page.tsx", "new");
+    await write("app/i/page.tsx", "new");
+    await write("sp ace é.txt", "x");
+    const c1 = await snapshot(repo);
+
+    expect((await diff(repo, c0, c1)).map((f) => f.path)).toContain("sp ace é.txt");
+    await restore(repo, [{ path: "app/[id]/page.tsx", from: c0 }]);
+    expect(await read("app/[id]/page.tsx")).toBe("old");
+    expect(await read("app/i/page.tsx")).toBe("new");
+});
+
+test("recovers from a stale index.lock", async () => {
+    await Bun.write(repo.index + ".lock", "");
+    await snapshot(await openRepo(dir, project, sessionId)); // doesn't throw
+    expect(existsSync(repo.index + ".lock")).toBe(false);
+});
