@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { TaskPanel, UndoDialog, useTaskMessages } from "./TaskPanel";
+import { RedoConflictDialog, TaskPanel, UndoDialog, useTaskMessages } from "./TaskPanel";
 import {
     Accordion,
     AccordionContent,
@@ -2640,7 +2640,7 @@ function Conversation({
 }) {
     const { workspaces, socket } = useContext(AppContext);
     const [text, setText] = useState("");
-    const { steps, preview, setPreview } = useTaskMessages(socket);
+    const { steps, preview, setPreview, conflict, setConflict } = useTaskMessages(socket);
     const session = workspaces
         .flatMap((w) => w.sessions)
         .find((s) => s.id === sessionId);
@@ -2988,6 +2988,14 @@ function Conversation({
                     Send
                 </Button>
             </form>
+            <RedoConflictDialog
+                conflict={conflict?.sessionId === session.id ? conflict : null}
+                onClose={() => setConflict(null)}
+                onConfirm={() => {
+                    send(socket, { type: "redo", payload: { sessionId: session.id, force: true } });
+                    setConflict(null);
+                }}
+            />
             <UndoDialog
                 preview={preview?.sessionId === session.id ? preview : null}
                 onClose={() => setPreview(null)}

@@ -35,6 +35,7 @@ function send(socket: WebSocket | null, msg: IncomingMessgageType): boolean {
 export function useTaskMessages(socket: WebSocket | null) {
     const [steps, setSteps] = useState<Record<string, TaskStep[]>>({});
     const [preview, setPreview] = useState<UndoPreview | null>(null);
+    const [conflict, setConflict] = useState<{ sessionId: string; files: string[] } | null>(null);
     useEffect(() => {
         if (!socket) return;
         const onMessage = (event: MessageEvent) => {
@@ -49,11 +50,12 @@ export function useTaskMessages(socket: WebSocket | null) {
                 setSteps((all) => ({ ...all, [`${sessionId}:${n}`]: steps }));
             }
             if (data.type === "undo-preview") setPreview(data.payload);
+            if (data.type === "redo-conflict") setConflict(data.payload);
         };
         socket.addEventListener("message", onMessage);
         return () => socket.removeEventListener("message", onMessage);
     }, [socket]);
-    return { steps, preview, setPreview };
+    return { steps, preview, setPreview, conflict, setConflict };
 }
 
 const STATUS_VARIANT = {
@@ -81,6 +83,10 @@ export function TaskPanel({
     const busy = running || task.status === "running";
     const latest = session.tasks.reduce((max, t) => Math.max(max, t.n), 0) === task.n;
     const doneTodos = task.todos.filter((t) => t.done).length;
+    // Kept fresh while open: an undo, a redo or the end of the task changes which steps count
+    useEffect(() => {
+        if (open) send(socket, { type: "list-steps", payload: { sessionId: session.id, n: task.n } });
+    }, [open, task.status, task.undoneFrom]);
     const preview = (step?: number) =>
         send(socket, {
             type: "undo-preview",
@@ -106,11 +112,7 @@ export function TaskPanel({
                     variant="ghost"
                     size="sm"
                     aria-expanded={open}
-                    onClick={() => {
-                        const next = !open;
-                        setOpen(next);
-                        if (next) send(socket, { type: "list-steps", payload: { sessionId: session.id, n: task.n } });
-                    }}
+                    onClick={() => setOpen(!open)}
                 >
                     {open ? "Hide steps" : "Steps"}
                 </Button>
@@ -196,6 +198,40 @@ export function UndoDialog({
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
                     <AlertDialogAction variant="destructive" onClick={onConfirm}>
                         Undo
+                    </AlertDialogAction>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
+    );
+}
+
+export function RedoConflictDialog({
+    conflict,
+    onConfirm,
+    onClose,
+}: {
+    conflict: { files: string[] } | null;
+    onConfirm(): void;
+    onClose(): void;
+}) {
+    return (
+        <AlertDialog open={!!conflict} onOpenChange={(open) => !open && onClose()}>
+            <AlertDialogContent>
+                <AlertDialogHeader>
+                    <AlertDialogTitle>Redo over newer changes?</AlertDialogTitle>
+                    <AlertDialogDescription>These files changed since the undo. Redo will overwrite them:</AlertDialogDescription>
+                </AlertDialogHeader>
+                <ul className="max-h-60 space-y-1 overflow-y-auto text-sm">
+                    {conflict?.files.map((f) => (
+                        <li key={f}>
+                            <code className="truncate">{f}</code>
+                        </li>
+                    ))}
+                </ul>
+                <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction variant="destructive" onClick={onConfirm}>
+                        Redo anyway
                     </AlertDialogAction>
                 </AlertDialogFooter>
             </AlertDialogContent>

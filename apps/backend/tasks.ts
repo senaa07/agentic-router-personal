@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Task, TaskStep, Todo } from "commons/types";
 import { realPath, type RunResult, type Step } from "./adapters";
-import { diff, openRepo, restore, snapshot } from "./history";
+import { diff, ignoredRemovals, openRepo, restore, snapshot } from "./history";
 import { appendStep, dirsFor, planUndo, readSteps, ROOT, writeCheckpoint, writeSessionFile, type Dirs, type StepLine } from "./store";
 
 export type StoredTask = Task & { base: string }; // base: snapshot before step 1, never sent to the browser
@@ -215,7 +215,7 @@ export const listPaths = (paths: string[], max: number) =>
     paths.slice(0, max).join(", ") + (paths.length > max ? `, and ${paths.length - max} more` : "");
 
 async function load(sessionId: string) {
-    const session = await SessionModel.findById(sessionId).select("workspace tasks threads redo");
+    const session = await SessionModel.findById(sessionId).select("workspace tasks threads redo pendingPaths");
     if (!session) throw new Error("Session not found. It may have been deleted.");
     const workspace = await WorkspaceModel.findById(session.workspace);
     if (!workspace) throw new Error("This session's workspace no longer exists.");
@@ -272,9 +272,12 @@ export async function listSteps(sessionId: string, n: number): Promise<TaskStep[
 
 export async function previewUndo(sessionId: string, from: { n: number; step?: number }): Promise<{ path: string; changedSince: boolean }[]> {
     const { tasks, dirs, path } = await load(sessionId);
-    const { items } = await plan(tasks, dirs, from);
+    const planned = await plan(tasks, dirs, from);
     const repo = await openFor(sessionId, dirs, path);
-    const now = await snapshot(repo);
+    const hidden = await ignoredRemovals(repo, planned.items); // undo would leave these alone
+    const items = planned.items.filter((i) => !hidden.has(i.path));
+    if (!items.length) throw new Error("There are no file changes to undo.");
+    const now = await snapshot(repo, items.map((i) => i.path));
     // One diff per distinct "last" state; the paths that differ from what we left there were changed since
     const changed = new Map<string, Set<string>>();
     for (const { last } of items) {
@@ -283,50 +286,81 @@ export async function previewUndo(sessionId: string, from: { n: number; step?: n
     return items.map((i) => ({ path: i.path, changedSince: changed.get(i.last)!.has(i.path) }));
 }
 
+type Pending = { rolledBack?: string[]; restored?: string[] };
+
+// One note for everything rolled back or restored since the last run; a path counts for its latest action only.
+// Fields: session.pendingPaths ({ rolledBack, restored }) is the source, session.pendingNote the text built from it.
+function mergePending(current: unknown, kind: keyof Pending, done: string[]): { $set: Record<string, unknown>; $unset: Record<string, ""> } {
+    const cur = (current && typeof current === "object" ? current : {}) as Pending;
+    const other = kind === "rolledBack" ? "restored" : "rolledBack";
+    const next: Required<Pending> = { rolledBack: [], restored: [] };
+    next[kind] = [...new Set([...(cur[kind] ?? []), ...done])];
+    next[other] = (cur[other] ?? []).filter((p) => !done.includes(p));
+    const note = [
+        next.rolledBack.length && `The user rolled back these files to an earlier state: ${listPaths(next.rolledBack, 30)}. Re-read them before editing.`,
+        next.restored.length && `The user restored these files: ${listPaths(next.restored, 30)}. Re-read them before editing.`,
+    ].filter(Boolean).join(" ");
+    return note ? { $set: { pendingPaths: next, pendingNote: note }, $unset: {} } : { $set: {}, $unset: { pendingPaths: "", pendingNote: "" } };
+}
+
+type Redo = { snapshot?: string; after?: string; pending?: boolean; paths?: string[]; tasks?: TaskPatch[] };
+const validRedo = (r: Redo | undefined): r is Required<Pick<Redo, "snapshot" | "paths" | "tasks">> & Redo =>
+    !!r?.snapshot && Array.isArray(r.paths) && Array.isArray(r.tasks);
+
 // Returns the paths left alone because something we never recorded is in the way.
-// Order: snapshot, save redo, restore files, then tasks and note in one write. A failure halfway
-// leaves redo saved (it puts every file back) and the tasks unchanged, so undo can be retried.
-// ponytail: a retry after a partial failure overwrites that redo with the half-undone state.
+// Order: snapshot, save redo as pending, restore files, then tasks, note, redo.after and "not pending" in one write.
+// A failure at any point leaves redo saved (it puts every file back) and the tasks unchanged, so undo can be retried:
+// a retry keeps the pending redo's snapshot and original statuses and only adds what it doesn't have yet.
 export async function undo(sessionId: string, from: { n: number; step?: number }): Promise<string[]> {
-    const { tasks, dirs, path } = await load(sessionId);
+    const { session, tasks, dirs, path } = await load(sessionId);
     const { items, tasks: patches } = await plan(tasks, dirs, from);
     const repo = await openFor(sessionId, dirs, path);
-    const pre = await snapshot(repo);
+    const paths = items.map((i) => i.path);
+    const pre = await snapshot(repo, paths);
     const before = patches.map((p) => {
         const t = tasks.find((t) => t.n === p.n)!;
         return { n: p.n, status: t.status, undoneFrom: t.undoneFrom ?? null };
     });
-    const saved = await SessionModel.updateOne({ _id: sessionId }, { $set: { redo: { snapshot: pre, paths: items.map((i) => i.path), tasks: before } } });
+    const old = session.redo as Redo | undefined;
+    const redoDoc = old?.pending && validRedo(old)
+        ? { snapshot: old.snapshot, paths: [...new Set([...old.paths, ...paths])], tasks: [...old.tasks, ...before.filter((b) => !old.tasks.some((t) => t.n === b.n))], pending: true }
+        : { snapshot: pre, paths, tasks: before, pending: true };
+    const saved = await SessionModel.updateOne({ _id: sessionId }, { $set: { redo: redoDoc } });
     if (saved.matchedCount === 0) throw new Error("Session not found. It may have been deleted.");
     let left: string[];
     try {
         left = await restore(repo, items);
+        const after = await snapshot(repo, redoDoc.paths); // what redo compares against, to spot later edits
+        const done = paths.filter((p) => !left.includes(p));
+        const note = mergePending(session.pendingPaths, "rolledBack", done);
+        await patchTasks(sessionId, patches, {
+            $set: { "redo.paths": redoDoc.paths.filter((p) => !left.includes(p)), "redo.after": after, ...note.$set }, // a path we left alone isn't ours to put back
+            $unset: { "redo.pending": "", ...note.$unset },
+        });
     } catch (e) {
         throw new Error(`Undo stopped partway (${firstLine(e instanceof Error ? e.message : String(e))}). Redo puts the files back.`);
     }
-    const done = items.map((i) => i.path).filter((p) => !left.includes(p));
-    await patchTasks(sessionId, patches, {
-        $set: {
-            "redo.paths": done, // a path we left alone isn't ours to put back
-            ...(done.length && { pendingNote: `The user rolled back these files to an earlier state: ${listPaths(done, 30)}. Re-read them before editing.` }),
-        },
-    });
     await rewriteFiles(sessionId, patches.map((p) => p.n));
     return left;
 }
 
-// Order: restore files, then tasks and the unset of redo in one write, so a failed redo can be run again.
-export async function redo(sessionId: string): Promise<string[]> {
+// Order: restore files, then tasks, note and the unset of redo in one write, so a failed redo can be run again.
+// If a file changed since the undo and force isn't set, nothing is touched and those files are returned as conflicts.
+export async function redo(sessionId: string, force = false): Promise<{ left: string[]; conflicts: string[] }> {
     const { session, dirs, path } = await load(sessionId);
-    const r = session.redo as { snapshot?: string; paths?: string[]; tasks?: TaskPatch[] } | undefined;
-    if (!r?.snapshot || !Array.isArray(r.paths) || !Array.isArray(r.tasks)) throw new Error("There's nothing to redo.");
+    const r = session.redo as Redo | undefined;
+    if (!validRedo(r)) throw new Error("There's nothing to redo.");
     const repo = await openFor(sessionId, dirs, path);
-    const left = await restore(repo, r.paths.map((p) => ({ path: p, from: r.snapshot! })));
+    const now = await snapshot(repo, r.paths); // stays in the repo's history, so an overwritten edit can be found
+    if (!force && r.after) {
+        const changed = new Set((await diff(repo, r.after, now)).map((f) => f.path));
+        const conflicts = r.paths.filter((p) => changed.has(p));
+        if (conflicts.length) return { left: [], conflicts };
+    }
+    const left = await restore(repo, r.paths.map((p) => ({ path: p, from: r.snapshot })));
     const done = r.paths.filter((p) => !left.includes(p));
-    await patchTasks(sessionId, r.tasks, {
-        $set: done.length ? { pendingNote: `The user restored these files: ${listPaths(done, 30)}. Re-read them before editing.` } : {},
-        $unset: { redo: "" },
-    });
+    const note = mergePending(session.pendingPaths, "restored", done);
+    await patchTasks(sessionId, r.tasks, { $set: note.$set, $unset: { redo: "", ...note.$unset } });
     await rewriteFiles(sessionId, r.tasks.map((t) => t.n));
-    return left;
+    return { left, conflicts: [] };
 }

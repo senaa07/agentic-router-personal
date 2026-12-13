@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, rename, symlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openRepo, snapshot, diff, restore, type Repo } from "./history";
+import { openRepo, snapshot, diff, restore, ignoredRemovals, type Repo } from "./history";
 
 let root: string, project: string, dir: string, repo: Repo;
 const sessionId = "s1";
@@ -246,4 +246,33 @@ test("restore never writes or deletes inside a folder that became its own repo",
     expect(left).toEqual(["d/g"]); // the removal is skipped quietly
     expect(await read("d/g")).toBe("g2");
     expect(await read("d/f")).toBe("new");
+});
+
+test("restore leaves alone a file a restored .gitignore hides, and removes one the agent really added", async () => {
+    await write(".gitignore", "data/\n");
+    await write("data/mine.csv", "mine");
+    const c0 = await snapshot(repo);
+    await write(".gitignore", "");
+    await write("new.txt", "agent");
+    await snapshot(repo); // now data/mine.csv looks "added" by this step
+    const items = ["data/mine.csv", "new.txt", ".gitignore"].map((path) => ({ path, from: c0 }));
+    expect([...(await ignoredRemovals(repo, items))]).toEqual(["data/mine.csv"]);
+    expect(await restore(repo, items)).toEqual(["data/mine.csv"]);
+    expect(await read("data/mine.csv")).toBe("mine");
+    expect(await exists("new.txt")).toBe(false);
+    expect(await read(".gitignore")).toBe("data/\n");
+});
+
+test("a snapshot saves extra ignored paths but never the built-in excludes", async () => {
+    await write(".gitignore", "conf.json\n");
+    await write("conf.json", "user's");
+    await write(".env.local", "SECRET");
+    const plain = await snapshot(repo);
+    expect(await tree(plain)).not.toContain("conf.json");
+    const c = await snapshot(repo, ["conf.json", ".env.local"]);
+    expect(await tree(c)).toContain("conf.json");
+    expect(await tree(c)).not.toContain(".env.local");
+    await rm(join(project, "conf.json"));
+    await restore(repo, [{ path: "conf.json", from: c }]);
+    expect(await read("conf.json")).toBe("user's");
 });

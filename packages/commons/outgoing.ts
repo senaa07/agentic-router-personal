@@ -86,6 +86,11 @@ export type OutgoingMessageType =
           payload: UndoPreview;
       }
     | {
+          // Redo changed nothing: these files changed since the undo. Send redo with force to overwrite them
+          type: "redo-conflict";
+          payload: { sessionId: string; files: string[] };
+      }
+    | {
           type: "session-renamed";
           payload: { id: string; name: string };
       }

@@ -123,23 +123,31 @@ const runningSessions = new Map<string, AbortController>();
 // ponytail: in-memory, so it only works with a single backend process
 const busyWorkspaces = new Set<string>();
 
-// Runs fn with the session's whole workspace held, if none of its sessions is running
-async function holdWorkspace<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
-    const session = await SessionModel.findById(sessionId).select("workspace");
-    if (!session) throw new Error("Session not found. It may have been deleted.");
-    const workspaceId = String(session.workspace);
-    const ids = (await SessionModel.distinct("_id", { workspace: workspaceId })).map(String);
+// Runs fn with the workspace held, if it isn't held already and none of the `watch` sessions is running
+async function holdWorkspace<T>(
+    workspaceId: string,
+    watch: string[],
+    fn: () => Promise<T>,
+    running = "Wait for the running task in this project to finish first.",
+): Promise<T> {
     // No await from here to the claim: a run can't slip in between
     if (busyWorkspaces.has(workspaceId)) throw new Error("An undo is in progress. Try again in a moment.");
-    if (ids.some((id) => runningSessions.has(id))) {
-        throw new Error("Wait for the running task in this project to finish first.");
-    }
+    if (watch.some((id) => runningSessions.has(id))) throw new Error(running);
     busyWorkspaces.add(workspaceId);
     try {
         return await fn();
     } finally {
         busyWorkspaces.delete(workspaceId);
     }
+}
+
+// Undo, redo and preview: holds the session's workspace, refusing if any session of it is running
+async function holdSession<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+    const session = await SessionModel.findById(sessionId).select("workspace");
+    if (!session) throw new Error("Session not found. It may have been deleted.");
+    const workspaceId = String(session.workspace);
+    const ids = (await SessionModel.distinct("_id", { workspace: workspaceId })).map(String);
+    return holdWorkspace(workspaceId, ids, fn);
 }
 
 // Tool calls waiting for the user's approve/deny, by requestId
@@ -459,33 +467,42 @@ export class User {
             const sessionIds = await SessionModel.distinct("_id", {
                 workspace: data.workspaceId,
             });
-            if (sessionIds.some((id) => runningSessions.has(String(id)))) {
-                throw new Error(
-                    "The agent is still working in this workspace. Wait for it to finish before deleting.",
-                );
-            }
-
-            const workspace = await WorkspaceModel.findById(data.workspaceId);
-            const result = await WorkspaceModel.deleteOne({
-                _id: data.workspaceId,
-            });
-            if (result.deletedCount === 0) {
-                throw new Error(
-                    "Workspace not found. It may have been deleted.",
-                );
-            }
-            // A session can't exist without its workspace
-            await SessionModel.deleteMany({ workspace: data.workspaceId });
-            // The records are gone, so a failed folder delete is only logged
-            if (workspace) {
-                const ws = { id: String(workspace._id), name: workspace.name };
-                const first = dirsFor(ws, "");
-                await removeDir(first.memory);
-                await removeDir(first.history);
-                for (const id of sessionIds) {
-                    await removeDir(dirsFor(ws, String(id)).session);
-                }
-            }
+            // Held, so no undo works on the snapshots while they're deleted
+            await holdWorkspace(
+                data.workspaceId,
+                sessionIds.map(String),
+                async () => {
+                    const workspace = await WorkspaceModel.findById(
+                        data.workspaceId,
+                    );
+                    const result = await WorkspaceModel.deleteOne({
+                        _id: data.workspaceId,
+                    });
+                    if (result.deletedCount === 0) {
+                        throw new Error(
+                            "Workspace not found. It may have been deleted.",
+                        );
+                    }
+                    // A session can't exist without its workspace
+                    await SessionModel.deleteMany({
+                        workspace: data.workspaceId,
+                    });
+                    // The records are gone, so a failed folder delete is only logged
+                    if (workspace) {
+                        const ws = {
+                            id: String(workspace._id),
+                            name: workspace.name,
+                        };
+                        const first = dirsFor(ws, "");
+                        await removeDir(first.memory);
+                        await removeDir(first.history);
+                        for (const id of sessionIds) {
+                            await removeDir(dirsFor(ws, String(id)).session);
+                        }
+                    }
+                },
+                "The agent is still working in this workspace. Wait for it to finish before deleting.",
+            );
 
             return {
                 type: "workspace-deleted",
@@ -499,34 +516,43 @@ export class User {
                 throw invalid(msg.type, error);
             }
 
-            if (runningSessions.has(data.sessionId)) {
-                throw new Error(
-                    "The agent is still working on this session. Wait for it to finish before deleting.",
-                );
-            }
-
             const doomed = await SessionModel.findById(data.sessionId).select(
                 "workspace",
             );
             const workspace = doomed
                 ? await WorkspaceModel.findById(doomed.workspace)
                 : null;
-            const result = await SessionModel.deleteOne({
-                _id: data.sessionId,
-            });
-            if (result.deletedCount === 0) {
-                throw new Error("Session not found. It may have been deleted.");
-            }
-            if (workspace) {
-                const dirs = dirsFor(
-                    { id: String(workspace._id), name: workspace.name },
-                    data.sessionId,
-                );
-                await removeDir(dirs.session);
-                await dropSession(dirs.history, data.sessionId).catch((e) =>
-                    console.error("Couldn't drop the session's snapshots:", e),
-                );
-            }
+            // Held, so no undo works on the snapshots while they're dropped. Only this session's own run
+            // blocks it: other sessions of the project may keep running.
+            await holdWorkspace(
+                String(doomed?.workspace),
+                [data.sessionId],
+                async () => {
+                    const result = await SessionModel.deleteOne({
+                        _id: data.sessionId,
+                    });
+                    if (result.deletedCount === 0) {
+                        throw new Error(
+                            "Session not found. It may have been deleted.",
+                        );
+                    }
+                    if (workspace) {
+                        const dirs = dirsFor(
+                            { id: String(workspace._id), name: workspace.name },
+                            data.sessionId,
+                        );
+                        await removeDir(dirs.session);
+                        await dropSession(dirs.history, data.sessionId).catch(
+                            (e) =>
+                                console.error(
+                                    "Couldn't drop the session's snapshots:",
+                                    e,
+                                ),
+                        );
+                    }
+                },
+                "The agent is still working on this session. Wait for it to finish before deleting.",
+            );
 
             return {
                 type: "session-deleted",
@@ -830,18 +856,26 @@ export class User {
             if (msg.type === "redo") {
                 const { success, data, error } = RedoSchema.safeParse(msg.payload);
                 if (!success) throw invalid(msg.type, error);
-                return await this.afterUndo(data.sessionId, await holdWorkspace(data.sessionId, () => redo(data.sessionId)));
+                const { sessionId } = data;
+                const r = await holdSession(sessionId, () => redo(sessionId, data.force));
+                if (r.conflicts.length) return { type: "redo-conflict", payload: { sessionId, files: r.conflicts } };
+                return await this.afterUndo(sessionId, r.left);
             }
             const { success, data, error } = UndoSchema.safeParse(msg.payload);
             if (!success) throw invalid(msg.type, error);
             const { sessionId, n, step } = data;
             if (msg.type === "undo-preview") {
-                const files = await holdWorkspace(sessionId, () => previewUndo(sessionId, { n, step }));
+                const files = await holdSession(sessionId, () => previewUndo(sessionId, { n, step }));
                 return { type: "undo-preview", payload: { sessionId, n, ...(step && { step }), files } };
             }
-            return await this.afterUndo(sessionId, await holdWorkspace(sessionId, () => undo(sessionId, { n, step })));
+            return await this.afterUndo(sessionId, await holdSession(sessionId, () => undo(sessionId, { n, step })));
         } catch (e) {
             console.error(`${msg.type} failed:`, e);
+            // A failed undo or redo may still have left a redo behind: show the Redo button
+            const sessionId = (msg.payload as { sessionId?: unknown }).sessionId;
+            if ((msg.type === "undo" || msg.type === "redo") && typeof sessionId === "string") {
+                await this.sendSessionState(sessionId);
+            }
             return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
         }
     }

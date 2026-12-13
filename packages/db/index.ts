@@ -24,7 +24,9 @@ export const Session = new mongoose.Schema(
         threads: { type: mongoose.Schema.Types.Mixed, default: {} },
         // One per user message that started a run; see apps/backend/tasks.ts
         tasks: { type: [mongoose.Schema.Types.Mixed], default: [] },
+        // Files rolled back or restored by undo/redo since the last run ({ rolledBack, restored }), and the note built from them
         pendingNote: { type: String, required: false },
+        pendingPaths: { type: mongoose.Schema.Types.Mixed, required: false },
         redo: { type: mongoose.Schema.Types.Mixed, required: false },
         name: { type: String, required: false },
         // Skill names to load; empty = all discovered skills

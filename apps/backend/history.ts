@@ -1,6 +1,7 @@
 // Snapshots a project folder into a separate bare git repo, so file changes by any agent can be undone.
 // The project's own .git is never touched: every command runs with our own GIT_DIR and index.
-import { rm, mkdir, lstat, readdir } from "node:fs/promises";
+import { rm, mkdir, lstat, readdir, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FileChange } from "commons/types";
 
@@ -12,6 +13,13 @@ const EMAIL = "local@agenticrouter";
 const EXCLUDE = ["node_modules", ".env*", ".git", "dist", "build", ".next", ".venv", ".AgenticRouter"];
 
 async function git(repo: Repo, args: string[], literal = true): Promise<string> {
+    const { out, err, code } = await run(repo, args, literal);
+    if (code !== 0) throw new Error(`git ${args[0]} failed: ${err.trim()}`);
+    return out;
+}
+
+// Like git(), but returns the exit code instead of throwing, and can feed stdin
+async function run(repo: Repo, args: string[], literal = true, input?: string) {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
         if (v !== undefined && !k.startsWith("GIT_")) env[k] = v;
@@ -32,14 +40,13 @@ async function git(repo: Repo, args: string[], literal = true): Promise<string> 
     if (!literal) delete env.GIT_LITERAL_PATHSPECS; // only for pathspecs with magic like :(exclude)
     if (args[0] === "init") delete env.GIT_WORK_TREE; // git refuses a work tree on a bare init
     // cwd: git resolves paths against it, not against the backend process dir
-    const proc = Bun.spawn(["git", ...args], { env, cwd: repo.workTree, stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn(["git", ...args], { env, cwd: repo.workTree, stdout: "pipe", stderr: "pipe", stdin: input === undefined ? "ignore" : new TextEncoder().encode(input) });
     const [out, err, code] = await Promise.all([
         new Response(proc.stdout).text(),
         new Response(proc.stderr).text(),
         proc.exited,
     ]);
-    if (code !== 0) throw new Error(`git ${args[0]} failed: ${err.trim()}`);
-    return out;
+    return { out, err, code };
 }
 
 // Two sessions of a new project would both run `git init` on one folder; one fails. So opens of a folder queue up.
@@ -73,7 +80,8 @@ async function openRepoNow(dir: string, workTree: string, sessionId: string): Pr
 // Excluded on `add` as pathspecs too: a project .gitignore can re-include things (!.env.local) that info/exclude hides.
 const ALWAYS_EXCLUDED = EXCLUDE.flatMap((n) => [`:(exclude,glob)**/${n}`, `:(exclude,glob)**/${n}/**`]);
 
-export async function snapshot(repo: Repo): Promise<string> {
+// extra: paths to save even though a .gitignore hides them (an undo is about to overwrite them). The built-in excludes still apply.
+export async function snapshot(repo: Repo, extra: string[] = []): Promise<string> {
     const skipped: string[] = [];
     for (;;) {
         try {
@@ -85,6 +93,18 @@ export async function snapshot(repo: Repo): Promise<string> {
             const dir = /error: '(.+)\/' does not have a commit checked out/.exec(String(e))?.[1];
             if (!dir || skipped.includes(dir)) throw e;
             skipped.push(dir);
+        }
+    }
+    const files: string[] = [];
+    for (const path of extra) {
+        if ((await stat(join(repo.workTree, path)))?.isDirectory() === false) files.push(path); // only what exists, as a file or symlink
+    }
+    for (const file of files) {
+        try {
+            await git(repo, ["add", "-f", "--", file, ...ALWAYS_EXCLUDED], false);
+        } catch (e) {
+            // ponytail: a path inside a nested repo can't be added; it stays out of the snapshot
+            if (!/does not have a commit checked out/.test(String(e))) throw e;
         }
     }
     const tree = (await git(repo, ["write-tree"])).trim();
@@ -113,10 +133,11 @@ async function onlyEmptyDirs(p: string): Promise<boolean> {
     return true;
 }
 
-// Returns the paths left alone because something we didn't record is in the way.
-export async function restore(repo: Repo, items: { path: string; from: string }[]): Promise<string[]> {
-    // Classify first, so the order of items doesn't matter. Only a blob (file or symlink) counts as present;
-    // a folder in the old snapshot means the file wasn't there.
+const isIgnoreFile = (p: string) => p === ".gitignore" || p.endsWith("/.gitignore");
+
+// Splits items by whether the file exists in the old snapshot. Only a blob (file or symlink) counts as present;
+// a folder in the old snapshot means the file wasn't there.
+async function classify(repo: Repo, items: { path: string; from: string }[]) {
     const present: { path: string; from: string }[] = [];
     const gone: string[] = [];
     for (const item of items) {
@@ -124,8 +145,72 @@ export async function restore(repo: Repo, items: { path: string; from: string }[
         if (entry.split(" ")[1] === "blob") present.push(item);
         else gone.push(item.path);
     }
+    return { present, gone };
+}
+
+// Which of paths a .gitignore hides. `after` = .gitignore files about to be restored: they're checked in a scratch
+// tree holding the .gitignore files each path would see, so nothing is written to the project.
+async function ignoredPaths(repo: Repo, paths: string[], after: { path: string; from: string }[] = []): Promise<Set<string>> {
+    if (!paths.length) return new Set();
+    let tree = repo;
+    let scratch = "";
+    try {
+        if (after.length) {
+            scratch = await mkdtemp(join(tmpdir(), "ignore-"));
+            tree = { ...repo, workTree: scratch };
+            const files = new Set(paths.flatMap((p) => p.split("/").slice(0, -1).map((_, i, d) => [...d.slice(0, i + 1), ".gitignore"].join("/")).concat(".gitignore")));
+            for (const file of files) {
+                const restored = after.find((a) => a.path === file);
+                const content = restored
+                    ? (await classify(repo, [restored])).present.length ? await git(repo, ["show", `${restored.from}:${file}`]) : null
+                    : await Bun.file(join(repo.workTree, file)).text().catch(() => null);
+                if (content !== null) await Bun.write(join(scratch, file), content);
+            }
+        }
+        // 0 = some are ignored, 1 = none; --no-index: also judge files that are in the index
+        const { out, err, code } = await run(tree, ["check-ignore", "--no-index", "-z", "--stdin"], false, paths.join("\0") + "\0");
+        if (code > 1) throw new Error(`git check-ignore failed: ${err.trim()}`);
+        return new Set(out.split("\0").filter(Boolean));
+    } finally {
+        if (scratch) await rm(scratch, { recursive: true, force: true });
+    }
+}
+
+// Not the paths behind a symlink or a nested repo: git refuses them, and restore skips them anyway
+async function checkable(repo: Repo, paths: string[]): Promise<string[]> {
+    const ok: string[] = [];
+    for (const path of paths) if ((await parents(repo.workTree, path)) !== "bad") ok.push(path);
+    return ok;
+}
+
+// Paths undo would delete, but a .gitignore (as restored) hides: restore leaves them alone, so a preview must not list them
+export async function ignoredRemovals(repo: Repo, items: { path: string; from: string }[]): Promise<Set<string>> {
+    const { gone } = await classify(repo, items.filter((i) => !isIgnoreFile(i.path)));
+    return ignoredPaths(repo, await checkable(repo, gone), items.filter((i) => isIgnoreFile(i.path)));
+}
+
+// Returns the paths left alone because something we didn't record is in the way, or a .gitignore hides it.
+export async function restore(repo: Repo, items: { path: string; from: string }[]): Promise<string[]> {
+    // .gitignore files first, so the ignore check below sees the rules as they were
+    const left = await apply(repo, items.filter((i) => isIgnoreFile(i.path)), false);
+    return [...left, ...(await apply(repo, items.filter((i) => !isIgnoreFile(i.path)), true))];
+}
+
+async function apply(repo: Repo, items: { path: string; from: string }[], skipIgnored: boolean): Promise<string[]> {
+    // Classify first, so the order of items doesn't matter.
+    const { present, gone } = await classify(repo, items);
+    const left: string[] = [];
+    // A file the agent never touched can look "added" when it was ignored before a step and isn't anymore
+    const ignored = new Set<string>();
+    if (skipIgnored) {
+        for (const path of await ignoredPaths(repo, await checkable(repo, gone))) ignored.add(path);
+    }
     // Removals first, deepest first, so a file turning into a folder (or back) never collides with its replacement.
     for (const path of gone.sort((a, b) => b.length - a.length)) {
+        if (ignored.has(path)) {
+            if (await stat(join(repo.workTree, path))) left.push(path);
+            continue;
+        }
         if ((await parents(repo.workTree, path)) !== "ok") continue; // already gone, or outside the project via a symlink
         const full = join(repo.workTree, path);
         const st = await stat(full);
@@ -134,7 +219,6 @@ export async function restore(repo: Repo, items: { path: string; from: string }[
         if (!st.isDirectory()) await rm(full, { force: true });
         else if (await onlyEmptyDirs(full)) await rm(full, { recursive: true });
     }
-    const left: string[] = [];
     for (const { path, from } of present) {
         if (await blocked(repo.workTree, path)) left.push(path);
         else await git(repo, ["restore", `--source=${from}`, "--worktree", "--", path]);

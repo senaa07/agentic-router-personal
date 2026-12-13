@@ -87,7 +87,8 @@ export type ListStepsSchemaType = z.infer<typeof ListStepsSchema>;
 export const UndoSchema = taskRef.extend({ step: z.number().int().positive().optional() });
 export type UndoSchemaType = z.infer<typeof UndoSchema>;
 
-export const RedoSchema = z.object({ sessionId: objectId });
+// force: redo even over files that changed since the undo
+export const RedoSchema = z.object({ sessionId: objectId, force: z.boolean().optional() });
 export type RedoSchemaType = z.infer<typeof RedoSchema>;
 
 // Skills the agent can use in this session's workspace
