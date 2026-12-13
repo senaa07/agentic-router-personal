@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRepo, snapshot, diff } from "./history";
-import { appendStep, readSteps, writeCheckpoint, planUndo, type StepLine } from "./store";
+import { appendStep, readSteps, writeCheckpoint, planUndo, buildHandoff, type StepLine } from "./store";
 import type { Task } from "commons/types";
 
 let dir: string;
@@ -88,4 +88,28 @@ test("a file the user edited after us differs from `last`", async () => {
     await Bun.write(join(project, "a.txt"), "three"); // the user
     const changed = await diff(repo, item.last, await snapshot(repo));
     expect(changed.map((f) => f.path)).toContain("a.txt");
+});
+
+test("handoff keeps what matters and stays under the cap", () => {
+    const main: Task = {
+        ...task(13, "interrupted"),
+        prompt: "x".repeat(50000),
+        reason: "usage limit reached",
+        todos: [{ text: "one", done: true }, { text: "two", done: false }] as Task["todos"],
+    };
+    const earlier = Array.from({ length: 12 }, (_, i) => ({ ...task(i + 1), prompt: `earlier task ${i + 1} ` + "y".repeat(300) }));
+    const line = (n: number, over: Partial<StepLine>): StepLine => ({ ...step(n, "src/App.tsx", "a", "b"), ...over });
+    const steps = new Map([[13, [
+        line(1, { files: [{ path: "src/App.tsx", added: 3, removed: 1 }] }),
+        line(2, { name: "Bash", kind: "command", command: "bun test", ok: false, exitCode: 1, output: "SECRET", files: [] }),
+        ...Array.from({ length: 8 }, (_, i) => line(i + 3, { name: "Bash", kind: "command", command: `echo ${i} ` + "z".repeat(500), files: [] })),
+    ]]]);
+    const text = buildHandoff({ tasks: [...earlier, main], main, steps, lastMessage: "w".repeat(2000), sessionDir: "/s/dir" });
+    expect(text.length).toBeLessThanOrEqual(6000);
+    expect(text).toContain("src/App.tsx");
+    expect(text).toContain("+3 -1");
+    expect(text).toContain("bun test");
+    expect(text).toContain("usage limit reached");
+    expect(text).not.toContain("SECRET");
+    expect(text).toContain("Full checkpoints: /s/dir.");
 });

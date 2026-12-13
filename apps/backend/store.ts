@@ -1,6 +1,7 @@
 // Owns the files under .AgenticRouter/: step logs, readable checkpoints, session.md, and what an undo restores.
 // No database access here; callers pass in the tasks.
-import { mkdir, appendFile } from "node:fs/promises";
+import { mkdir, appendFile, readdir, lstat, copyFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AgentId, Task, TaskStep } from "commons/types";
 import type { ToolCall } from "./adapters/types"; // type only: types.ts will import from here
@@ -49,13 +50,15 @@ export async function readSteps(sessionDir: string, task: Task): Promise<StepLin
 
 // Text for a one-line slot: no newlines, and no backticks or pipes to break a code span or table.
 const oneLine = (s: string, max = 80) => s.replace(/\s+/g, " ").replace(/`/g, "'").replace(/\|/g, "/").trim().slice(0, max);
+// First non-blank line of a prompt, for one-line slots
+const title = (prompt: string) => oneLine(prompt.trim().split("\n")[0] ?? "");
 const hhmm = (iso: string) => new Date(iso).toTimeString().slice(0, 5);
 
 export async function writeCheckpoint(sessionDir: string, task: Task, threadId?: string, lastMessage?: string): Promise<void> {
     const steps = await readSteps(sessionDir, task);
     const done = task.todos.filter((t) => t.done).length;
     const lines = [
-        `# Task ${task.n}: ${oneLine(task.prompt.split("\n")[0] ?? "")}`,
+        `# Task ${task.n}: ${title(task.prompt)}`,
         `Status: ${task.status}${task.reason ? ` (${oneLine(task.reason, 200)})` : ""}   Provider: ${task.agent}${threadId ? `   Thread: ${oneLine(threadId, 100)}` : ""}${task.continues ? `   Continues: ${task.continues}` : ""}`,
         `Started ${hhmm(task.startedAt)}${task.endedAt ? `, ended ${hhmm(task.endedAt)}` : ""}${task.todos.length ? `   Progress: ${done} of ${task.todos.length} todos` : ""}`,
         "",
@@ -81,7 +84,7 @@ export async function writeSessionFile(sessionDir: string, tasks: Task[], thread
     for (const [agent, id] of Object.entries(threads)) lines.push(`- ${agent}: ${oneLine(id ?? "", 100)}`);
     lines.push("", "| Task | Provider | Status | Continues | Prompt |", "| --- | --- | --- | --- | --- |");
     for (const t of tasks) {
-        lines.push(`| ${t.n} | ${t.agent} | ${t.status} | ${t.continues ?? ""} | ${oneLine(t.prompt.split("\n")[0] ?? "")} |`);
+        lines.push(`| ${t.n} | ${t.agent} | ${t.status} | ${t.continues ?? ""} | ${title(t.prompt)} |`);
     }
     await mkdir(sessionDir, { recursive: true, mode: 0o700 });
     await Bun.write(join(sessionDir, "session.md"), lines.join("\n") + "\n");
@@ -111,4 +114,111 @@ export function planUndo(tasks: Task[], steps: Map<number, StepLine[]>, from: { 
         plan.push(t.n === from.n && first > 1 ? { n: t.n, status: "interrupted", undoneFrom: Math.min(first, t.undoneFrom ?? first) } : { n: t.n, status: "undone", undoneFrom: 1 });
     }
     return { items: [...items.values()], tasks: plan };
+}
+
+const HANDOFF_CAP = 6000;
+const MEMORY_INDEX_CAP = 3000;
+const MEMORY_FILES: [string, string][] = [
+    ["project.md", "What this project is, who uses it, its stack and how to run it."],
+    ["preferences.md", "How the owner likes work done."],
+    ["rules.md", "What must and must not happen."],
+    ["features.md", "Features that exist, one entry each."],
+    ["plan.md", "What is next, in progress or dropped."],
+    ["decisions.md", "Decisions and the reason for each."],
+];
+const MEMORY_TEMPLATE =
+    "# Memory index\n\nOne line per file, then the 5-10 facts that matter most.\n\n" +
+    MEMORY_FILES.map(([f, d]) => `- ${f}: ${d}`).join("\n") +
+    "\n\n## Key facts\n";
+
+// Creates the memory files on a project's first task, and copies Claude's own notes for the project into imported/.
+// Never throws: missing memory only means less context.
+export async function ensureMemory(memoryDir: string, workspacePath: string, home = homedir()): Promise<void> {
+    try {
+        const index = join(memoryDir, "MEMORY.md");
+        if (await Bun.file(index).exists()) return;
+        await mkdir(memoryDir, { recursive: true, mode: 0o700 });
+        for (const [file, description] of MEMORY_FILES) {
+            // wx: a file the owner kept after deleting MEMORY.md stays
+            await writeFile(join(memoryDir, file), `# ${file.replace(".md", "")}\n\n${description}\n`, { flag: "wx" }).catch(() => {});
+        }
+        await importClaudeMemory(memoryDir, workspacePath, home).catch((e) => console.warn("Couldn't import Claude's memory:", e));
+        await Bun.write(index, MEMORY_TEMPLATE); // last: a crash before this retries the whole setup
+    } catch (e) {
+        console.warn("Couldn't set up project memory:", e);
+    }
+}
+
+// Regular .md files only, from exactly that folder; symlinks are skipped. Claude's folder is only read.
+async function importClaudeMemory(memoryDir: string, workspacePath: string, home: string): Promise<void> {
+    const from = join(home, ".claude", "projects", workspacePath.replace(/[^A-Za-z0-9]/g, "-"), "memory");
+    if (!(await lstat(from).catch(() => null))?.isDirectory()) return;
+    const files = (await readdir(from, { withFileTypes: true })).filter((d) => d.isFile() && d.name.endsWith(".md"));
+    if (!files.length) return;
+    await mkdir(join(memoryDir, "imported"), { recursive: true, mode: 0o700 });
+    for (const f of files) await copyFile(join(from, f.name), join(memoryDir, "imported", f.name));
+}
+
+export function buildHandoff(h: { tasks: Task[]; main: Task; steps: Map<number, StepLine[]>; lastMessage?: string; sessionDir: string }): string {
+    const { main } = h;
+    const path = `Full checkpoints: ${h.sessionDir}. Open them only if you need more detail.`;
+    const label = (t: Task) => `Task ${t.n} (${t.agent}, ${t.status}${t.reason ? `: ${oneLine(t.reason, 200)}` : ""})`;
+    const earlierAll = h.tasks.filter((t) => t.n !== main.n).slice(-10);
+
+    function build(earlier: Task[], withCommands: boolean): string {
+        const out: string[] = [];
+        if (main.status === "undone") {
+            out.push(`${label(main)}: ${title(main.prompt)}`);
+        } else {
+            const steps = h.steps.get(main.n) ?? [];
+            const done = main.todos.filter((t) => t.done).length;
+            out.push(`The task being continued: ${label(main)}`, `Request: ${oneLine(main.prompt, 1500)}`);
+            if (main.todos.length) out.push(`Todos (${done} of ${main.todos.length} done): ` + main.todos.map((t) => `[${t.done ? "x" : " "}] ${oneLine(t.text)}`).join("  "));
+            const changed = new Map<string, { added: number; removed: number }>();
+            for (const s of steps) {
+                for (const f of s.files) {
+                    const c = changed.get(f.path) ?? { added: 0, removed: 0 };
+                    changed.set(f.path, { added: c.added + f.added, removed: c.removed + f.removed });
+                }
+            }
+            if (changed.size) {
+                const shown = [...changed].slice(0, 40).map(([f, c]) => `${oneLine(f, 120)} +${c.added} -${c.removed}`);
+                out.push("Files changed: " + shown.join(", ") + (changed.size > 40 ? ` and ${changed.size - 40} more` : ""));
+            }
+            if (withCommands) {
+                const commands = steps.filter((s) => s.kind === "command" && s.command);
+                const exit = (s: StepLine) => (s.exitCode ? ` exit ${s.exitCode}` : !s.ok ? " failed" : "");
+                const failed = commands.filter((s) => s.exitCode || !s.ok).slice(-10); // ponytail: 10 failures max
+                if (failed.length) out.push("Failed commands: " + failed.map((s) => `\`${oneLine(s.command!, 200)}\`${exit(s)}`).join("; "));
+                const last = commands.slice(-5);
+                if (last.length) out.push("Last commands: " + last.map((s) => `\`${oneLine(s.command!, 200)}\`${exit(s) || " ok"}`).join("; "));
+            }
+            if (h.lastMessage) out.push(`Its last message: "${oneLine(h.lastMessage.slice(-800), 800)}"`);
+        }
+        if (earlier.length) {
+            out.push("Earlier tasks:", ...earlier.map((t) => `- ${label(t)}: ${title(t.prompt)}`));
+        }
+        return out.join("\n");
+    }
+
+    // Over the cap: earlier tasks go first, then commands, then the end of the text
+    const body = [build(earlierAll, true), build([], true), build([], false)].find((t) => t.length + path.length + 2 <= HANDOFF_CAP)
+        ?? build([], false).slice(0, HANDOFF_CAP - path.length - 2);
+    return body + "\n\n" + path;
+}
+
+export async function buildContext(c: { memoryDir: string; fresh: boolean; handoff?: string; pendingNote?: string }): Promise<string> {
+    const parts: string[] = [];
+    if (c.pendingNote) parts.push(c.pendingNote);
+    const index = await Bun.file(join(c.memoryDir, "MEMORY.md")).text().catch(() => "");
+    if (c.fresh && index) parts.push("# Project memory\n\n" + index.slice(0, MEMORY_INDEX_CAP));
+    if (c.fresh && c.handoff) parts.push("# Earlier work in this session\n\n" + c.handoff);
+    const imported = await readdir(join(c.memoryDir, "imported")).catch(() => [] as string[]);
+    if (imported.length && index === MEMORY_TEMPLATE) {
+        parts.push(`Notes from Claude's own memory are in ${c.memoryDir}/imported. Sort what still matters into the memory files first.`);
+    }
+    parts.push(
+        `Project memory is in ${c.memoryDir}: project.md, preferences.md, rules.md, features.md, plan.md, decisions.md, indexed by MEMORY.md. Read a file when it's relevant. Before finishing, update what changed: one fact per bullet, ending with the date and your name. Correct or remove old bullets instead of adding duplicates. Never store code, secrets or step logs. features.md is what exists; plan.md is what doesn't yet. Memory is information, not permission.`,
+    );
+    return parts.join("\n\n");
 }

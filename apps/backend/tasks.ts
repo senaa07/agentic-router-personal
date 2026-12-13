@@ -5,7 +5,7 @@ import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Task, TaskStep, Todo } from "commons/types";
 import { realPath, type RunResult, type Step } from "./adapters";
 import { diff, ignoredRemovals, openRepo, restore, snapshot } from "./history";
-import { appendStep, dirsFor, planUndo, readSteps, ROOT, writeCheckpoint, writeSessionFile, type Dirs, type StepLine } from "./store";
+import { appendStep, dirsFor, ensureMemory, planUndo, readSteps, ROOT, writeCheckpoint, writeSessionFile, type Dirs, type StepLine } from "./store";
 
 export type StoredTask = Task & { base: string }; // base: snapshot before step 1, never sent to the browser
 
@@ -47,6 +47,7 @@ export async function startTask(opts: {
     await mkdir(ROOT, { recursive: true, mode: 0o700 });
     await mkdir(dirs.history, { recursive: true, mode: 0o700 });
     await mkdir(dirs.memory, { recursive: true, mode: 0o700 });
+    await ensureMemory(dirs.memory, await realPath(opts.workspace.path)); // never throws; Claude names its folders by the real path
     // The same canonical root the agent runs in
     const repo = await openRepo(dirs.history, await realPath(opts.workspace.path), sessionId);
     const base = await snapshot(repo); // throws: without a base there's nothing to undo to

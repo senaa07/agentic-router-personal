@@ -201,6 +201,8 @@ export async function restore(repo: Repo, items: { path: string; from: string }[
             const parent = parts.slice(0, i).join("/");
             const st = await stat(join(repo.workTree, parent));
             if (!st) break;
+            // Like parents(): a folder that is its own repo is not ours to touch
+            if (st.isDirectory() && (await stat(join(repo.workTree, parent, ".git")))) break;
             if (st.isDirectory()) continue;
             if (recorded.has(parent)) await rm(join(repo.workTree, parent), { force: true });
             break;

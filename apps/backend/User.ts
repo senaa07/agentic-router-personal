@@ -28,6 +28,7 @@ import {
     type IncomingMessgageType,
     type Message,
     type OutgoingMessageType,
+    type Task,
     type ToolUse,
 } from "commons/types";
 import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
@@ -49,7 +50,7 @@ import {
     toClientSettings,
     updateSettings,
 } from "./settings";
-import { dirsFor } from "./store";
+import { buildContext, buildHandoff, dirsFor, readSteps } from "./store";
 import { dropSession } from "./history";
 import { listPaths, listSteps, previewUndo, redo, sessionState, startTask, undo, type TaskRun } from "./tasks";
 
@@ -387,7 +388,12 @@ export class User {
                 await this.sendSessionState(data.sessionId);
 
                 let reply: Message;
+                let note: string | undefined;
                 try {
+                    // Built from the session as it was before this message's task was added
+                    const memoryDir = await realPath(run.dirs.memory);
+                    note = session.pendingNote || undefined;
+                    const context = await this.contextFor(session, agent, run.dirs, memoryDir, note);
                     reply = await this.runAgent(
                         adapter,
                         data.sessionId,
@@ -410,6 +416,8 @@ export class User {
                                 maxBudgetUsd:
                                     settings.limits.maxBudgetUsd ?? undefined,
                             },
+                            context,
+                            memoryDir,
                         },
                         controller,
                     );
@@ -441,6 +449,13 @@ export class User {
                     );
                 } catch (e) {
                     console.error("Couldn't finish the task:", e);
+                }
+                // The note reached the agent in a run that ended normally; an error run may not have used it
+                if (note && "type" in reply.payload && reply.payload.type !== "error") {
+                    await SessionModel.updateOne(
+                        { _id: data.sessionId, pendingNote: note },
+                        { $unset: { pendingNote: "", pendingPaths: "" } },
+                    ).catch((e) => console.error("Couldn't clear the undo note:", e));
                 }
                 // matchedCount is 0 if the session was deleted mid-run; nothing to save then
                 await SessionModel.updateOne(
@@ -941,6 +956,32 @@ export class User {
         });
     }
 
+    // What the agent is told besides the user's message. Memory is information only: nothing read here reaches the policy.
+    private async contextFor(
+        session: { tasks: unknown[]; threads?: unknown; conversation: Message[] },
+        agent: AgentId,
+        dirs: TaskRun["dirs"],
+        memoryDir: string,
+        pendingNote?: string,
+    ): Promise<string> {
+        const tasks = session.tasks as Task[];
+        const threads = (session.threads && typeof session.threads === "object" ? session.threads : {}) as Partial<Record<AgentId, string>>;
+        const lastOwn = tasks.findLastIndex((t) => t.agent === agent);
+        const unseen = tasks.slice(threads[agent] ? lastOwn + 1 : 0); // no thread: nothing is seen
+        const fresh = !threads[agent] || unseen.length > 0;
+        let handoff: string | undefined;
+        if (fresh && unseen.length) {
+            const main = unseen.findLast((t) => t.status !== "undone") ?? unseen[unseen.length - 1]!;
+            const steps = new Map([[main.n, await readSteps(dirs.session, main).catch(() => [])]]);
+            const i = session.conversation.findIndex((m) => m.id === main.messageId);
+            const reply = session.conversation.slice(i + 1).find((m) => m.role === "assistant");
+            handoff = buildHandoff({ tasks: unseen, main, steps, lastMessage: reply?.payload.message, sessionDir: dirs.session });
+            const plan = join(dirs.session, main.agent, `${String(main.n).padStart(3, "0")}.plan.md`);
+            if (await Bun.file(plan).exists()) handoff += `\nPlan: ${plan}`;
+        }
+        return buildContext({ memoryDir, fresh, handoff, pendingNote });
+    }
+
     // Runs any agent through its adapter and always resolves to a message: the reply, or
     // an error saying why the run failed. Never throws, so the UI never hangs on "Working...".
     // Agent-neutral: the adapter reports text / tool use / its session id through the
@@ -958,6 +999,8 @@ export class User {
             skills?: string[];
             integrations: RunIntegration[];
             limits: { maxTurns?: number; maxBudgetUsd?: number };
+            context?: string;
+            memoryDir: string; // canonical
         },
         controller: AbortController,
     ): Promise<Message> {
@@ -974,7 +1017,7 @@ export class User {
         const checkTool = createPolicy({
             root,
             readOnlyRoots,
-            writableRoots: [], // the next task fills this in
+            writableRoots: [opts.memoryDir],
             mode: opts.mode,
             trustedServers: new Set(
                 opts.integrations.filter((i) => i.trusted).map((i) => i.name),
@@ -993,7 +1036,6 @@ export class User {
                 cwd: root,
                 signal: controller.signal,
                 sessionDir: run.dirs.session,
-                memoryDir: run.dirs.memory,
                 onSession: (agentSessionId) => {
                     // updateOne, not session.save(): save() throws if the session was deleted mid-run
                     SessionModel.updateOne(
