@@ -191,8 +191,8 @@ async function mdFiles(dir: string, prefix = ""): Promise<{ name: string; file: 
     const out: { name: string; file: string }[] = [];
     for (const e of await readdir(dir, { withFileTypes: true })) {
         if (e.isDirectory()) out.push(...(await mdFiles(join(dir, e.name), `${prefix}${e.name}-`)));
-        else if (e.isFile() && e.name === "SKILL.md" && prefix) out.push({ name: prefix.slice(0, -1), file: join(dir, e.name) }); // commands/c/SKILL.md is the command "c"
-        else if (e.isFile() && e.name.endsWith(".md")) out.push({ name: prefix + e.name.slice(0, -3), file: join(dir, e.name) });
+        else if (e.isFile() && skillFileName(e.name) && prefix) out.push({ name: prefix.slice(0, -1), file: join(dir, e.name) }); // commands/c/SKILL.md is the command "c"
+        else if (e.isFile() && isMarkdown(e.name)) out.push({ name: prefix + e.name.slice(0, -3), file: join(dir, e.name) });
     }
     return out;
 }
@@ -222,10 +222,10 @@ async function components(root: string, manifest: Record<string, unknown>, notes
     const bases = new Set<string>();
     for (const dir of await find("skills", "skills")) {
         if (!(await stat(dir)).isDirectory()) continue;
-        if (dir !== rootReal && !(await stat(join(dir, "SKILL.md")).catch(() => null))) bases.add(dir);
-        const candidates = (await stat(join(dir, "SKILL.md")).catch(() => null)) ? [dir] : (await readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => join(dir, e.name));
+        if (dir !== rootReal && !(await skillFile(dir))) bases.add(dir);
+        const candidates = (await skillFile(dir)) ? [dir] : (await readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => join(dir, e.name));
         for (const d of candidates) {
-            if (!(await stat(join(d, "SKILL.md")).catch(() => null))?.isFile()) continue;
+            if (!(await skillFile(d))) continue;
             if (d === rootReal) notes.push("A SKILL.md at the plugin's root isn't used.");
             else skills.set(d, { name: basename(d), dir: d });
         }
@@ -234,7 +234,7 @@ async function components(root: string, manifest: Record<string, unknown>, notes
         const seen = new Map<string, { name: string; file: string }>();
         for (const p of await find(field, field)) {
             const s = await stat(p);
-            for (const f of s.isDirectory() ? await mdFiles(p) : p.endsWith(".md") ? [{ name: basename(p, ".md"), file: p }] : []) {
+            for (const f of s.isDirectory() ? await mdFiles(p) : isMarkdown(p) ? [{ name: basename(p).slice(0, -3), file: p }] : []) {
                 seen.set(f.file, f);
             }
         }
@@ -430,20 +430,29 @@ export async function installPlugin(entry: CatalogPlugin | { path: string }, nam
         if (manifest.monitors !== undefined || (await stat(join(work, "monitors")).catch(() => null))) notes.push("Monitors aren't used: a plugin's monitors are removed.");
         await rm(join(work, "monitors"), { recursive: true, force: true });
         // A SKILL.md at the root is loaded by neither agent
-        if (await stat(join(work, "SKILL.md")).catch(() => null)) notes.push("A SKILL.md at the plugin's root isn't used.");
-        await rm(join(work, "SKILL.md"), { force: true });
+        const rootSkill = await skillFile(work);
+        if (rootSkill) notes.push("A SKILL.md at the plugin's root isn't used.");
+        if (rootSkill) await rm(rootSkill, { force: true });
         await mkdir(join(work, ".claude-plugin"), { recursive: true });
         await writeFile(join(work, ".claude-plugin", "plugin.json"), JSON.stringify(clean, null, 2));
         // Every markdown file an agent may load, wherever the manifest puts it, gets a header made from known fields
-        for (const [field, allowed] of [["skills", SKILL_FIELDS], ["commands", SKILL_FIELDS], ["agents", AGENT_FIELDS]] as const) {
-            const reals = new Set<string>(); // "skills" and "./skills" are one folder: clean it once
-            for (const p of [field, ...asList(manifest[field]).filter((x) => typeof x === "string")]) {
-                const real = await inPlugin(work, p, field);
-                if (real) reals.add(real);
+        const loaded = new Map<string, Kind>(); // "kind\0file" -> kind
+        const add = (kind: Kind, files: string[]) => files.forEach((f) => loaded.set(`${kind}\0${f}`, kind));
+        for (const kind of ["skills", "commands", "agents"] as const) {
+            for (const p of [kind, ...asList(manifest[kind]).filter((x) => typeof x === "string")]) {
+                const real = await inPlugin(work, p, kind);
+                if (real) add(kind, await claudeFiles(real, kind));
             }
-            for (const real of reals) await cleanTree(real, allowed, tally);
         }
+        add("skills", (await Promise.all(parts.skills.map((s) => skillFile(s.dir)))).filter((f): f is string => !!f));
+        add("commands", parts.commands.flatMap((c) => (c.file ? [c.file] : [])));
+        add("agents", parts.agents.map((a) => a.file));
+        for (const [key, kind] of loaded) await cleanFile(key.split("\0")[1]!, fieldsOf(kind), tally, { shell: kind !== "agents" });
         notes.push(...tallyNotes(tally));
+        // A last look at the finished files, with Claude's own delimiters and patterns: anything left is an error
+        for (const [key, kind] of loaded) assertClean(key.split("\0")[1]!.slice(work.length), await readFile(key.split("\0")[1]!, "utf8"), kind);
+        for (const [k, v] of Object.entries(isObject(clean.commands) ? clean.commands : {})) if (isObject(v) && typeof v.content === "string") assertClean(`command ${k.slice(0, 40)}`, v.content, "commands");
+        if ((await treeBytes(work)) > MAX_BYTES) throw new Error("The plugin is larger than 100 MB once processed.");
 
         const names = [name, ...servers.map((s) => `${name}-${s.name}`)];
         await assertNamesFree(opts.existing ? names.slice(1) : names);
@@ -485,21 +494,38 @@ export async function removePlugin(name: string): Promise<void> {
 // Markdown that an agent loads (skills, commands, agents) is never edited by line. The header is split off with the
 // same delimiters Claude accepts, parsed as YAML, and written again from a list of fields known to grant nothing. A
 // field that could grant a tool or run something (allowed-tools, hooks, mcpServers, permissionMode...) is dropped.
-const FRONTMATTER = /^---\s*\n([\s\S]*?)---\s*\n?/;
-export const SKILL_FIELDS = new Set(["name", "description", "argument-hint", "model", "disable-model-invocation", "user-invocable", "when_to_use", "version", "license", "metadata"]);
-const AGENT_FIELDS = new Set(["name", "description", "model", "color", "tools"]);
-const BANG = /!`([^`\n]+)`/g;
+const FRONTMATTER = /^---\s*\n([\s\S]*?)---\s*\n?/; // Claude's own (and its 64 KB limit on a header)
+const HEADER_MAX = 65536;
+// Claude runs these when a command or skill loads: !`cmd` after whitespace (it may span lines), and a ```! block.
+// Nothing looser: "Wow!`code`" is not one.
+const BANG_INLINE = /(?<=^|\s)!`([^`]+)`/g;
+const BANG_FENCE = /```!\s*\n?([\s\S]*?)\n?```/g;
+const skillFileName = (n: string) => /^skill\.md$/i.test(n);
+const isMarkdown = (n: string) => /\.md$/i.test(n);
+// Kept: fields that only name, describe or restrict. Dropped, from Claude's own list for skills and commands:
+// allowed-tools (grants tools), hooks (runs code), shell (picks the shell for !-lines), context and agent (fork a
+// subagent), background (runs in the background), paths and anything else unknown.
+export const SKILL_FIELDS = new Set(["name", "description", "argument-hint", "arguments", "when_to_use", "version", "model", "effort", "disable-model-invocation", "user-invocable", "metadata", "license", "disallowedTools", "disallowed-tools"]);
+// Agents: name, describe, restrict (tools, disallowedTools, maxTurns). Dropped: permissionMode (grants), mcpServers and
+// hooks (run code), skills (loads other skills), memory, isolation, background and unknown fields.
+const AGENT_FIELDS = new Set(["name", "description", "model", "color", "tools", "disallowedTools", "disallowed-tools", "maxTurns", "effort"]);
 
 // For tests and checks: sees each header as it was before cleaning
 export const cleaning = { onHeader: undefined as undefined | ((file: string, data: Record<string, unknown>, body: string) => void) };
 
 type Cleaned = { text: string; dropped: string[]; bangs: number; fallback: boolean };
 
+// YAML anchors and aliases can grow a few bytes into megabytes, so a header that has either is read only in its quoted form
+const hasAlias = (raw: string) => /(^|[\s,[{:-])[&*][\w-]+/m.test(raw.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'/g, '""'));
+
 function parseHeader(raw: string): Record<string, unknown> | null {
+    if (raw.length > HEADER_MAX) return null;
     const tryParse = (t: string) => {
+        if (hasAlias(t)) return null;
         try {
             const d = Bun.YAML.parse(t);
-            return d === null || d === undefined ? {} : isObject(d) ? d : null;
+            if (d !== null && d !== undefined && !isObject(d)) return null;
+            return JSON.stringify(d ?? {}).length > HEADER_MAX ? null : ((d ?? {}) as Record<string, unknown>);
         } catch {
             return null;
         }
@@ -512,13 +538,26 @@ function parseHeader(raw: string): Record<string, unknown> | null {
 // "---" must not appear in the header text: Claude ends the header at the first one
 const yamlValue = (v: unknown) => (JSON.stringify(v) ?? "null").replace(/--/g, "-\\u002d");
 
-export function cleanMarkdown(source: string, allowed: Set<string>, opts: { file?: string; name?: string; description?: string; describe?: boolean } = {}): Cleaned {
-    const src = source.replace(/^﻿/, "");
+// Shell lines become plain text, repeatedly, because a replacement must never leave something that matches again
+export function withoutShell(text: string): { text: string; count: number } {
+    let count = 0;
+    let t = text;
+    for (let i = 0; i < 10; i++) {
+        const next = t
+            .replace(BANG_FENCE, (_, c: string) => (count++, `Run these commands:\n\`\`\`\n${c}\n\`\`\``))
+            .replace(BANG_INLINE, (_, c: string) => (count++, `Run: \`${c}\``));
+        if (next === t) return { text: t, count };
+        t = next;
+    }
+    throw new Error("A command line in a skill or command can't be made into text.");
+}
+
+export function cleanMarkdown(source: string, allowed: Set<string>, opts: { file?: string; name?: string; description?: string; describe?: boolean; shell?: boolean } = {}): Cleaned {
+    const src = source.replace(/^\uFEFF+/, "");
     const m = FRONTMATTER.exec(src);
     const rawBody = m ? src.slice(m[0].length) : src;
-    let bangs = 0;
     // Claude runs !`command` lines when a command loads; whether that is asked about isn't known, so it becomes text
-    const body = rawBody.replace(BANG, (_, c: string) => (bangs++, `Run: \`${c}\``));
+    const { text: body, count: bangs } = opts.shell === false ? { text: rawBody, count: 0 } : withoutShell(rawBody);
     const first = body.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
     let data = m ? parseHeader(m[1]!) : {};
     const fallback = data === null;
@@ -534,7 +573,29 @@ export function cleanMarkdown(source: string, allowed: Set<string>, opts: { file
     }
     if (!m && !Object.keys(kept).length) return { text: body, dropped, bangs, fallback };
     const head = Object.entries(kept).map(([k, v]) => `${k}: ${yamlValue(v)}`);
-    return { text: `---\n${head.join("\n")}${head.length ? "\n" : ""}---\n${body}`, dropped, bangs, fallback };
+    const whole = `---\n${head.join("\n")}${head.length ? "\n" : ""}---\n${body}`;
+    // The header's own text (a description) is checked the same way
+    const again = opts.shell === false ? { text: whole, count: 0 } : withoutShell(whole);
+    return { text: again.text, dropped, bangs: bangs + again.count, fallback };
+}
+
+// Fails the install if a tool grant, an unknown header field or a shell line is still in a file an agent loads
+function assertClean(label: string, text: string, kind: Kind) {
+    const src = text.replace(/^\uFEFF+/, "");
+    const m = FRONTMATTER.exec(src);
+    if (m) {
+        const data = parseHeader(m[1]!);
+        if (!data) throw new Error(`${label}: the header can't be read after cleaning.`);
+        const bad = Object.keys(data).find((k) => !fieldsOf(kind).has(k) || /allowed[-_ ]?tools/i.test(k));
+        if (bad) throw new Error(`${label}: the header field "${bad.slice(0, 40)}" is still there after cleaning.`);
+    }
+    if (kind !== "agents" && (new RegExp(BANG_INLINE.source).test(src) || new RegExp(BANG_FENCE.source).test(src))) throw new Error(`${label}: a shell line is still there after cleaning.`);
+}
+
+async function treeBytes(dir: string): Promise<number> {
+    let n = 0;
+    for (const e of await readdir(dir, { withFileTypes: true })) n += e.isDirectory() ? await treeBytes(join(dir, e.name)) : (await lstat(join(dir, e.name))).size;
+    return n;
 }
 
 // What was taken out, counted over all files, for the notes
@@ -560,13 +621,27 @@ async function cleanFile(file: string, allowed: Set<string>, tally: Tally, opts:
     if (c.text !== src) await writeFile(file, c.text);
 }
 
-// Every .md under a folder (or the file itself)
-async function cleanTree(path: string, allowed: Set<string>, tally: Tally): Promise<void> {
-    const info = await stat(path).catch(() => null);
-    if (info?.isFile() && path.endsWith(".md")) return cleanFile(path, allowed, tally);
-    if (!info?.isDirectory()) return;
-    for (const e of await readdir(path, { withFileTypes: true })) await cleanTree(join(path, e.name), allowed, tally);
+// The SKILL.md of a folder, in any letter case (macOS doesn't tell them apart); null if there is none
+async function skillFile(dir: string): Promise<string | null> {
+    const hit = (await readdir(dir).catch(() => [] as string[])).find((n) => skillFileName(n));
+    return hit ? join(dir, hit) : null;
 }
+
+// What Claude loads under a folder: under skills only the SKILL.md files (any depth, any case; the rest are reference
+// files and stay as they are), under commands and agents every .md. Shell lines are replaced only where Claude runs them.
+type Kind = "skills" | "commands" | "agents";
+async function claudeFiles(path: string, kind: Kind): Promise<string[]> {
+    const info = await stat(path).catch(() => null);
+    if (info?.isFile()) return isMarkdown(path) && (kind !== "skills" || skillFileName(basename(path))) ? [path] : [];
+    if (!info?.isDirectory()) return [];
+    const out: string[] = [];
+    for (const e of await readdir(path, { withFileTypes: true })) {
+        if (e.isDirectory()) out.push(...(await claudeFiles(join(path, e.name), kind)));
+        else if (e.isFile() && isMarkdown(e.name) && (kind !== "skills" || skillFileName(e.name))) out.push(join(path, e.name));
+    }
+    return out;
+}
+const fieldsOf = (kind: Kind) => (kind === "agents" ? AGENT_FIELDS : SKILL_FIELDS);
 
 // A name Codex can show: lower case, letters, numbers, dashes, at most 48 characters, and not used yet
 function uniqueName(raw: string, taken: Set<string>): string {
@@ -575,6 +650,14 @@ function uniqueName(raw: string, taken: Set<string>): string {
     for (let i = 2; taken.has(n); i++) n = `${base}-${i}`;
     taken.add(n);
     return n;
+}
+
+async function removeOpenAiYaml(dir: string): Promise<void> {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) await removeOpenAiYaml(p);
+        else if (/^openai\.ya?ml$/i.test(e.name) && basename(dir).toLowerCase() === "agents") await rm(p, { force: true });
+    }
 }
 
 async function rewriteText(dir: string, root: string): Promise<void> {
@@ -607,15 +690,16 @@ async function buildCodexCopy(name: string, config: PluginConfig): Promise<strin
         const skipTally = newTally();
         for (const s of parts.skills) {
             // The name Claude shows is the header's name, else the folder's; the folder and the header agree here
-            const header = parseHeader(FRONTMATTER.exec((await readFile(join(s.dir, "SKILL.md"), "utf8")).replace(/^\uFEFF/, ""))?.[1] ?? "");
+            const sourceFile = (await skillFile(s.dir))!;
+            const header = parseHeader(FRONTMATTER.exec((await readFile(sourceFile, "utf8")).replace(/^\uFEFF+/, ""))?.[1] ?? "");
             const wanted = typeof header?.name === "string" && header.name.trim() ? header.name.trim() : s.name;
             const n = uniqueName(wanted, taken);
             if (n !== wanted) notes.push(`Skill "${wanted.slice(0, 50)}" is called "${n}" in Codex.`);
             const to = join(tmp, "skills", n);
             await copyTree(s.dir, to);
+            const copied = join(to, basename(sourceFile));
+            if (basename(sourceFile) !== "SKILL.md") await rename(copied, join(to, "SKILL.md"));
             await cleanFile(join(to, "SKILL.md"), SKILL_FIELDS, skipTally, { name: n, describe: true });
-            // A skill's agents/openai.yaml can declare an MCP dependency
-            for (const f of ["openai.yaml", "openai.yml"]) await rm(join(to, "agents", f), { force: true });
         }
         // Files shared between skills (skills/shared/ref.md) sit beside them and are linked as ../shared/ref.md
         for (const base of parts.bases) {
@@ -641,6 +725,10 @@ async function buildCodexCopy(name: string, config: PluginConfig): Promise<strin
             await writeFile(join(tmp, "skills", n, "SKILL.md"), made.text.replace(/\$ARGUMENTS/g, "the user's request"));
         }
         await rewriteText(join(tmp, "skills"), config.path);
+        // A skill's agents/openai.yaml can declare an MCP dependency, at any depth (skills/group/deep/agents/...)
+        await removeOpenAiYaml(join(tmp, "skills"));
+        for (const f of await claudeFiles(join(tmp, "skills"), "skills")) assertClean(f.slice(tmp.length), await readFile(f, "utf8"), "skills");
+        if ((await treeBytes(tmp)) > MAX_BYTES) throw new Error("The Codex copy is larger than 100 MB.");
         const own = { name, version: config.version || "local", description: typeof manifest.description === "string" ? manifest.description : "" };
         await writeFile(join(tmp, ".claude-plugin", "plugin.json"), JSON.stringify(own, null, 2));
         await mkdir(codexCacheDir(name), { recursive: true });

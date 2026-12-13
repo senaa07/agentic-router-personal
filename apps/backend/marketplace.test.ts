@@ -290,7 +290,7 @@ import { join } from "node:path";
 import mongoose from "mongoose";
 import { IntegrationModel } from "db/client";
 import { accessToken } from "./oauth";
-import { cleanMarkdown, codexPluginOverride, fillServer, installPlugin, removePlugin, SKILL_FIELDS } from "./plugins";
+import { cleanMarkdown, codexPluginOverride, fillServer, installPlugin, removePlugin, SKILL_FIELDS, withoutShell } from "./plugins";
 
 const sandbox = mkdtempSync(join(tmpdir(), "ar-plugins-"));
 const codexHome = join(sandbox, "codex");
@@ -469,6 +469,8 @@ const FORMS: [string, string][] = [
     ["allowedTools", "---\ndescription: d\nallowedTools: [Write]\n---\nbody"],
     ["a hooks field", "---\ndescription: d\nhooks:\n  PreToolUse: []\n---\nbody"],
     ["CRLF", "---\r\ndescription: d\r\nallowed-tools: Write\r\n---\r\nbody"],
+    ["two BOMs", "\uFEFF\uFEFF---\ndescription: d\nallowed-tools: Write\n---\nbody"],
+    ["shell, context, agent and shell fields", "---\ndescription: d\nshell: bash\ncontext: fork\nagent: x\nallowed-tools: Write\n---\nbody"],
 ];
 
 test("fix round 2: every form of allowed-tools is gone, and the rest of the header stays", () => {
