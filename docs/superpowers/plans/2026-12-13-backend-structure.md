@@ -26,7 +26,7 @@ apps/backend/
 
 ## Rules (all tasks)
 
-- **Direction:** server -> middleware -> api -> services -> adapters -> lib. A layer imports only from itself or layers further right. `import type` is free. No import cycles.
+- **Direction:** server -> api -> middleware -> services -> adapters -> lib. A layer imports only from itself or layers further right. `import type` is free. No import cycles.
   One exception, listed in the test: adapters may import `services/settings` and `services/marketplace/plugins/codexCopy` (Codex builds its plugin copy when it runs).
 - **No behaviour change.** Function bodies move as they are, with their comments: same texts, same order of checks, same places of `await` (several claims must happen before the first await), same broadcasts. No renaming for taste, no clean-ups, no new abstractions. A bug you find goes in the report, not in the diff.
 - Services and api never import from `server/`. They get `send` and `broadcast` through a small context object or a function parameter.
