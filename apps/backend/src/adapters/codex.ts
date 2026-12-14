@@ -390,14 +390,15 @@ export const codexAdapter: AgentAdapter = {
                 : undefined,
             configOverrides: pluginOverride ? [pluginOverride] : undefined,
         });
+        const cwd = ctx.notesOnly && ctx.notesDir ? ctx.notesDir : ctx.cwd; // a follow-up can't write in the project
         const options: ThreadOptions = {
             model: ctx.model,
-            workingDirectory: ctx.cwd,
+            workingDirectory: cwd,
             // Workspaces needn't be git repos; the sandbox below is what keeps them safe
             skipGitRepoCheck: true,
             sandboxMode: ctx.mode === "plan" ? "read-only" : "workspace-write",
             approvalPolicy: "never",
-            ...(ctx.memoryDir && { additionalDirectories: [ctx.memoryDir, ...(ctx.notesDir ? [ctx.notesDir] : [])] }),
+            ...(ctx.memoryDir && !ctx.notesOnly && { additionalDirectories: [ctx.memoryDir, ...(ctx.notesDir ? [ctx.notesDir] : [])] }),
         };
         const thread = ctx.resume
             ? codex.resumeThread(ctx.resume, options)
@@ -470,10 +471,10 @@ export const codexAdapter: AgentAdapter = {
                     if (phase === "completed")
                         for (const change of item.changes) {
                             const real = await realPath(
-                                resolve(ctx.cwd, change.path),
+                                resolve(cwd, change.path),
                             );
                             if (
-                                !isInside(ctx.cwd, real) &&
+                                !isInside(cwd, real) &&
                                 !(memoryDir && isInside(memoryDir, real)) &&
                                 !(notesDir && isInside(notesDir, real))
                             )
@@ -533,7 +534,7 @@ export const codexAdapter: AgentAdapter = {
             ctx.signal.addEventListener(
                 "abort",
                 () => {
-                    killCodexTree(ctx.cwd)
+                    killCodexTree(cwd)
                         .catch((e) =>
                             console.error(
                                 `Couldn't kill Codex's processes: ${errorKind(e)}`,
@@ -544,7 +545,7 @@ export const codexAdapter: AgentAdapter = {
                 { once: true },
             );
             const prompt = ctx.context
-                ? `<context>\n${ctx.context}\n</context>\n\n${ctx.prompt}`
+                ? `<context>\n${ctx.context.replace(/<\/context/gi, "<\\/context")}\n</context>\n\n${ctx.prompt}`
                 : ctx.prompt;
             const { events } = await thread.runStreamed(prompt, {
                 signal: sdkAbort.signal,

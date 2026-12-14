@@ -545,12 +545,12 @@ export const claudeAdapter: AgentAdapter = {
                     }),
                 },
                 abortController: sdkAbort,
-                sandbox: ctx.memoryDir
+                sandbox: ctx.memoryDir || ctx.notesDir
                     ? {
                           ...SANDBOX,
                           filesystem: {
                               ...SANDBOX.filesystem,
-                              allowWrite: [ctx.memoryDir, ...(ctx.notesDir ? [ctx.notesDir] : [])],
+                              allowWrite: [ctx.memoryDir, ctx.notesDir].filter((d): d is string => !!d),
                           },
                       }
                     : SANDBOX,
