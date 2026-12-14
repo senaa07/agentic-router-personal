@@ -1,14 +1,21 @@
 import type { AgentId, Message, Usage } from "commons/types";
-import type { AgentAdapter, EditMode } from "../../adapters/index";
+import type { AgentAdapter } from "../../adapters/index";
 import { errorKind } from "../../lib/errors";
-import { applyCheck, logCheck, promoteRules, rulesNote } from "../memory/rules";
+import { applyCheck, logCheck, promoteRules, rulesNote, stamp } from "../memory/rules";
 import { runPolicy } from "./runAgent";
 import type { TaskRun } from "./tasks";
 
-const sum = (a: Usage | undefined, b: Usage | undefined): Usage | undefined =>
-    a && b
-        ? { ...a, durationMs: a.durationMs + b.durationMs, durationApiMs: a.durationApiMs + b.durationApiMs, numTurns: a.numTurns + b.numTurns, inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens, cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens, cacheCreationTokens: a.cacheCreationTokens + b.cacheCreationTokens, ...(a.costUsd !== undefined && b.costUsd !== undefined && { costUsd: a.costUsd + b.costUsd }) }
-        : (a ?? b);
+const FOLLOW_UP_MS = 90_000;
+const USAGE_FIELDS = ["durationMs", "durationApiMs", "numTurns", "costUsd", "inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens"] as const;
+const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : undefined);
+
+// Field by field; a missing field counts as absent, never as NaN
+const sum = (a: Usage | undefined, b: Usage | undefined): Usage | undefined => {
+    if (!a || !b) return a ?? b;
+    const out: Record<string, number> = {};
+    for (const f of USAGE_FIELDS) if (num(a[f]) !== undefined || num(b[f]) !== undefined) out[f] = (num(a[f]) ?? 0) + (num(b[f]) ?? 0);
+    return { ...a, ...out };
+};
 
 // After a run: checks the rules file; if the agent forgot, asks it once more in the same thread. Logs the outcome.
 // Runs before run.finish, so the session still counts as running. Never throws and never changes the reply's text.
@@ -16,32 +23,34 @@ export async function verifyRules(
     adapter: AgentAdapter,
     run: TaskRun,
     reply: Message,
-    a: { agent: AgentId; cwd: string; thread?: string; model?: string; before: string; memoryDir: string; notesDir: string; mode: EditMode; limits: { maxBudgetUsd?: number } },
+    a: { agent: AgentId; cwd: string; thread?: string; model?: string; before: string; memoryDir: string; notesDir: string; readOnly: boolean; maxBudgetUsd?: number },
     signal: AbortSignal,
 ): Promise<void> {
-    const at = new Date().toLocaleString("sv").slice(0, 16);
-    const meta = { n: run.n, agent: a.agent, at };
+    const meta = { n: run.n, agent: a.agent, at: stamp() };
     try {
         let check = await applyCheck(run.dirs.session, a.before, meta);
         let status: "checked" | "reminded" | "missed" = check.ok ? "checked" : "missed";
         const type = "type" in reply.payload ? reply.payload.type : "result";
-        if (!check.ok && type === "result" && a.mode !== "plan" && a.thread && !signal.aborted) {
-            // Only rules/ and the memory may change; everything else is denied and nobody is asked
-            const { root, checkTool } = await runPolicy(adapter, run, { cwd: a.cwd, integrations: [], memoryDir: a.memoryDir, notesDir: a.notesDir, mode: "default", ask: async () => false });
+        const spent = (reply.role === "assistant" && num(reply.payload.usage?.costUsd)) || 0;
+        const budget = a.maxBudgetUsd === undefined ? undefined : a.maxBudgetUsd - spent;
+        if (!check.ok && type === "result" && !a.readOnly && a.thread && !signal.aborted && (budget === undefined || budget > 0)) {
+            const stop = AbortSignal.any([signal, AbortSignal.timeout(FOLLOW_UP_MS)]);
+            // Everything outside rules/ is denied and nobody is asked
+            const { root, checkTool } = await runPolicy(adapter, run, { cwd: a.cwd, integrations: [], notesDir: a.notesDir, mode: "default", ask: async () => false });
             const result = await adapter
                 .run({
                     prompt: "Your last task hasn't been checked for session rules. " + rulesNote(run.dirs.session, run.n, [], false),
                     cwd: root,
                     resume: a.thread,
                     model: a.model,
-                    mode: "default",
+                    mode: "acceptEdits", // Codex has no "default"; the policy above is what denies
                     skills: [],
                     integrations: [],
-                    limits: { maxTurns: 8, maxBudgetUsd: a.limits.maxBudgetUsd },
-                    signal,
+                    limits: { maxTurns: 8, maxBudgetUsd: budget },
+                    signal: stop,
                     sessionDir: run.dirs.session,
-                    memoryDir: a.memoryDir,
                     notesDir: a.notesDir,
+                    notesOnly: true,
                     onSession() {},
                     onText() {},
                     onToolUse() {},
@@ -52,7 +61,8 @@ export async function verifyRules(
                 .catch((e) => (console.error(`Rules follow-up crashed: ${errorKind(e)}`), undefined));
             if (result?.type === "error") console.error("Rules follow-up ended with an error");
             if (reply.role === "assistant") reply.payload.usage = sum(reply.payload.usage, result?.usage);
-            check = await applyCheck(run.dirs.session, a.before, meta);
+            // A file the follow-up damaged falls back to the first check's text
+            check = await applyCheck(run.dirs.session, a.before, meta, check.text);
             if (check.ok) status = "reminded";
         }
         await logCheck(run.dirs.session, meta, status, check);

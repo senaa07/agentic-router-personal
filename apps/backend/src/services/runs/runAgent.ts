@@ -8,14 +8,14 @@ import { askUser } from "./approvals";
 import type { TaskRun } from "./tasks";
 
 // The checkTool() of a run: the workspace, the project memory and the session's rules/ are the places it may write
-export async function runPolicy(adapter: AgentAdapter, run: TaskRun, a: { cwd: string; integrations: RunIntegration[]; memoryDir: string; notesDir: string; mode: EditMode; onPlan?: (plan: string) => void; ask: Parameters<typeof createPolicy>[0]["ask"] }) {
+export async function runPolicy(adapter: AgentAdapter, run: TaskRun, a: { cwd: string; integrations: RunIntegration[]; memoryDir?: string; notesDir?: string; mode: EditMode; onPlan?: (plan: string) => void; ask: Parameters<typeof createPolicy>[0]["ask"] }) {
     const root = await realPath(a.cwd);
     return {
         root,
         checkTool: createPolicy({
             root,
             readOnlyRoots: await Promise.all([...adapter.readOnlyPaths(a.integrations), run.dirs.session].map(realPath)),
-            writableRoots: [a.memoryDir, a.notesDir],
+            writableRoots: [a.memoryDir, a.notesDir].filter((d): d is string => !!d),
             // When AgenticRouter itself is the workspace, its history and checkpoints are inside it; rules/ and the memory stay writable
             protectedRoots: isInside(root, await realPath(ROOT)) ? [await realPath(ROOT)] : [],
             mode: a.mode,
@@ -47,7 +47,7 @@ export async function runAgent(
         limits: { maxTurns?: number; maxBudgetUsd?: number };
         context?: string;
         memoryDir: string; // canonical
-        notesDir: string; // canonical: the session's rules/
+        notesDir?: string; // canonical: the session's rules/; missing if the rules can't be used
         onPlan?: (plan: string) => void;
         started: { value: boolean; thread?: string }; // value: set when adapter.run was really called; thread: the id the adapter reported for a new thread
     },

@@ -30,7 +30,7 @@ export async function contextFor(
     memoryDir: string,
     pendingNote: string | undefined,
     readOnly: boolean,
-    rules: string, // the session rules file as it was before this run
+    rules: string | undefined, // the session rules file as it was before this run; undefined: they can't be used
     chain?: Task[], // the continued task and those it continued
 ): Promise<string> {
     const tasks = session.tasks as Task[];
@@ -75,11 +75,13 @@ export async function contextFor(
         handoff = () => [user && `The user's last message: "${user.slice(0, 800)}"`, assistant && `The assistant's last message: "${assistant.slice(-800)}"`].filter(Boolean).join("\n");
     }
     // Tasks after the rules' "checked up to" line that nobody has checked (the task about to start is not one of them)
-    const unchecked = tasks.filter((t) => t.n > checkedUpTo(rules) && t.status !== "undone").map((t) => t.n);
+    const unchecked = tasks.filter((t) => t.n > checkedUpTo(rules ?? "") && t.status !== "undone").map((t) => t.n);
     const next = tasks.reduce((max, t) => Math.max(max, t.n), 0) + 1;
     return buildContext({
         memoryDir, fresh, handoff, pendingNote, readOnly,
-        rules: (room) => rulesText(rules, rulesFile(dirs.session), room),
-        rulesNote: rulesNote(dirs.session, next, unchecked, readOnly),
+        ...(rules !== undefined && {
+            rules: (room: number) => rulesText(rules, rulesFile(dirs.session), room),
+            rulesNote: rulesNote(dirs.session, next, unchecked, readOnly),
+        }),
     });
 }

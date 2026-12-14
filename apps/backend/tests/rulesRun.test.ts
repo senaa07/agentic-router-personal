@@ -19,8 +19,9 @@ const adapter = (onRun: (n: number) => Promise<void>) => {
     const calls: RunContext[] = [];
     return {
         calls,
-        adapter: { id: "claude", name: "Claude", readOnlyPaths: () => [], async run(ctx: RunContext) {
+        adapter: { id: "codex", name: "Codex", readOnlyPaths: () => [], async run(ctx: RunContext) {
             calls.push(ctx);
+            if (!["acceptEdits", "plan"].includes(ctx.mode)) return { type: "error", message: "mode not supported" }; // as codex.ts does
             await onRun(calls.length);
             return { type: "result", message: "follow-up text" };
         } } as unknown as AgentAdapter,
@@ -31,14 +32,15 @@ const answer = (n: number) => Bun.write(rulesFile(session()), `# Session rules\n
 
 test("forgets once: one follow-up and stamped; forgets twice: missed, and named in the next context", async () => {
     const before = await ensureRules(session(), 0);
-    const opts = { agent: "claude" as const, cwd: dir, thread: "t1", before, memoryDir: join(dir, "memory"), notesDir: join(session(), "rules"), mode: "default" as const, limits: {} };
+    const opts = { agent: "codex" as const, cwd: dir, thread: "t1", before, memoryDir: join(dir, "memory"), notesDir: join(session(), "rules"), readOnly: false };
     const once = adapter(async () => void (await answer(1)));
     const r = reply();
     await verifyRules(once.adapter, taskRun(1), r, opts, new AbortController().signal);
     expect(once.calls).toHaveLength(1);
-    expect(once.calls[0]).toMatchObject({ resume: "t1", integrations: [], skills: [] });
+    expect(once.calls[0]).toMatchObject({ resume: "t1", integrations: [], skills: [], mode: "acceptEdits", notesOnly: true });
+    expect(once.calls[0]!.memoryDir).toBeUndefined();
     expect(r.payload.message).toBe("the answer");
-    expect(await Bun.file(rulesFile(session())).text()).toMatch(/- Never push to main\. _\(\d{4}-\d\d-\d\d \d\d:\d\d, claude, task 1\)_/);
+    expect(await Bun.file(rulesFile(session())).text()).toMatch(/- Never push to main\. _\(\d{4}-\d\d-\d\d \d\d:\d\d, codex, task 1\)_/);
     expect(await Bun.file(join(session(), "session.rules.log.md")).text()).toContain("| 1 | reminded | +1 | ~0 | -0 |");
 
     const twice = adapter(async () => {});

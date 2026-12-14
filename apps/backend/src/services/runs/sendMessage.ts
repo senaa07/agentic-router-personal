@@ -200,9 +200,15 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             // Each provider is told once; see markDelivered
             const told = Array.isArray(session.noteSeenBy) ? session.noteSeenBy : [];
             note = session.pendingNote && !told.includes(agent) ? session.pendingNote : undefined;
-            const before = await ensureRules(run.dirs.session, tasks.reduce((max, t) => Math.max(max, t.n), 0));
-            const notesDir = await realPath(rulesDir(run.dirs.session));
-            const context = await contextFor(session, agent, run.dirs, memoryDir, note, mode === "plan", before, chain);
+            // A problem with the rules never fails the run: it runs without them
+            let rules: { before: string; notesDir: string } | undefined;
+            try {
+                const before = await ensureRules(run.dirs.session, tasks.reduce((max, t) => Math.max(max, t.n), 0));
+                rules = { before, notesDir: await realPath(rulesDir(run.dirs.session)) };
+            } catch (e) {
+                console.error(`Session rules unavailable: ${errorKind(e)}`);
+            }
+            const context = await contextFor(session, agent, run.dirs, memoryDir, note, mode === "plan", rules?.before, chain);
             reply = await runAgent(
                 client,
                 adapter,
@@ -234,7 +240,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                     },
                     context,
                     memoryDir,
-                    notesDir,
+                    notesDir: rules?.notesDir,
                     started: adapterStarted,
                     // /plan records the plan and stops; a review has no plan to keep
                     onPlan: command === "plan" ? (plan) => void (planned = plan.trim() || planned) : command ? () => {} : undefined,
@@ -243,7 +249,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             );
             if (command === "plan") reply = await savePlan(client, reply, planned, run, agent, signInNote);
             // The session still counts as running: the follow-up may take a while, and Stop ends it
-            await verifyRules(adapter, run, reply, { agent, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before, memoryDir, notesDir, mode, limits: { maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined } }, controller.signal);
+            if (rules) await verifyRules(adapter, run, reply, { agent, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before: rules.before, memoryDir, notesDir: rules.notesDir, readOnly: mode === "plan", maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined }, controller.signal);
         } catch (e) {
             // runAgent shouldn't throw; the task must still be closed if it does
             console.error(`runAgent failed: ${errorKind(e)}`);

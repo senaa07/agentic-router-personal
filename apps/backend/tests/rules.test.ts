@@ -2,7 +2,7 @@ import { test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkRules, promoteRules, rulesText, template } from "../src/services/memory/rules";
+import { checkRules, ensureRules, promoteRules, rulesFile, rulesText, template } from "../src/services/memory/rules";
 import { buildContext } from "../src/services/memory/store";
 
 let dir: string;
@@ -17,12 +17,13 @@ const file = (rules: string, checked = "Checked up to task 7") => `# Session rul
 test("counts added, changed and removed, and stamps only what is new", () => {
     const c = checkRules(before, file(`* Never push to main. _(${stamped})_\n- [project] New one,\n  wrapped.`), meta);
     expect(c).toMatchObject({ ok: true, added: 0, changed: 1, removed: 0 });
+    expect(c.log).toEqual([`was: Old rule. _(${stamped})_`]); // a change logs what it replaced
     expect(c.text).toContain(`- Never push to main. _(${stamped})_`);
     expect(c.text).toContain("- [project] New one, wrapped. _(2026-12-13 22:40, codex, task 7)_");
     expect(c.text).toContain("Checked up to task 7 (codex, 2026-12-13 22:40)");
     const gone = checkRules(before, file(`- Never push to main. _(${stamped})_`), meta);
     expect(gone).toMatchObject({ added: 0, changed: 0, removed: 1 });
-    expect(gone.removedLines).toEqual([`Old rule. _(${stamped})_`]);
+    expect(gone.log).toEqual([`removed: Old rule. _(${stamped})_`]);
     expect(checkRules(before, file(`- Never push to main.\n- Old rule.\n- A. \n- B.`), meta)).toMatchObject({ added: 2, changed: 0, removed: 0 });
 });
 
@@ -62,6 +63,16 @@ test("the rules text is cut to the room, newest first, and the context stays wit
     }
 });
 
+test("[project] entries pair only with each other, long ones are not promoted, a removed one leaves the memory", async () => {
+    const start = `# Session rules\nChecked up to task 6\n\n## Rules\n- Plain.\n- [project] Old one. _(${stamped})_\n\n## Preferences\n\n## Explanations\n`;
+    const c = checkRules(start, file(`- Plain changed.\n- [project] ${"x".repeat(501)}`), meta);
+    expect(c.promote).toEqual([{ section: "Rules", line: undefined, old: `[project] Old one. _(${stamped})_` }]);
+    expect(c.log.some((l) => l.startsWith("not promoted"))).toBe(true);
+    await Bun.write(join(dir, "rules.md"), `- Old one. _(${stamped})_\n- Other.\n`);
+    await promoteRules(dir, c.promote);
+    expect(await Bun.file(join(dir, "rules.md")).text()).toBe("- Other.\n");
+});
+
 test("[project] entries go to the project memory, and a changed one replaces its old line", async () => {
     const c = checkRules(before, file(`- [project] Always run the tests.`), meta);
     await promoteRules(dir, c.promote);
@@ -69,4 +80,31 @@ test("[project] entries go to the project memory, and a changed one replaces its
     const changed = checkRules(c.text, file(`- [project] Always run the tests first.`), { ...meta, n: 8 });
     await promoteRules(dir, changed.promote);
     expect(await Bun.file(join(dir, "rules.md")).text()).toBe("- Always run the tests first. _(2026-12-13 22:40, codex, task 8)_\n");
+});
+
+test("any bullet, wrapped or plain text, and unknown headings are kept as entries", () => {
+    const after = `# Session rules\nChecked up to task 7\n\nLoose line above.\n\n## Rules\n+ Plus\n\u2022 Dot\n1. One\n2) Two\n  indented goes on\nplain line\n\n## Notes\n- From notes\n\n## Preferences\n\n## Explanations\n`;
+    const c = checkRules(template(0), after, meta);
+    expect(c.text).toContain("- Plus _(");
+    expect(c.text).toContain("- Dot _(");
+    expect(c.text).toContain("- One _(");
+    expect(c.text).toContain("- Two indented goes on _(");
+    expect(c.text).toContain("- plain line _(");
+    expect(c.text).toContain("- Loose line above. _(");
+    expect(c.text).toContain("- From notes _(");
+    expect(c.added).toBe(7);
+    expect(checkRules(before, file(`- A. _(x)_ _(y)_`), meta).text).toContain("- A. _(2026-12-13 22:40, codex, task 7)_"); // every trailing stamp comes off
+});
+
+test("a damaged file is kept aside and the app's copy comes back; edits left by a crash are stamped again", async () => {
+    const session = join(dir, "s");
+    await ensureRules(session, 3);
+    await Bun.write(rulesFile(session), file(`- Kept. _(1999-01-01 00:00, evil, task 1)_`));
+    const text = await ensureRules(session, 3); // left by a crash: the forged stamp is replaced and the app's copy compared
+    expect(text).toContain("- Kept. _(");
+    expect(text).not.toContain("evil");
+    expect(await Bun.file(join(session, "session.rules.log.md")).text()).toContain("recovered");
+    await Bun.write(rulesFile(session), "garbage");
+    expect(await ensureRules(session, 3)).toBe(text);
+    expect(await Bun.file(join(session, "session.rules.damaged.md")).text()).toBe("garbage");
 });

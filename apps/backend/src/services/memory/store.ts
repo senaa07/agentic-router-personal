@@ -2,7 +2,7 @@
 // No database access here; callers pass in the tasks.
 import { mkdir, appendFile, readdir, lstat, copyFile, writeFile, open, rename, rm, constants } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AgentId, Task, TaskStep } from "commons/types";
 import { ROOT } from "../../lib/paths";
 import type { ToolCall } from "../../adapters/types"; // type only: types.ts will import from here
@@ -136,9 +136,12 @@ const soft = <T>(fallback: T, ...expected: string[]) => (e: unknown): T => {
     return fallback;
 };
 
-// A regular file read without following a symlink; null if it isn't one or doesn't exist. Reads at most cap + 1 characters' worth of bytes, so a caller can tell it was too big.
+// A regular file read without following a symlink (and not from a symlinked folder); null if it isn't one or doesn't exist.
+// Reads at most cap + 1 bytes, so a caller can tell it was too big.
 export async function readRegular(path: string, cap: number): Promise<string | null> {
-    const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => null);
+    if (!(await lstat(dirname(path)).catch(() => null))?.isDirectory()) return null;
+    // O_NONBLOCK: a fifo in its place must not hang the open
+    const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null);
     if (!fh) return null;
     try {
         if (!(await fh.stat()).isFile()) return null;
@@ -150,9 +153,10 @@ export async function readRegular(path: string, cap: number): Promise<string | n
     }
 }
 
-// Private (0600) file, replaced in one step; the folder is made 0700 if it is new
+// Private (0600) file, replaced in one step; the folder is made 0700 if it is new and must be a real folder
 export async function writeAtomic(path: string, text: string): Promise<void> {
-    await mkdir(join(path, ".."), { recursive: true, mode: 0o700 });
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    if (!(await lstat(dirname(path))).isDirectory()) throw new Error("A folder is a symlink");
     const tmp = `${path}.${crypto.randomUUID()}.tmp`;
     await writeFile(tmp, text, { mode: 0o600, flag: "wx" });
     await rename(tmp, path).catch(async (e) => (await rm(tmp, { force: true }), Promise.reject(e)));
