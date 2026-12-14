@@ -19,7 +19,8 @@ export async function handleIncomingMessage(msg: IncomingMessgageType, client: C
     return r;
 }
 
-async function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMessageType> {
+// Not async: that would let a run's next message overtake the answer to its approval card
+function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMessageType> {
     switch (msg.type) {
         case "create-workspace": return createWorkspace(msg);
         case "create-session": return createSession(msg);

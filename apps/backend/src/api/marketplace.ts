@@ -30,7 +30,7 @@ import { testInBackground, testIntegration } from "../services/marketplace/testi
 
 // Runs fn with these projects held: no run, undo or other change can start in them meanwhile.
 // `which` is read twice: after the claim it must not name a project that wasn't claimed.
-// Claim and running check have no await between, as in holdWorkspace in User.ts.
+// Claim and running check have no await between, as in holdWorkspace in middleware/hold.ts.
 async function holdProjects<T>(which: () => Promise<unknown[]>, what: string, fn: () => Promise<T>): Promise<T> {
     const ids = (await which()).map(String);
     if (ids.some((id) => busyWorkspaces.has(id))) throw new Error("This project is busy (an undo or another change is in progress). Try again in a moment.");

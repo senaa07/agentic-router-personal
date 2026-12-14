@@ -231,7 +231,7 @@ export async function sessionState(sessionId: string): Promise<{ id: string; age
 }
 
 // --- Undo and redo ---
-// Callers (User.ts) hold the project's lock, so no session of it is running and openRepo may clear a stale index lock.
+// Callers (api/undo.ts) hold the project's lock, so no session of it is running and openRepo may clear a stale index lock.
 
 type TaskPatch = { n: number; status: Task["status"]; undoneFrom?: number | null }; // null = no undoneFrom
 

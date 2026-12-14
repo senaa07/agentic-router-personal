@@ -28,10 +28,12 @@ Services and api never import from `server/`. They get `send` and `broadcast` as
 ## Where do I add ...
 
 - A message type: its schema in `packages/commons/incoming.ts`, its answer in `packages/commons/outgoing.ts`,
-  a handler in the topic file in `src/api/`, and a `case` in `src/api/router.ts`. The work itself goes in a service.
+  a handler in the topic file in `src/api/`, and a `case` in `src/api/router.ts` (marketplace messages: in `src/api/marketplace.ts`).
+  The work itself goes in a service.
 - An agent (provider of runs): an adapter in `src/adapters/`, listed in `src/adapters/index.ts`,
-  and its id in `AGENT_IDS` in `packages/commons/incoming.ts`.
-- A setting: the field in `UpdateSettingsSchema` (`packages/commons/incoming.ts`), the stored field in `packages/db/index.ts`,
+  and its id in `AGENT_IDS` in `packages/commons/incoming.ts` and in the session's `agent` list in `packages/db/index.ts`.
+- A setting: the field in `UpdateSettingsSchema` (`packages/commons/incoming.ts`), what the browser gets in `ClientSettings` (`packages/commons/outgoing.ts`),
+  the stored field in `packages/db/index.ts`,
   and the read and write in `src/services/settings/settings.ts` (`src/api/settings.ts` only passes it on).
   An API key provider is an entry in `PROVIDERS` there and in `PROVIDER_IDS` in commons.
 

@@ -14,7 +14,7 @@ import type { PluginConfig } from "./paths";
 import type { Expander } from "./read";
 
 // Installs into .AgenticRouter/plugins/<name>/<version>, with the MCP servers taken out of it. Run inside
-// the install queue (integrations.ts), so names can't be taken meanwhile. A failure leaves nothing behind.
+// the install queue (oneAtATime), so names can't be taken meanwhile. A failure leaves nothing behind.
 // `existing`: the integration is already stored (an older one being brought up to date), so its own name is not "taken".
 export async function installPlugin(entry: CatalogPlugin | { path: string }, name: string, opts: { existing?: boolean } = {}): Promise<PluginConfig> {
     if (!integrationName.safeParse(name).success) throw new Error("Names are letters, numbers and dashes (max 40).");

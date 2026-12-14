@@ -12,14 +12,16 @@ const ALLOWED: [string, string][] = [
 const SRC = join(import.meta.dir, "../src");
 
 const graph = new Map<string, string[]>();
+const ts = new Bun.Transpiler({ loader: "ts" }); // leaves out imports that are only types
 for (const file of new Glob("**/*.ts").scanSync(SRC)) {
     const code = await Bun.file(join(SRC, file)).text();
-    const found = [...code.matchAll(/^(?:import|export)\s+(?!type\b)[^;]*?from\s+"(\.[^"]+)"|^import\s+"(\.[^"]+)"/gm)];
-    graph.set(file, found.map((m) => relative(SRC, join(SRC, dirname(file), (m[1] ?? m[2]!).replace(/\.ts$/, "") + ".ts"))));
+    const local = ts.scanImports(code).filter((i) => i.path.startsWith("."));
+    graph.set(file, local.map((i) => relative(SRC, Bun.resolveSync(i.path, join(SRC, dirname(file))))));
 }
 const layer = (file: string) => LAYERS.indexOf(file.split("/")[0]!);
 
 test("imports go in one direction", () => {
+    expect([...graph.keys()].filter((f) => layer(f) < 0)).toEqual([]); // a folder that is no layer
     const wrong = [];
     for (const [from, tos] of graph) {
         for (const to of tos) {
