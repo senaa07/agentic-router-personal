@@ -5,7 +5,7 @@ import { dirname, join, relative } from "node:path";
 // A layer imports only from itself or from layers further right. `import type` and packages don't count.
 const LAYERS = ["server", "api", "middleware", "services", "adapters", "lib"];
 // The one exception: Codex builds its plugin copy when it runs
-const ALLOWED = [
+const ALLOWED: [string, string][] = [
     ["adapters", "services/settings/"],
     ["adapters", "services/marketplace/plugins/codexCopy.ts"],
 ];
