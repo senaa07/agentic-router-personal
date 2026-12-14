@@ -40,6 +40,7 @@ Services and api never import from `server/`. They get `send` and `broadcast` as
 ## Start and test
 
 Run these in `apps/backend`. The app needs `DB_URL` (a MongoDB address) in its environment.
+The tests need an empty MongoDB on port 27098: `docker run --rm -d -p 127.0.0.1:27098:27017 mongo:7`.
 
 ```bash
 bun install
