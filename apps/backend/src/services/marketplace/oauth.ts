@@ -12,7 +12,7 @@ import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprot
 import { lookup } from "node:dns/promises";
 import type { IntegrationConfig } from "commons/types";
 import { IntegrationModel } from "db/client";
-import { fillServer } from "./plugins";
+import { fillServer } from "./plugins/read";
 
 // Sign-in for remote MCP servers. What is stored never leaves the backend: not to the browser, not to the log.
 

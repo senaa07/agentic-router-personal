@@ -10,7 +10,7 @@ import {
     type Usage as CodexUsage,
 } from "@openai/codex-sdk";
 import type { ModelOption, SkillInfo, Usage } from "commons/types";
-import { codexPluginOverride, ensureCodexCopy } from "../services/marketplace/plugins";
+import { codexPluginOverride, ensureCodexCopy } from "../services/marketplace/plugins/codexCopy";
 import { getApiKey } from "../services/settings/settings";
 import { isInside, realPath } from "./policy";
 import { errorKind } from "../lib/errors";

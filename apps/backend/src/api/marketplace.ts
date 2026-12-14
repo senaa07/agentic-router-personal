@@ -16,9 +16,9 @@ import {
 } from "commons/types";
 import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
 import { buildConfig, fetchServer, listPlugins, runtimeOf, searchPlugins, searchServers, sourceOf } from "../services/marketplace/catalog";
-import { installPlugin, removePlugin } from "../services/marketplace/plugins";
-import { placeholders } from "../services/marketplace/plugins";
-import { pluginName } from "../services/marketplace/plugins";
+import { installPlugin, removePlugin } from "../services/marketplace/plugins/install";
+import { placeholders } from "../services/marketplace/plugins/read";
+import { pluginName } from "../services/marketplace/plugins/paths";
 import { cancelSignIn, signOut, startSignIn } from "../services/marketplace/oauth";
 import { syncCursorFor } from "../services/cursor/sync";
 import { busyWorkspaces, runningSessions } from "../lib/running";

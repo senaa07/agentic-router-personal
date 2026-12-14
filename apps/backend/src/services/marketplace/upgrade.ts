@@ -1,7 +1,7 @@
 import type { IntegrationConfig } from "commons/types";
 import { IntegrationModel } from "db/client";
-import { installPlugin } from "./plugins";
-import type { PluginConfig } from "./plugins";
+import { installPlugin } from "./plugins/install";
+import type { PluginConfig } from "./plugins/paths";
 import { errorKind } from "../../lib/errors";
 import { oneAtATime, type IntegrationDoc } from "./names";
 

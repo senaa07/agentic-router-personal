@@ -291,7 +291,10 @@ import mongoose from "mongoose";
 import { IntegrationModel } from "db/client";
 import { accessToken } from "../src/services/marketplace/oauth";
 import { testStdio } from "../src/services/marketplace/serverRun";
-import { cleanMarkdown, codexPluginOverride, fillServer, installPlugin, removePlugin, SKILL_FIELDS, defuse } from "../src/services/marketplace/plugins";
+import { cleanMarkdown, SKILL_FIELDS, defuse } from "../src/services/marketplace/plugins/clean";
+import { codexPluginOverride } from "../src/services/marketplace/plugins/codexCopy";
+import { fillServer } from "../src/services/marketplace/plugins/read";
+import { installPlugin, removePlugin } from "../src/services/marketplace/plugins/install";
 
 const sandbox = mkdtempSync(join(tmpdir(), "ar-plugins-"));
 const codexHome = join(sandbox, "codex");

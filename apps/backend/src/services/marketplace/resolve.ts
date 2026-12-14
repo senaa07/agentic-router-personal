@@ -1,8 +1,8 @@
 import type { IntegrationConfig } from "commons/types";
 import { IntegrationModel, WorkspaceModel } from "db/client";
 import type { RunIntegration } from "../../adapters/index";
-import { fillServer } from "./plugins";
-import type { PluginConfig } from "./plugins";
+import { fillServer } from "./plugins/read";
+import type { PluginConfig } from "./plugins/paths";
 import { accessToken, hasManualAuth, signInState, TemporaryAuthError } from "./oauth";
 import { plainlySafeUrl } from "../cursor/cursorConfig";
 import { pinned } from "./serverRun";

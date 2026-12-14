@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import type { OutgoingMessageType } from "commons/types";
 import { IntegrationModel, WorkspaceModel } from "db/client";
 import { getAdapter, type RunIntegration } from "../../adapters/index";
-import { fillServer } from "./plugins";
+import { fillServer } from "./plugins/read";
 import { mask } from "../../lib/mask";
 import { neutralFolder, pinned, testStdio, type TestResult } from "./serverRun";
 import { errorKind } from "../../lib/errors";

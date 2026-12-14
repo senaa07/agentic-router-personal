@@ -1,6 +1,6 @@
 import type { Integration, IntegrationConfig } from "commons/types";
 import { IntegrationModel } from "db/client";
-import { fillServer } from "./plugins";
+import { fillServer } from "./plugins/read";
 import { hasManualAuth, remoteOf, signInState } from "./oauth";
 import { show, quoteArg } from "./registryConfig";
 import { valuesOf, withDefaults, type IntegrationDoc } from "./names";

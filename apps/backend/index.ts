@@ -5,7 +5,7 @@ import { broadcast } from "./src/server/tabs";
 import { recoverTasks } from "./src/services/runs/tasks";
 import { syncAllCursor } from "./src/services/cursor/sync";
 import { upgradePlugins } from "./src/services/marketplace/upgrade";
-import { clearPluginTemp } from "./src/services/marketplace/plugins";
+import { clearPluginTemp } from "./src/services/marketplace/plugins/install";
 import { markDatabaseFailed, markDatabaseReady } from "./src/lib/database";
 
 const processStart = new Date();
