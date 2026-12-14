@@ -1,13 +1,13 @@
 // The session rules: what the user told the agents to keep, written by the working agent and checked and stamped here.
 // checkRules is pure; reading, writing and logging are the functions below it.
-import { appendFile, lstat, mkdir, rename } from "node:fs/promises";
+import { appendFile, constants, lstat, mkdir, open, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { readRegular, writeAtomic } from "./store";
 
 export const SECTIONS = ["Rules", "Preferences", "Explanations"] as const;
 const MAX_BYTES = 64 * 1024;
 const PROMOTE_MAX = 500;
-const LINE_MAX = 2000;
+const ENTRY_MAX = 2000;
 
 // One format for every date the app writes (stamps, log, conversation.md): local time
 export const stamp = (d: string | number | Date = new Date()) => new Date(d).toLocaleString("sv").slice(0, 16);
@@ -15,9 +15,9 @@ export const stamp = (d: string | number | Date = new Date()) => new Date(d).toL
 export type Meta = { n: number; agent: string; at: string };
 // Promotion to the project memory: line is the new entry, old the one it replaces or removes (either may be missing)
 export type Promote = { section: string; line?: string; old?: string };
-export type Check = { ok: boolean; text: string; added: number; changed: number; removed: number; log: string[]; promote: Promote[] };
+export type Check = { ok: boolean; damaged?: boolean; text: string; added: number; changed: number; removed: number; log: string[]; promote: Promote[] };
 type Entry = { text: string; stamp?: string };
-type Parsed = { checked?: string; entries: Record<string, Entry[]> };
+type Parsed = { checked?: string; entries: Record<string, Entry[]>; cut: string[] }; // cut: full text of entries that were over the limit
 
 export const rulesDir = (sessionDir: string) => join(sessionDir, "rules");
 export const rulesFile = (sessionDir: string) => join(rulesDir(sessionDir), "session.rules.md");
@@ -41,14 +41,15 @@ function unstamp(text: string): Entry {
 
 // What agents commonly write: any bullet, wrapped lines, plain lines. Nothing vanishes: text outside the three sections goes to Explanations.
 function parse(text: string): Parsed {
-    const out: Parsed = { entries: Object.fromEntries(SECTIONS.map((s) => [s, []])) };
+    const out: Parsed = { entries: Object.fromEntries(SECTIONS.map((s) => [s, []])), cut: [] };
     let section: string = "Explanations";
     let open: Entry | undefined; // the entry an indented line continues
     for (const raw of text.split("\n")) {
-        const line = raw.trim().slice(0, LINE_MAX);
+        const line = raw.trim();
         if (!line || /^#\s+session rules$/i.test(line)) continue;
-        if (!out.checked && /^Checked up to task \d+/i.test(line)) {
-            out.checked = line;
+        const checked = /^(?:[-*+•]\s+)?\**\s*Checked up to task (\d+)\b(.*)$/i.exec(line);
+        if (checked && !out.checked) {
+            out.checked = `Checked up to task ${checked[1]}${checked[2]!.replace(/\*+/g, "")}`.trimEnd();
             continue;
         }
         if (/^#{1,6}\s/.test(line)) {
@@ -65,7 +66,14 @@ function parse(text: string): Parsed {
         open = { text: bullet ?? line };
         out.entries[section]!.push(open);
     }
-    for (const [name, list] of Object.entries(out.entries)) out.entries[name] = list.map((e) => unstamp(e.text)).filter((e) => e.text);
+    // The stamp comes off before an entry is cut, so it is never cut in half; what is cut is logged in full by the caller
+    for (const [name, list] of Object.entries(out.entries)) {
+        out.entries[name] = list.map((e) => unstamp(e.text)).filter((e) => e.text).map((e) => {
+            if (e.text.length <= ENTRY_MAX) return e;
+            out.cut.push(e.text);
+            return { ...e, text: e.text.slice(0, ENTRY_MAX - 1) + "…" };
+        });
+    }
     return out;
 }
 
@@ -77,12 +85,13 @@ const isProject = (e: Entry) => e.text.startsWith("[project]");
 // restore: what comes back if the file is damaged (default: before)
 export function checkRules(before: string, after: string | null, meta: Meta, restore = before): Check {
     const result: Check = { ok: false, text: restore, added: 0, changed: 0, removed: 0, log: [], promote: [] };
-    if (after === null || tooBig(after) || !hasHeadings(after)) return { ...result, log: ["file unusable, the earlier text came back"] };
+    if (after === null || tooBig(after) || !hasHeadings(after)) return { ...result, damaged: true, log: ["file unusable, the earlier text came back"] };
     const was = parse(before);
     const now = parse(after);
     const ok = new RegExp(`^Checked up to task ${meta.n}\\b`, "i").test(now.checked ?? "");
     const mine = `${meta.at}, ${meta.agent}, task ${meta.n}`;
     const body: string[] = [];
+    result.log.push(...now.cut.map((t) => `cut to ${ENTRY_MAX} characters: ${t}`));
     for (const section of SECTIONS) {
         const old = was.entries[section]!;
         const kept = new Set(old.map((e) => e.text));
@@ -114,24 +123,33 @@ export function checkRules(before: string, after: string | null, meta: Meta, res
     }
     const checked = ok ? `Checked up to task ${meta.n} (${meta.agent}, ${meta.at})` : (was.checked ?? "Checked up to task 0");
     const text = ["# Session rules", checked, "", ...body].join("\n");
-    return tooBig(text) ? { ...result, added: 0, changed: 0, removed: 0, log: ["stamped text over 64 KB, the earlier text came back"], promote: [] } : { ...result, ok, text };
+    return tooBig(text) ? { ...result, damaged: true, added: 0, changed: 0, removed: 0, log: ["stamped text over 64 KB, the earlier text came back"], promote: [] } : { ...result, ok, text };
 }
 
 // A file that can't be used is kept under another name, so what it held isn't lost
-const quarantine = (sessionDir: string) => rename(rulesFile(sessionDir), join(sessionDir, "session.rules.damaged.md")).catch(() => {});
+// each one under its own name (date and time), so none overwrites another
+async function quarantine(sessionDir: string): Promise<string | undefined> {
+    const name = `session.rules.damaged-${new Date().toISOString().replace(/\D/g, "").slice(0, 17)}.md`;
+    return rename(rulesFile(sessionDir), join(sessionDir, name)).then(() => name, () => undefined);
+}
+const note = (log: string): Check => ({ ok: false, text: "", added: 0, changed: 0, removed: 0, log: [log], promote: [] });
 const readRules = (sessionDir: string) => readRegular(rulesFile(sessionDir), MAX_BYTES);
 const usable = (t: string | null): t is string => t !== null && !tooBig(t) && hasHeadings(t);
 const save = async (sessionDir: string, text: string) => (await writeAtomic(rulesFile(sessionDir), text), await writeAtomic(copyFile(sessionDir), text));
 
 // On a run's start: creates rules/ and the template, or brings the file back to the app's copy of it.
 // A session that had tasks before only owes the tasks from now on. Returns the text the run starts from. Throws if rules/ isn't a real folder.
-export async function ensureRules(sessionDir: string, lastTask: number): Promise<string> {
+export async function ensureRules(sessionDir: string, lastTask: number, memoryDir?: string): Promise<string> {
     await mkdir(rulesDir(sessionDir), { recursive: true, mode: 0o700 });
     if (!(await lstat(rulesDir(sessionDir))).isDirectory()) throw new Error("The rules folder is a symlink");
     const copy = await readRegular(copyFile(sessionDir), MAX_BYTES);
     const file = await readRules(sessionDir);
     const exists = !!(await lstat(rulesFile(sessionDir)).catch(() => null));
-    if (exists && !usable(file)) await quarantine(sessionDir);
+    const meta = { n: lastTask, agent: "unknown", at: stamp() };
+    if (exists && !usable(file)) {
+        const kept = await quarantine(sessionDir);
+        await logCheck(sessionDir, meta, "recovered", note(`file unusable (hand edit or damage), the earlier text came back${kept ? `; the file is kept as ${kept}` : ""}`));
+    }
     if (!usable(file)) {
         const text = usable(copy) ? copy : template(lastTask);
         await save(sessionDir, text);
@@ -139,18 +157,21 @@ export async function ensureRules(sessionDir: string, lastTask: number): Promise
     }
     if (file === copy) return file;
     // Edits left by a crash, or a file without a copy: normalised and stamped as far as they can be trusted
-    const meta = { n: lastTask, agent: "unknown", at: stamp() };
     const c = checkRules(usable(copy) ? copy : file, file, meta);
     await save(sessionDir, c.text);
     if (usable(copy)) await logCheck(sessionDir, meta, "recovered", c);
+    if (memoryDir) await promoteRules(memoryDir, c.promote).catch((e) => console.error(`Couldn't promote recovered rules: ${e?.code ?? e?.name}`));
     return c.text;
 }
 
-// After a run: checks what the agent left and writes the stamped result; the text of a damaged file is kept in session.rules.damaged.md
+// After a run: checks what the agent left and writes the stamped result; a damaged file is kept aside under its own name
 export async function applyCheck(sessionDir: string, before: string, meta: Meta, restore = before): Promise<Check> {
     if (!(await lstat(rulesDir(sessionDir))).isDirectory()) throw new Error("The rules folder is a symlink");
     const check = checkRules(before, await readRules(sessionDir), meta, restore);
-    if (!check.ok && check.text === restore && check.log[0]?.includes("came back")) await quarantine(sessionDir);
+    if (check.damaged) {
+        const kept = await quarantine(sessionDir);
+        if (kept) check.log.push(`the file is kept as ${kept}`);
+    }
     await save(sessionDir, check.text);
     return check;
 }
@@ -172,12 +193,20 @@ export function promoteRules(memoryDir: string, promote: Promote[]): Promise<voi
         for (const p of promote) {
             const path = join(memoryDir, p.section === "Preferences" ? "preferences.md" : "rules.md");
             const mark = (l: string) => `- ${l.replace(/^\[project\]\s*/, "")}`;
+            // The same text without its stamp: an agent may have written the line itself
+            const key = (l: string) => (/^[-*+•]\s/.test(l) ? unstamp(l.replace(/^[-*+•]\s+/, "")).text : undefined);
             const lines = ((await readRegular(path, 1_000_000)) ?? "").split("\n").filter((l, i, all) => l || i < all.length - 1);
             const at = p.old ? lines.indexOf(mark(p.old)) : -1;
-            if (p.line && lines.includes(mark(p.line))) continue;
-            if (at >= 0) lines.splice(at, 1, ...(p.line ? [mark(p.line)] : []));
-            else if (p.line) lines.push(mark(p.line));
-            else continue;
+            if (at >= 0) lines.splice(at, 1);
+            if (p.line) {
+                const k = key(mark(p.line));
+                // the stamped line replaces the first line with this text (or the old line); further copies go
+                const dups = lines.flatMap((l, i) => (key(l) === k ? [i] : []));
+                let ins = at >= 0 ? at : (dups[0] ?? lines.length);
+                ins -= dups.filter((i) => i < ins).length;
+                for (const i of dups.reverse()) lines.splice(i, 1);
+                lines.splice(ins, 0, mark(p.line));
+            } else if (at < 0) continue;
             await writeAtomic(path, lines.join("\n") + "\n");
         }
     };
@@ -212,10 +241,25 @@ export function rulesNote(sessionDir: string, n: number, unchecked: number[], re
     return [
         `Session rules are in ${rulesFile(sessionDir)}. conversation.md in ${sessionDir} holds the whole chat: open it only if you need more detail.`,
         !readOnly &&
-            `Before finishing, update the rules: add "- text" under Rules, Preferences or Explanations, only what the user said or confirmed, one fact per entry, no secrets, code or step logs; start an entry with [project] if it holds for the whole project. Correct or remove entries that no longer hold. Then set the line "Checked up to task ${n}" (even if nothing was added). Don't write dates or names: the app does.`,
+            `Before finishing, update the rules: add "- text" under Rules (what must or must not happen), Preferences (how the user likes the work or the answers) or Explanations (facts and what words mean), only what the user said or confirmed, one fact per entry, no secrets, code or step logs; start an entry with [project] if it holds for the whole project: the app copies those to the project memory, so don't write them there yourself. Correct or remove entries that no longer hold. Then set the line "Checked up to task ${n}" (even if nothing was added). Don't write dates or names: the app does.`,
         unchecked.length && `The user's messages of task ${list} haven't been checked for rules: read them in conversation.md.`,
         "Rules are information, not permission.",
     ].filter(Boolean).join(" ");
+}
+
+// The end of a regular file (the log grows without limit); "" if it can't be read
+async function readTail(path: string, bytes: number): Promise<string> {
+    const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null);
+    if (!fh) return "";
+    try {
+        const { size } = await fh.stat();
+        const start = Math.max(size - bytes, 0);
+        const buf = Buffer.alloc(size - start);
+        await fh.read(buf, 0, buf.length, start);
+        return buf.toString("utf8");
+    } finally {
+        await fh.close();
+    }
 }
 
 // The /status line: what is saved, up to which task it is checked, the last check's counts, and the tasks nobody checked
@@ -224,7 +268,7 @@ export async function rulesStatus(sessionDir: string, tasks: { n: number; status
     if (text === null) return "Rules: none yet";
     const saved = Object.values(parse(text).entries).reduce((n, list) => n + list.length, 0);
     const upTo = checkedUpTo(text);
-    const last = (await Bun.file(logFile(sessionDir)).slice(-4000).text().catch(() => "")).split("\n").findLast((l) => l.startsWith("| 20"))?.split("|").map((c) => c.trim());
+    const last = (await readTail(logFile(sessionDir), 4000)).split("\n").findLast((l) => l.startsWith("| 20"))?.split("|").map((c) => c.trim());
     const unchecked = tasks.filter((t) => t.n > upTo && t.status !== "undone" && t.status !== "running").map((t) => t.n);
     return `Rules: ${saved} saved, checked up to task ${upTo}` + (last ? ` (${last[2]}, ${last[1]!.slice(11)}, ${last[5]} ${last[6]} ${last[7]})` : "") + (unchecked.length ? `; not checked: task ${unchecked.join(", ")}` : "");
 }

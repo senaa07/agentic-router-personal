@@ -526,24 +526,17 @@ export const codexAdapter: AgentAdapter = {
             }
         };
 
+        // The SDK gets its own signal, aborted only after the process tree is killed
+        const sdkAbort = new AbortController();
+        const onAbort = () => {
+            killCodexTree(cwd)
+                .catch((e) => console.error(`Couldn't kill Codex's processes: ${errorKind(e)}`))
+                .finally(() => sdkAbort.abort());
+        };
         try {
-            // The SDK gets its own signal, aborted only after the process tree is killed
-            const sdkAbort = new AbortController();
             // Stopped before it began (the listener below never fires on an aborted signal)
             if (ctx.signal.aborted) return { type: "stopped", message: "" };
-            ctx.signal.addEventListener(
-                "abort",
-                () => {
-                    killCodexTree(cwd)
-                        .catch((e) =>
-                            console.error(
-                                `Couldn't kill Codex's processes: ${errorKind(e)}`,
-                            ),
-                        )
-                        .finally(() => sdkAbort.abort());
-                },
-                { once: true },
-            );
+            ctx.signal.addEventListener("abort", onAbort, { once: true });
             const prompt = ctx.context
                 ? `<context>\n${ctx.context.replace(/<\/context/gi, "<\\/context")}\n</context>\n\n${ctx.prompt}`
                 : ctx.prompt;
@@ -580,6 +573,8 @@ export const codexAdapter: AgentAdapter = {
                 "\n",
             )[0];
             return { type: "error", message: `Codex crashed: ${reason}` };
+        } finally {
+            ctx.signal.removeEventListener("abort", onAbort); // the signal can outlive this run
         }
         if (ctx.signal.aborted) return { type: "stopped", message: "" };
 

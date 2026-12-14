@@ -203,7 +203,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             // A problem with the rules never fails the run: it runs without them
             let rules: { before: string; notesDir: string } | undefined;
             try {
-                const before = await ensureRules(run.dirs.session, tasks.reduce((max, t) => Math.max(max, t.n), 0));
+                const before = await ensureRules(run.dirs.session, tasks.reduce((max, t) => Math.max(max, t.n), 0), memoryDir);
                 rules = { before, notesDir: await realPath(rulesDir(run.dirs.session)) };
             } catch (e) {
                 console.error(`Session rules unavailable: ${errorKind(e)}`);

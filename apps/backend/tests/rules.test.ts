@@ -1,8 +1,8 @@
 import { test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkRules, ensureRules, promoteRules, rulesFile, rulesText, template } from "../src/services/memory/rules";
+import { checkRules, ensureRules, logCheck, promoteRules, rulesFile, rulesStatus, rulesText, template } from "../src/services/memory/rules";
 import { buildContext } from "../src/services/memory/store";
 
 let dir: string;
@@ -106,5 +106,33 @@ test("a damaged file is kept aside and the app's copy comes back; edits left by 
     expect(await Bun.file(join(session, "session.rules.log.md")).text()).toContain("recovered");
     await Bun.write(rulesFile(session), "garbage");
     expect(await ensureRules(session, 3)).toBe(text);
-    expect(await Bun.file(join(session, "session.rules.damaged.md")).text()).toBe("garbage");
+    const kept = (await readdir(session)).filter((f) => f.startsWith("session.rules.damaged-"));
+    expect(kept).toHaveLength(1); // each damaged file has its own name
+    expect(await Bun.file(join(session, kept[0]!)).text()).toBe("garbage");
+    expect(await Bun.file(join(session, "session.rules.log.md")).text()).toContain("file unusable");
+});
+
+test("a long entry is cut after its stamp comes off and the full text is logged; bold checked lines count", () => {
+    const long = "y".repeat(1990);
+    const c = checkRules(before, file(`- ${long} _(${stamped})_\n- ${"z".repeat(2500)}`, "- **Checked up to task 7**"), meta);
+    expect(c.ok).toBe(true);
+    expect(c.text).not.toMatch(/_\(2026-12-13 22:3/); // no stamp cut in half
+    expect(c.log.filter((l) => l.startsWith("cut to"))).toEqual([`cut to 2000 characters: ${"z".repeat(2500)}`]);
+    expect(c.text).toContain(`${long} _(2026-12-13 22:40, codex, task 7)_`);
+});
+
+test("the memory keeps one line per text: a stamped line replaces the agent's own and its copies", async () => {
+    await Bun.write(join(dir, "rules.md"), "# rules\n- Every name starts with store_\n- Other.\n- Every name starts with store_ _(old)_\n");
+    await promoteRules(dir, [{ section: "Rules", line: "[project] Every name starts with store_ _(2026-12-13 22:40, codex, task 7)_" }]);
+    expect(await Bun.file(join(dir, "rules.md")).text()).toBe("# rules\n- Every name starts with store_ _(2026-12-13 22:40, codex, task 7)_\n- Other.\n");
+});
+
+test("/status shows the last check, also from a long log", async () => {
+    const meta2 = { n: 3, agent: "claude", at: "2026-12-13 22:40" };
+    await Bun.write(join(dir, "x"), "");
+    const c = checkRules(before, file("- A.", "Checked up to task 3"), meta2);
+    for (let i = 0; i < 80; i++) await logCheck(dir, { ...meta2, n: i }, "checked", { ...c, log: ["removed: " + "q".repeat(100)] });
+    await logCheck(dir, meta2, "checked", c);
+    await Bun.write(rulesFile(dir), c.text);
+    expect(await rulesStatus(dir, [{ n: 3, status: "done" }])).toContain("(claude, 22:40, +");
 });

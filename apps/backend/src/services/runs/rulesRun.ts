@@ -34,7 +34,11 @@ export async function verifyRules(
         const spent = (reply.role === "assistant" && num(reply.payload.usage?.costUsd)) || 0;
         const budget = a.maxBudgetUsd === undefined ? undefined : a.maxBudgetUsd - spent;
         if (!check.ok && type === "result" && !a.readOnly && a.thread && !signal.aborted && (budget === undefined || budget > 0)) {
-            const stop = AbortSignal.any([signal, AbortSignal.timeout(FOLLOW_UP_MS)]);
+            // Own timer and listener, so neither fires after the follow-up has ended
+            const stop = new AbortController();
+            const timer = setTimeout(() => stop.abort(), FOLLOW_UP_MS);
+            const onStop = () => stop.abort();
+            signal.addEventListener("abort", onStop, { once: true });
             // Everything outside rules/ is denied and nobody is asked
             const { root, checkTool } = await runPolicy(adapter, run, { cwd: a.cwd, integrations: [], notesDir: a.notesDir, mode: "default", ask: async () => false });
             const result = await adapter
@@ -47,7 +51,7 @@ export async function verifyRules(
                     skills: [],
                     integrations: [],
                     limits: { maxTurns: 8, maxBudgetUsd: budget },
-                    signal: stop,
+                    signal: stop.signal,
                     sessionDir: run.dirs.session,
                     notesDir: a.notesDir,
                     notesOnly: true,
@@ -58,11 +62,15 @@ export async function verifyRules(
                     onStep: run.onStep, // Codex's sandbox can also write in the project: that change must stay undoable
                     onTodos() {},
                 })
-                .catch((e) => (console.error(`Rules follow-up crashed: ${errorKind(e)}`), undefined));
+                .catch((e) => (console.error(`Rules follow-up crashed: ${errorKind(e)}`), undefined))
+                .finally(() => (clearTimeout(timer), signal.removeEventListener("abort", onStop)));
             if (result?.type === "error") console.error("Rules follow-up ended with an error");
             if (reply.role === "assistant") reply.payload.usage = sum(reply.payload.usage, result?.usage);
             // A file the follow-up damaged falls back to the first check's text
-            check = await applyCheck(run.dirs.session, a.before, meta, check.text);
+            const next = await applyCheck(run.dirs.session, a.before, meta, check.text);
+            // A follow-up that damaged the file leaves the first check's rows, counts and promotions as they were
+            if (next.damaged) check.log.push(...next.log);
+            else check = next;
             if (check.ok) status = "reminded";
         }
         await logCheck(run.dirs.session, meta, status, check);

@@ -51,3 +51,16 @@ test("forgets once: one follow-up and stamped; forgets twice: missed, and named 
     const context = await contextFor({ tasks, conversation: [], threads: { claude: "t1" } }, "claude", taskRun(3).dirs, join(dir, "memory"), undefined, false, await Bun.file(rulesFile(session())).text());
     expect(context).toContain("messages of task 2 haven't been checked");
 });
+
+test("a follow-up that empties the file keeps the first check's log rows and promotions", async () => {
+    const start = `# Session rules\nChecked up to task 0\n\n## Rules\n- A.\n\n## Preferences\n\n## Explanations\n`;
+    await Bun.write(rulesFile(session()), start);
+    await Bun.write(join(session(), "session.rules.copy.md"), start);
+    const opts = { agent: "codex" as const, cwd: dir, thread: "t1", before: start, memoryDir: join(dir, "memory"), notesDir: join(session(), "rules"), readOnly: false };
+    await Bun.write(rulesFile(session()), `# Session rules\nChecked up to task 0\n\n## Rules\n- [project] N\n\n## Preferences\n\n## Explanations\n`);
+    const fake = adapter(async () => void (await Bun.write(rulesFile(session()), "")));
+    await verifyRules(fake.adapter, taskRun(1), reply(), opts, new AbortController().signal);
+    const log = await Bun.file(join(session(), "session.rules.log.md")).text();
+    expect(log).toContain("was: A.");
+    expect(await Bun.file(join(dir, "memory", "rules.md")).text()).toContain("- N _(");
+});
