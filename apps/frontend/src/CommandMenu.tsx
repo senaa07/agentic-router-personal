@@ -1,20 +1,26 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
-import { COMMANDS, continuable, parseCommand } from "commons/types";
-import type { AgentId, AgentInfo, OutgoingMessageType, Session } from "commons/types";
+import { TriangleAlert } from "lucide-react";
+import { COMMANDS, continuable, parseCommand, refusedHint } from "commons/types";
+import type { AgentId, AgentInfo, CommandRecord, OutgoingMessageType, Session, SkillInfo } from "commons/types";
 import { cn } from "@/lib/utils";
 import { continueTask, lastComposerText, previewUndo, redoSession, send, type RunOptions } from "./TaskPanel";
 
-type Command = (typeof COMMANDS)[number];
+// provider: the name of the provider that lists it (the app's own have none)
+type Command = { name: string; args?: string; description: string; provider?: string };
 export const COMMAND_LIST_ID = "command-list";
 
 // The filtered list shown above the input while a "/word" is typed. Returns what the input and list need.
-export function useCommandMenu(text: string, setText: (text: string) => void, running: boolean) {
+// `listed`: what the current provider lists (null while it loads); `provider`: its name. The server decides how each is run.
+export function useCommandMenu(text: string, setText: (text: string) => void, running: boolean, listed: SkillInfo[] | null, provider: string) {
     const [active, setActive] = useState(0);
     const [dismissed, setDismissed] = useState<string | null>(null); // the text Escape closed the list for
-    const word = /^\/([a-z-]*)$/.exec(text)?.[1];
-    // While a task runs only /stop can be sent
-    const matches = word === undefined ? [] : COMMANDS.filter((c) => c.name.startsWith(word) && (!running || c.name === "stop"));
+    const word = /^\/([\w:.-]*)$/.exec(text)?.[1];
+    // The app's own first, then the provider's (refused ones left out). While a task runs only /stop can be sent
+    const all: Command[] = [...COMMANDS, ...(listed ?? []).filter((c) => !COMMANDS.some((a) => a.name === c.name) && !refusedHint(c.name)).map((c) => ({ ...c, provider }))];
+    // By the start of the name first, then by a part of it
+    const w = word?.toLowerCase();
+    const matches = w === undefined ? [] : running ? all.filter((c) => c.name === "stop" && c.name.startsWith(w)) : [...all.filter((c) => c.name.toLowerCase().startsWith(w)), ...all.filter((c) => !c.name.toLowerCase().startsWith(w) && c.name.toLowerCase().includes(w))];
     const open = matches.length > 0 && dismissed !== text;
     const current = matches[Math.min(active, matches.length - 1)];
     useEffect(() => setActive(0), [word]);
@@ -72,9 +78,23 @@ export function CommandList({ matches, active, onPick }: { matches: readonly Com
                         {c.args && <span className="text-muted-foreground"> {c.args}</span>}
                     </span>
                     <span className="truncate text-xs text-muted-foreground">{c.description}</span>
+                    {c.provider && <span className="ml-auto shrink-0 rounded border px-1 text-[10px] text-muted-foreground">{c.provider}</span>}
                 </li>
             ))}
         </ul>
+    );
+}
+
+// Under a command's reply: what the provider really ran, from the task's record. Not confirmed is a warning with an icon and words.
+export function CommandLine({ run, provider }: { run: CommandRecord; provider: string }) {
+    const what = run.route === "prompt" ? "No built-in command: sent as a prompt" : run.route === "mode" ? `${provider} ${run.name} mode` : `${provider}'s own /${run.name}`;
+    return run.confirmed || run.route === "prompt" ? (
+        <p className="mt-1 px-1 text-xs text-muted-foreground">{what}</p>
+    ) : (
+        <p className="mt-1 flex items-center gap-1 px-1 text-xs text-amber-600 dark:text-amber-400">
+            <TriangleAlert className="size-3 shrink-0" />
+            {what}: not confirmed. The provider gave no sign that it ran.
+        </p>
     );
 }
 

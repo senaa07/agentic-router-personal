@@ -22,8 +22,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { ProviderPicker, RedoConflictDialog, TaskPanel, UndoDialog, useAfterMenu, useTaskMessages } from "./TaskPanel";
-import { CommandList, runCommand, useCommandMenu, useNotice, useRestoreRefused } from "./CommandMenu";
-import { parseCommand } from "commons/types";
+import { CommandLine, CommandList, runCommand, useCommandMenu, useNotice, useRestoreRefused } from "./CommandMenu";
+import { APP_COMMANDS, parseCommand, parseSlash } from "commons/types";
 import {
     Accordion,
     AccordionContent,
@@ -2248,7 +2248,15 @@ function Conversation({
         ? mode
         : (supportedModes[0] ?? "default");
 
-    const menu = useCommandMenu(text, setText, !!liveRun);
+    // The provider's own commands: the skills list, asked for again when the session or its provider changes
+    const { skillLists } = useContext(AppContext);
+    const sessionSkills = session ? skillLists[session.id] : undefined;
+    const [listedFor, setListedFor] = useState<string>();
+    useEffect(() => {
+        if (session) send(socket, { type: "list-skills", payload: { sessionId: session.id } });
+    }, [session?.id, session?.agent]);
+    useEffect(() => setListedFor(session?.agent), [sessionSkills]); // the answer for the provider asked just now
+    const menu = useCommandMenu(text, setText, !!liveRun, sessionSkills && listedFor === session?.agent ? sessionSkills : null, agentInfo?.name ?? "");
 
     // Follow new text as it streams, unless the user scrolled up to read
     const listRef = useRef<HTMLDivElement>(null);
@@ -2434,6 +2442,11 @@ function Conversation({
                             {m.payload.usage && (
                                 <MessageStats usage={m.payload.usage} />
                             )}
+                            {(() => {
+                                const asked = session.messages.slice(0, i).findLast((x) => x.role === "user");
+                                const run = session.tasks.find((t) => t.messageId === asked?.id)?.commandRun;
+                                return run && <CommandLine run={run} provider={agents.find((a) => a.id === run.provider)?.name ?? run.provider} />;
+                            })()}
                         </div>
                     ),
                 )}
@@ -2492,6 +2505,8 @@ function Conversation({
                         payload: {
                             sessionId: session.id,
                             message: text,
+                            // Not one of the app's own: the server resolves it for this provider
+                            ...(parseSlash(text) && !APP_COMMANDS.includes(parseSlash(text)!.name) && { command: parseSlash(text)!.name }),
                             agent: session.agent,
                             // "default" = let the SDK pick, same as not passing one
                             model:
