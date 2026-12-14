@@ -1,0 +1,58 @@
+import { ListStepsSchema, RedoSchema, UndoSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
+import { errorKind } from "../lib/errors";
+import { invalid } from "../middleware/validate";
+import { holdSession } from "../middleware/hold";
+import { latestChangedTask, listPaths, listSteps, previewUndo, redo, sessionState, undo } from "../services/runs/tasks";
+import { sendSessionState } from "../services/runs/status";
+import type { Client } from "../lib/client";
+
+// Errors come back without a sessionId: with one the UI would end that session's running task
+export async function undoMessage(
+    client: Client,
+    msg: Extract<IncomingMessgageType, { type: "list-steps" | "undo-preview" | "undo" | "redo" }>,
+): Promise<OutgoingMessageType> {
+    try {
+        if (msg.type === "list-steps") {
+            const { success, data, error } = ListStepsSchema.safeParse(msg.payload);
+            if (!success) throw invalid(msg.type, error);
+            const steps = await listSteps(data.sessionId, data.n);
+            return { type: "task-steps", payload: { sessionId: data.sessionId, n: data.n, steps } };
+        }
+        if (msg.type === "redo") {
+            const { success, data, error } = RedoSchema.safeParse(msg.payload);
+            if (!success) throw invalid(msg.type, error);
+            const { sessionId } = data;
+            const r = await holdSession(sessionId, () => redo(sessionId, data.force));
+            if (r.conflicts.length) return { type: "redo-conflict", payload: { sessionId, files: r.conflicts } };
+            return await afterUndo(client, sessionId, r.left);
+        }
+        const { success, data, error } = UndoSchema.safeParse(msg.payload);
+        if (!success) throw invalid(msg.type, error);
+        const { sessionId } = data;
+        const n = data.n || (await latestChangedTask(sessionId));
+        const step = data.n ? data.step : undefined;
+        if (msg.type === "undo-preview") {
+            const files = await holdSession(sessionId, () => previewUndo(sessionId, { n, step }));
+            return { type: "undo-preview", payload: { sessionId, n, ...(step && { step }), files } };
+        }
+        return await afterUndo(client, sessionId, await holdSession(sessionId, () => undo(sessionId, { n, step })));
+    } catch (e) {
+        console.error(`${msg.type} failed: ${errorKind(e)}`);
+        // A failed undo or redo may still have left a redo behind: show the Redo button
+        const sessionId = (msg.payload as { sessionId?: unknown }).sessionId;
+        if ((msg.type === "undo" || msg.type === "redo") && typeof sessionId === "string") {
+            await sendSessionState(client, sessionId);
+        }
+        return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
+    }
+}
+
+async function afterUndo(client: Client, sessionId: string, left: string[]): Promise<OutgoingMessageType> {
+    if (left.length) {
+        client.send({
+            type: "error",
+            payload: { message: `Left these alone because they're ignored or contain files AgenticRouter didn't record: ${listPaths(left, 10)}` },
+        });
+    }
+    return { type: "session-updated", payload: await sessionState(sessionId) };
+}

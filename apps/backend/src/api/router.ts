@@ -1,0 +1,46 @@
+import type { IncomingMessgageType, OutgoingMessageType } from "commons/types";
+import { handleIntegration } from "../services/marketplace/integrations";
+import type { Client } from "../lib/client";
+import { createWorkspace, deleteWorkspace } from "./workspaces";
+import { compactSession, createSession, deleteSession, renameSession, sessionInfo, switchAgent, updateSessionTools } from "./sessions";
+import { addMessage, stopRun } from "./chat";
+import { permissionResponse } from "./approvals";
+import { undoMessage } from "./undo";
+import { createSkill, listSkills } from "./skills";
+import { changeSettings, verifyProvider } from "./settings";
+
+const SHARED = new Set<string>(["integrations", "workspace-updated", "workspace-created", "workspace-deleted", "session-deleted", "session-renamed", "session-updated"]);
+
+// Results that every tab needs; the tab that asked gets its copy as the answer
+export async function handleIncomingMessage(msg: IncomingMessgageType, client: Client): Promise<OutgoingMessageType> {
+    const r = (await handleIntegration(msg, (m) => client.broadcast(m), (m) => void client.send(m))) ?? (await handle(msg, client));
+    if (r.type === "session-created") client.broadcastOthers({ ...r, payload: { ...r.payload, fromOtherTab: true } });
+    else if (SHARED.has(r.type)) client.broadcastOthers(r);
+    return r;
+}
+
+async function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMessageType> {
+    switch (msg.type) {
+        case "create-workspace": return createWorkspace(msg);
+        case "create-session": return createSession(msg);
+        case "add-message": return addMessage(client, msg);
+        case "switch-agent": return switchAgent(msg);
+        case "compact-session": return compactSession(msg);
+        case "session-info": return sessionInfo(msg);
+        case "delete-workspace": return deleteWorkspace(client, msg);
+        case "delete-session": return deleteSession(msg);
+        case "rename-session": return renameSession(msg);
+        case "permission-response": return permissionResponse(msg);
+        case "stop-run": return stopRun(msg);
+        case "list-steps":
+        case "undo-preview":
+        case "undo":
+        case "redo": return undoMessage(client, msg);
+        case "list-skills": return listSkills(msg);
+        case "update-session-tools": return updateSessionTools(msg);
+        case "create-skill": return createSkill(msg);
+        case "update-settings": return changeSettings(msg);
+        case "verify-provider": return verifyProvider(msg);
+        default: throw new Error(`Unknown message type: ${(msg as any).type}`);
+    }
+}
