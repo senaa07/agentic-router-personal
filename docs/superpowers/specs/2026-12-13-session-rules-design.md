@@ -57,3 +57,14 @@ Constraints: structure rules of `apps/backend/README.md`; as little code as poss
 **Task 1: files and check.** `src/services/memory/rules.ts` (template, parse, checkRules, read/write, log, promote, text for the context) and `conversation.ts` (rebuilds the file from `session.conversation` and `session.tasks`; dates from the task). Tests in `tests/rules.test.ts`: added/changed/removed with stamps, forged stamp, missing line, damaged file restored, cap, promotion.
 **Task 2: the run.** A second writable folder `notesDir` next to `memoryDir` in `RunContext`, policy, Claude sandbox and Codex (`additionalDirectories` and the outside-the-workspace check). In `services/runs/`: read the copy before the run, check after it, follow-up, log; `conversation.md` after the user's message and after the reply; context and `/status`. One test with a scripted adapter: forgets once, gets one follow-up, is stamped; forgets twice, is `missed` and named in the next context.
 **Check:** Opus review, then a real run with Claude and Codex: a rule told to Claude must reach Codex after a switch.
+
+## Changed while building
+
+- **Copy:** the app keeps `session.rules.copy.md` next to the log, outside the agents' reach. A damaged, oversized or heading-less file is kept as `session.rules.damaged-<time>.md` and the copy comes back.
+- **Nothing vanishes:** text under unknown headings, numbered lists and loose lines become entries. Every changed, removed or cut entry is written out in the log.
+- **Follow-up:** quotes the user's message, ends after 90 seconds, and gets only what is left of the run's budget. Codex runs it inside `rules/`, so the project isn't writable; Claude stays in the project (its sessions are found by folder) and the policy denies every other write. MCP servers configured in Codex itself stay on, as in normal runs.
+- **Project memory:** a `[project]` entry over 500 characters isn't copied. An agent's own line with the same text is replaced, and a removed entry leaves the memory too.
+- **Reply:** text written before an update of the notes stays in the reply (`adapters/reply.ts`). Before, "rules updated" could replace the answer.
+- **Cost:** Claude reports a running total per thread. The app now stores it (`costTotals`) and shows each reply's own cost.
+
+Limit: the check proves that the agent updated the file, not that it understood the message.
