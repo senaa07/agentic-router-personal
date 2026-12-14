@@ -611,7 +611,7 @@ export const claudeAdapter: AgentAdapter = {
                                 block.input as Record<string, unknown>,
                             );
                             ctx.onToolUse({ name: call.name, file: call.file });
-                            if (!event.parent_tool_use_id) reply.tool(call.file ?? (call.kind === "command" ? call.detail : undefined));
+                            if (!event.parent_tool_use_id) reply.tool(call.file ?? (call.kind === "command" ? call.detail : undefined), call.name);
                         }
                     }
                 } else if (event.type === "result") {

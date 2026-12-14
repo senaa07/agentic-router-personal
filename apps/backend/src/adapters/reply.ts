@@ -1,5 +1,8 @@
 import { basename } from "node:path";
 
+// Claude's own housekeeping tools: no work either
+const HOUSEKEEPING = ["TodoWrite", "TaskCreate", "TaskUpdate", "ToolSearch"];
+
 // The reply is the agent's last text. Calls that only touch its notes (project memory, session rules) aren't work the
 // user asked for, so text from before such a call stays in the reply: an answer is never replaced by "rules updated".
 export function replyText(notesDirs: (string | undefined)[]) {
@@ -14,8 +17,8 @@ export function replyText(notesDirs: (string | undefined)[]) {
             texts.push(t);
         },
         // target: the file or the command
-        tool(target = "") {
-            if (!names.some((n) => target.includes(n))) worked = true;
+        tool(target = "", name = "") {
+            if (!HOUSEKEEPING.includes(name) && !names.some((n) => target.includes(n))) worked = true;
         },
         value: () => texts.join("\n\n"),
     };

@@ -194,9 +194,13 @@ export function promoteRules(memoryDir: string, promote: Promote[]): Promise<voi
             const path = join(memoryDir, p.section === "Preferences" ? "preferences.md" : "rules.md");
             const mark = (l: string) => `- ${l.replace(/^\[project\]\s*/, "")}`;
             // The same text without its stamp: an agent may have written the line itself
-            // (agents end their memory lines with the date and their name, in their own way)
+            // (agents end their memory lines with the date and their name, in their own way; a line the app stamped is taken as it is)
             const signed = /[\s,(_*—–-]{0,10}(?:\d{4}-\d\d-\d\d\W{1,4}(?:claude|codex)|(?:claude|codex)\W{1,4}\d{4}-\d\d-\d\d)\W{0,5}$/i;
-            const key = (l: string) => (/^[-*+•]\s/.test(l) ? unstamp(l.replace(/^[-*+•]\s+/, "")).text.replace(signed, "") : undefined);
+            const key = (l: string) => {
+                if (!/^[-*+•]\s/.test(l)) return undefined;
+                const e = unstamp(l.replace(/^[-*+•]\s+/, ""));
+                return e.stamp ? e.text : e.text.replace(signed, "");
+            };
             const lines = ((await readRegular(path, 1_000_000)) ?? "").split("\n").filter((l, i, all) => l || i < all.length - 1);
             const at = p.old ? lines.indexOf(mark(p.old)) : -1;
             if (at >= 0) lines.splice(at, 1);

@@ -81,7 +81,7 @@ test("an entry the first check cut stays in the log when the follow-up succeeds"
 test("an answer stays the reply when only notes were updated after it", () => {
     const notes = ["/r/memory/shop-1", "/r/session/shop-2"];
     const a = replyText(notes);
-    (a.text("4."), a.tool("/private/r/session/shop-2/rules/session.rules.md"), a.tool("cat /r/memory/shop-1/rules.md"), a.text("Done. No new rules."));
+    (a.text("4."), a.tool("/private/r/session/shop-2/rules/session.rules.md"), a.tool("", "TodoWrite"), a.tool("cat /r/memory/shop-1/rules.md"), a.text("Done. No new rules."));
     expect(a.value()).toBe("4.\n\nDone. No new rules.");
     const b = replyText(notes);
     (b.text("Let me look."), b.tool("/p/price.js"), b.text("It adds prices."), b.tool("/p/price.js"));

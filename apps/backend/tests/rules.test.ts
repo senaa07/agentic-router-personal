@@ -146,3 +146,9 @@ test("a line the agent signed in the project memory itself is replaced; another 
     ]);
     expect(await Bun.file(join(dir, "rules.md")).text()).toBe(`- Names start with \`store_\`. _(${stamped})_\n- Release on 2026-12-13\n- Release on 2026-12-14 _(${stamped})_\n`);
 });
+
+test("two stamped rules that differ only in a date and a name at the end stay two rules", async () => {
+    await Bun.write(join(dir, "rules.md"), `- Freeze until 2026-12-13 (codex) _(${stamped})_\n`);
+    await promoteRules(dir, [{ section: "Rules", line: `[project] Freeze until 2027-01-10 (codex) _(${stamped})_` }]);
+    expect((await Bun.file(join(dir, "rules.md")).text()).split("\n")).toHaveLength(3);
+});
