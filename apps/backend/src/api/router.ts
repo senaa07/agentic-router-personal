@@ -1,5 +1,5 @@
 import type { IncomingMessgageType, OutgoingMessageType } from "commons/types";
-import { handleIntegration } from "../services/marketplace/integrations";
+import { handleIntegration } from "./marketplace";
 import type { Client } from "../lib/client";
 import { createWorkspace, deleteWorkspace } from "./workspaces";
 import { compactSession, createSession, deleteSession, renameSession, sessionInfo, switchAgent, updateSessionTools } from "./sessions";

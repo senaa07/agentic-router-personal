@@ -2,7 +2,7 @@ import { rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { CreateWorkspaceSchema, DeleteWorkspaceSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
-import { dropCursor } from "../services/marketplace/integrations";
+import { dropCursor } from "../services/cursor/sync";
 import { invalid } from "../middleware/validate";
 import { holdWorkspace } from "../middleware/hold";
 import { realPath, unsafeWorkspace } from "../adapters/index";

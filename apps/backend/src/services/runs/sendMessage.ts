@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import { continuable, type AgentId, type Message, type OutgoingMessageType, type Task } from "commons/types";
 import type { AddMessageSchemaType } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
-import { resolveRun, skippedNote } from "../marketplace/integrations";
+import { resolveRun, skippedNote } from "../marketplace/resolve";
 import { busyWorkspaces, runningSessions } from "../../lib/running";
 import { errorKind } from "../../lib/errors";
 import { getAdapter, realPath, requireAvailable, unsafeWorkspace, type EditMode } from "../../adapters/index";

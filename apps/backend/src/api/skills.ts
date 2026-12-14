@@ -2,7 +2,7 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { CreateSkillSchema, ListSkillsSchema, type AgentId, type IncomingMessgageType, type OutgoingMessageType, type SkillInfo } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
-import { resolveIntegrations } from "../services/marketplace/integrations";
+import { resolveIntegrations } from "../services/marketplace/resolve";
 import { invalid } from "../middleware/validate";
 import { getAdapter } from "../adapters/index";
 

@@ -3,7 +3,8 @@ import { migrate } from "db/client";
 import { startSockets } from "./src/server/start";
 import { broadcast } from "./src/server/tabs";
 import { recoverTasks } from "./src/services/runs/tasks";
-import { syncAllCursor, upgradePlugins } from "./src/services/marketplace/integrations";
+import { syncAllCursor } from "./src/services/cursor/sync";
+import { upgradePlugins } from "./src/services/marketplace/upgrade";
 import { clearPluginTemp } from "./src/services/marketplace/plugins";
 import { markDatabaseFailed, markDatabaseReady } from "./src/lib/database";
 

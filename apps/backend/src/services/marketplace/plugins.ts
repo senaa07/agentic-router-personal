@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { integrationName, type IntegrationConfig, type PluginServer } from "commons/types";
 import type { CatalogPlugin } from "./catalog";
-import { assertNamesFree } from "./integrations";
+import { assertNamesFree } from "./names";
 import {  } from "../memory/store";
 import { ROOT } from "../../lib/paths";
 
