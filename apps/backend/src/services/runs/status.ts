@@ -1,0 +1,60 @@
+import type { AgentId, OutgoingMessageType, Task } from "commons/types";
+import { SessionModel, WorkspaceModel } from "db/client";
+import { getAdapter } from "../../adapters/index";
+import { dirsFor, readMemoryFiles, readSteps } from "../memory/store";
+import { sessionState } from "./tasks";
+import type { Client } from "../../lib/client";
+
+// Text for a code span: one line, no backticks
+const inline = (s: string, max = 200) => "`" + s.replace(/\s+/g, " ").replace(/`/g, "'").trim().slice(0, max) + "`";
+
+// The session's tasks and redo state; skipped if the session was deleted meanwhile
+export async function sendSessionState(client: Client, sessionId: string) {
+    try {
+        client.broadcast({
+            type: "session-updated",
+            payload: await sessionState(sessionId),
+        });
+    } catch (e) {
+        console.error("Couldn't send session state:", e);
+    }
+}
+
+// /status and /memory: read-only, from this session's files and this project's memory folder.
+export async function sessionStatus(data: { sessionId: string; what: string }): Promise<OutgoingMessageType> {
+    const session = await SessionModel.findById(data.sessionId).select("workspace agent tasks");
+    const workspace = session && (await WorkspaceModel.findById(session.workspace));
+    if (!session || !workspace) throw new Error("Session not found. It may have been deleted.");
+    const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, data.sessionId);
+    const sessionId = data.sessionId;
+    if (data.what === "memory") {
+        const files = await readMemoryFiles(dirs.memory);
+        const text = files.map((f) => `## ${f.name}\n\n${f.text}${f.cut ? "\n\n(cut here)" : ""}`).join("\n\n");
+        return { type: "notice", payload: { sessionId, title: "Project memory", text: text || "No memory files yet." } };
+    }
+    const tasks = session.tasks as Task[];
+    const lines = [`**Provider:** ${getAdapter(session.agent as AgentId).name}`];
+    const last = tasks[tasks.length - 1];
+    if (!last) lines.push("No tasks yet.");
+    else {
+        lines.push(`**Task ${last.n}:** ${last.status}${last.reason ? ` (${inline(last.reason)})` : ""}`, inline(last.prompt));
+        const done = last.todos.filter((t) => t.done).length;
+        if (last.todos.length) lines.push(`**Progress:** ${done} of ${last.todos.length} todos`, ...last.todos.slice(0, 20).map((t) => `- [${t.done ? "x" : " "}] ${inline(t.text, 120)}`));
+    }
+    const changed = new Map<string, { added: number; removed: number }>();
+    let incomplete = false;
+    for (const t of tasks.filter((t) => t.status !== "undone")) {
+        for (const step of await readSteps(dirs.session, t).catch(() => ((incomplete = true), []))) {
+            for (const f of step.files) {
+                const c = changed.get(f.path) ?? { added: 0, removed: 0 };
+                changed.set(f.path, { added: c.added + f.added, removed: c.removed + f.removed });
+            }
+        }
+    }
+    lines.push(`**Files changed this session:** ${changed.size || "none"}`);
+    // ponytail: 50 files at most
+    for (const [f, c] of [...changed].slice(0, 50)) lines.push(`- ${inline(f, 120)} +${c.added} -${c.removed}`);
+    if (changed.size > 50) lines.push(`- and ${changed.size - 50} more`);
+    if (incomplete) lines.push("Some step logs couldn't be read, so this list may be incomplete.");
+    return { type: "notice", payload: { sessionId, title: "Status", text: lines.join("\n\n").replace(/\n\n(- )/g, "\n$1") } };
+}

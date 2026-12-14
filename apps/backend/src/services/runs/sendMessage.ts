@@ -1,0 +1,282 @@
+import { stat } from "node:fs/promises";
+import { continuable, type AgentId, type Message, type OutgoingMessageType, type Task } from "commons/types";
+import type { AddMessageSchemaType } from "commons/types";
+import { SessionModel, WorkspaceModel } from "db/client";
+import { resolveRun, skippedNote } from "../marketplace/integrations";
+import { busyWorkspaces, runningSessions } from "../../lib/running";
+import { errorKind } from "../../lib/errors";
+import { getAdapter, realPath, requireAvailable, unsafeWorkspace, type EditMode } from "../../adapters/index";
+import { getSettings } from "../settings/settings";
+import type { Client } from "../../lib/client";
+import { startTask } from "./tasks";
+import { argOf, chainOf, firstLine, originalPrompt, planPrompt, reviewDiff, reviewPrompt, savePlan } from "./commands";
+import { contextFor, markDelivered } from "./context";
+import { runAgent } from "./runAgent";
+import { sendSessionState } from "./status";
+
+// The add-message flow; the caller has validated `data`. Everything up to the claim of runningSessions
+// is synchronous: two quick sends can't both pass the check.
+export async function sendMessage(client: Client, data: AddMessageSchemaType): Promise<OutgoingMessageType> {
+    // A refused Continue or command comes back without a sessionId: with one the UI would end a task that is running
+    const refuse = (text: string): OutgoingMessageType => {
+        if (!data.continues && !data.command) throw new Error(text);
+        return { type: "error", payload: { message: text } };
+    };
+    if (runningSessions.has(data.sessionId)) {
+        return refuse(
+            "The agent is still working on this session. Wait for it to finish.",
+        );
+    }
+    // Claimed before the first await: two quick sends can't both pass the check.
+    // stop-run uses this controller too, so a Stop before the agent starts still works.
+    const controller = new AbortController();
+    runningSessions.set(data.sessionId, controller);
+    const started = { task: false }; // set once the task exists and other tabs may know of it
+    try {
+        const session = await SessionModel.findById(data.sessionId);
+        if (!session) {
+            throw new Error(
+                "Session not found. It may have been deleted.",
+            );
+        }
+        const agent = session.agent as AgentId;
+        // A tab that hasn't seen a switch would send the old provider's mode and model
+        if (data.agent && data.agent !== agent) {
+            await sendSessionState(client, data.sessionId);
+            return {
+                type: "error",
+                payload: { message: `This session now uses ${getAdapter(agent).name}. Check the mode and send again.`, code: "agent-changed" },
+            };
+        }
+
+        // Re-checked per message: the agent may have been uninstalled since
+        const adapter = await requireAvailable(agent);
+
+        const workspace = await WorkspaceModel.findById(
+            session.workspace,
+        );
+        if (!workspace) {
+            throw new Error(
+                "This session's workspace no longer exists.",
+            );
+        }
+        // Held by an undo or redo (which refuse while we are in runningSessions)
+        if (busyWorkspaces.has(String(workspace._id))) {
+            return refuse("This project is busy (an undo or an integration change is in progress). Try again in a moment.");
+        }
+        // The server decides what can be continued, not the browser
+        const tasks = session.tasks as Task[];
+        const continued = data.continues ? tasks.find((t) => t.n === data.continues) : undefined;
+        if (data.continues && (!continued || continuable(tasks)?.n !== continued.n)) {
+            return refuse("That task can't be continued.");
+        }
+        // Continuing runs the same command again, so an interrupted review or plan never turns into edits
+        if (continued && data.command && data.command !== continued.command) {
+            return refuse("That task can't be continued with a different command.");
+        }
+        const command = continued ? continued.command : data.command;
+        if (command && !adapter.capabilities.modes.includes("plan")) {
+            return refuse(`${adapter.name} can't run /${command}: it has no read-only mode.`);
+        }
+        // The server decides: whatever mode the browser sent, a command never edits
+        const mode: EditMode = command ? "plan" : (data.mode ?? "default");
+        // Without this agents fail with misleading errors (Claude: "binary failed to launch (ENOENT)")
+        const folder = await stat(workspace.path).catch(() => null);
+        if (!folder?.isDirectory()) {
+            throw new Error(
+                `The workspace folder no longer exists: ${workspace.path}`,
+            );
+        }
+        // Also re-checked here: workspaces added before the sandbox existed (e.g. a home folder)
+        const unsafe = await unsafeWorkspace(workspace.path);
+        if (unsafe) {
+            throw new Error(
+                `${unsafe} Remove this workspace and add a project folder.`,
+            );
+        }
+        // What the agent is asked, before a task starts: "no changes" must not leave a task behind
+        const chain = continued && chainOf(tasks, continued);
+        const original = chain && originalPrompt(chain, session.conversation as Message[]);
+        let commandPrompt: string | undefined;
+        if (command === "plan") {
+            const task = argOf(original?.prompt ?? data.message, "plan");
+            if (!task) throw new Error("Give the plan a task: /plan <task>");
+            commandPrompt = planPrompt(task);
+        } else if (command === "code-review") {
+            const found = await reviewDiff(session, workspace);
+            if (!found) throw new Error("There are no uncommitted changes to review.");
+            commandPrompt = reviewPrompt(argOf(original?.prompt ?? data.message, "code-review"), found);
+        }
+        if (commandPrompt && continued) {
+            // what the user added to the continuation, besides the default "Continue"
+            const added = [...original!.added, data.message === "Continue" ? "" : data.message].filter(Boolean);
+            commandPrompt += added.map((text) => `\n\nThe user added: ${text}`).join("");
+        }
+        const { integrations, skipped } = await resolveRun(workspace._id);
+        const signInNote = adapter.capabilities.integrations ? skippedNote(skipped) : "";
+        // The reply shows the note; the plan file and the task's reason and checkpoint don't hold it
+        const bare = (text: string) => (signInNote && text.startsWith(signInNote) ? text.slice(signInNote.length) : text);
+        const settings = await getSettings();
+
+        // A continued task keeps the first task's prompt, so lists don't show "Continue" over and over
+        const message = {
+            id: crypto.randomUUID(),
+            role: "user" as const,
+            payload: { message: data.message },
+        };
+        // Throws if the base snapshot fails: the task doesn't start
+        const run = await startTask({
+            sessionId: data.sessionId,
+            workspace: {
+                id: String(workspace._id),
+                name: workspace.name,
+                path: workspace.path,
+            },
+            agent,
+            prompt: original?.prompt ?? data.message,
+            messageId: message.id,
+            continues: continued?.n,
+            command,
+            // No sessionId: the UI would take it as the end of the running task
+            warn: (text) =>
+                client.send({
+                    type: "error",
+                    payload: { message: text },
+                }),
+        });
+        started.task = true;
+        try {
+            await SessionModel.updateOne(
+                { _id: data.sessionId },
+                { $push: { conversation: message } },
+            );
+        } catch (e) {
+            // The task already started: close it, or it stays "running" until a restart
+            await run
+                .finish(
+                    {
+                        type: "error",
+                        message: firstLine(
+                            e instanceof Error ? e.message : String(e),
+                        ),
+                    },
+                    "",
+                )
+                .catch((err) =>
+                    console.error(`Couldn't finish the task: ${errorKind(err)}`),
+                );
+            // The browser has to see the interrupted task
+            await sendSessionState(client, data.sessionId);
+            throw e;
+        }
+        // Ack the user message now, so it shows before the agent's reply
+        client.broadcast({
+            type: "message-added",
+            payload: { sessionId: data.sessionId, message },
+        });
+        await sendSessionState(client, data.sessionId);
+
+        let reply: Message;
+        let note: string | undefined;
+        const adapterStarted = { value: false };
+        let planned: string | undefined;
+        try {
+            // Built from the session as it was before this message's task was added
+            const memoryDir = await realPath(run.dirs.memory);
+            // Each provider is told once; see markDelivered
+            const told = Array.isArray(session.noteSeenBy) ? session.noteSeenBy : [];
+            note = session.pendingNote && !told.includes(agent) ? session.pendingNote : undefined;
+            const context = await contextFor(session, agent, run.dirs, memoryDir, note, mode === "plan", chain);
+            reply = await runAgent(
+                client,
+                adapter,
+                data.sessionId,
+                run,
+                {
+                    prompt: commandPrompt ?? (continued
+                        ? `Continue this interrupted task from where it stopped: ${original!.prompt}` +
+                          original!.added.map((text) => `\n\nThe user added: ${text}`).join("") +
+                          (continued.reason ? `\n\nIt stopped because: ${continued.reason}` : "") +
+                          (data.message === "Continue" ? "" : `\n\n${data.message}`)
+                        : data.message),
+                    cwd: workspace.path,
+                    resume: session.threads?.[agent] ?? undefined,
+                    model: data.model,
+                    mode,
+                    // empty = every discovered skill (the agent's default)
+                    skills: session.skills.length
+                        ? session.skills
+                        : undefined,
+                    integrations: adapter.capabilities.integrations
+                        ? integrations
+                        : [],
+                    note: signInNote,
+                    limits: {
+                        maxTurns: settings.limits.maxTurns ?? undefined,
+                        maxBudgetUsd:
+                            settings.limits.maxBudgetUsd ?? undefined,
+                    },
+                    context,
+                    memoryDir,
+                    started: adapterStarted,
+                    // /plan records the plan and stops; a review has no plan to keep
+                    onPlan: command === "plan" ? (plan) => void (planned = plan.trim() || planned) : command ? () => {} : undefined,
+                },
+                controller,
+            );
+            if (command === "plan") reply = await savePlan(client, reply, planned, run, agent, signInNote);
+        } catch (e) {
+            // runAgent shouldn't throw; the task must still be closed if it does
+            console.error(`runAgent failed: ${errorKind(e)}`);
+            reply = {
+                id: crypto.randomUUID(),
+                role: "assistant",
+                payload: {
+                    type: "error",
+                    message: `The agent crashed: ${firstLine(e instanceof Error ? e.message : String(e))}`,
+                    tools: [],
+                },
+            };
+        }
+
+        // A failure here must not lose the reply
+        try {
+            await run.finish(
+                {
+                    type:
+                        "type" in reply.payload
+                            ? (reply.payload.type ?? "result")
+                            : "result",
+                    message: bare(reply.payload.message),
+                },
+                bare(reply.payload.message),
+            );
+        } catch (e) {
+            console.error(`Couldn't finish the task: ${errorKind(e)}`);
+        }
+        // Delivered: the adapter really ran and ended with a result or a stop
+        if (adapterStarted.value && "type" in reply.payload && reply.payload.type !== "error") {
+            await markDelivered(data.sessionId, agent, run.n, note).catch((e) => console.error(`Couldn't record what the agent was told: ${errorKind(e)}`));
+        }
+        // matchedCount is 0 if the session was deleted mid-run; nothing to save then
+        await SessionModel.updateOne(
+            { _id: data.sessionId },
+            { $push: { conversation: reply } },
+        );
+        await sendSessionState(client, data.sessionId);
+
+        // Returned to this tab; every other tab gets it here
+        const done: OutgoingMessageType = { type: "assistant-message", payload: { sessionId: data.sessionId, message: reply } };
+        client.broadcastOthers(done);
+        return done;
+    } catch (e) {
+        // Tabs that saw the task start must see it end, whatever the reason
+        if (started.task) {
+            await sendSessionState(client, data.sessionId);
+            client.broadcastOthers({ type: "error", payload: { message: e instanceof Error ? e.message : String(e), sessionId: data.sessionId } });
+        }
+        throw e;
+    } finally {
+        runningSessions.delete(data.sessionId);
+    }
+}
