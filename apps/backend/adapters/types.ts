@@ -103,8 +103,8 @@ export interface AgentAdapter {
         cwd: string,
         integrations: RunIntegration[],
     ): Promise<SkillInfo[]>;
-    // Can this MCP server / plugin start? Used by Integrations > Test
-    test(integration: RunIntegration): Promise<{
+    // Can this MCP server / plugin start? Used by Integrations > Test. `cwd`: the folder a run would use.
+    test(integration: RunIntegration, cwd?: string): Promise<{
         ok: boolean;
         status: string;
         error?: string;

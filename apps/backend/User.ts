@@ -461,7 +461,7 @@ export class User {
                             "",
                         )
                         .catch((err) =>
-                            console.error("Couldn't finish the task:", err),
+                            console.error(`Couldn't finish the task: ${errorKind(err)}`),
                         );
                     // The browser has to see the interrupted task
                     await this.sendSessionState(data.sessionId);
@@ -524,7 +524,7 @@ export class User {
                     if (command === "plan") reply = await this.savePlan(reply, planned, run, agent, signInNote);
                 } catch (e) {
                     // runAgent shouldn't throw; the task must still be closed if it does
-                    console.error("runAgent failed:", e);
+                    console.error(`runAgent failed: ${errorKind(e)}`);
                     reply = {
                         id: crypto.randomUUID(),
                         role: "assistant",
@@ -549,11 +549,11 @@ export class User {
                         bare(reply.payload.message),
                     );
                 } catch (e) {
-                    console.error("Couldn't finish the task:", e);
+                    console.error(`Couldn't finish the task: ${errorKind(e)}`);
                 }
                 // Delivered: the adapter really ran and ended with a result or a stop
                 if (adapterStarted.value && "type" in reply.payload && reply.payload.type !== "error") {
-                    await this.markDelivered(data.sessionId, agent, run.n, note).catch((e) => console.error("Couldn't record what the agent was told:", e));
+                    await this.markDelivered(data.sessionId, agent, run.n, note).catch((e) => console.error(`Couldn't record what the agent was told: ${errorKind(e)}`));
                 }
                 // matchedCount is 0 if the session was deleted mid-run; nothing to save then
                 await SessionModel.updateOne(
@@ -1270,7 +1270,7 @@ export class User {
             });
         } catch (e) {
             // Adapters shouldn't throw; this keeps a buggy one from hanging the UI
-            console.error(`${adapter.name} adapter threw:`, e);
+            console.error(`${adapter.name} adapter threw: ${errorKind(e)}`);
             const reason = (e instanceof Error ? e.message : String(e)).split(
                 "\n",
             )[0];

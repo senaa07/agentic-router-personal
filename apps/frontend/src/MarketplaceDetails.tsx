@@ -171,6 +171,9 @@ export function McpDetail({ server, draft, set, busy, installing, error, note, v
                             </ul>
                         )}
                         <p className="text-xs text-muted-foreground">Secret values show as their name, stay on this computer and are never shown again.</p>
+                        {o.kind === "package" && /^npx(\s|$)/.test(lines[0] ?? "") && (
+                            <p className="text-xs text-muted-foreground">When it runs, the app adds --prefix with an empty folder of its own, so the project's own files can't change which package runs.</p>
+                        )}
                     </div>
                 </>
             )}

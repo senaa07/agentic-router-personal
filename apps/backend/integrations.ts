@@ -23,6 +23,7 @@ import { fillServer, installPlugin, placeholders, pluginName, removePlugin, type
 import { accessToken, cancelSignIn, hasManualAuth, remoteOf, signInState, signOut, startSignIn, TemporaryAuthError } from "./oauth";
 import { plainlySafeUrl, projectKey, removeStrayCursorDirs, syncCursor } from "./cursorConfig";
 import { quoteArg, show } from "./registryConfig";
+import { mask, neutralFolder, pinned, whyItFailed } from "./serverRun";
 import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
 
 type IntegrationDoc = {
@@ -152,7 +153,9 @@ export async function resolveRun(workspaceId: unknown, tokens = true): Promise<{
     const docs = await IntegrationModel.find({ _id: { $in: workspace.integrations } }).sort({ createdAt: 1 });
     const runs: RunIntegration[] = [];
     const skipped: string[] = [];
-    const add = async (doc: IntegrationDoc, server: string, run: RunIntegration, filled = false) => {
+    const add = async (doc: IntegrationDoc, server: string, run0: RunIntegration, filled = false) => {
+        // The one place a run's command is adjusted, for Claude, Codex, Cursor's launcher and Test alike
+        const run = pinned(run0, fromCatalog(doc, server));
         if (!tokens) {
             // For Cursor's file (stdio servers always go through a launcher there): a remote address is written as it is only if
             // its record says it came from the registry with nothing typed into it, or it is plainly safe; otherwise it becomes a ${env:NAME} reference
@@ -322,13 +325,31 @@ function storePlugin(entry: Parameters<typeof installPlugin>[0], name: string, t
 
 const NOT_FOUND = "Integration not found. It may have been deleted.";
 
-// Tests one remote server with the stored sign-in; the result is kept for needsAuth
-async function testRemote(doc: IntegrationDoc, server: string, run: RunIntegration) {
+// A plugin's server, or an item installed from the registry (not one typed in by hand)
+const fromCatalog = (doc: IntegrationDoc, server: string) => server !== "" || (doc as { origin?: { catalog?: string } }).origin?.catalog === "registry";
+
+// The folder a run in the project it is switched on in would use, else a neutral one
+async function testFolder(doc: IntegrationDoc) {
+    const [path] = (await WorkspaceModel.distinct("path", { integrations: String(doc._id) })) as string[];
+    const ok = path && (await stat(path).then((s) => s.isDirectory(), () => false));
+    return ok ? path : neutralFolder();
+}
+
+// Tests one server with the stored sign-in; a remote server's result is kept for needsAuth. A server that
+// failed says why (the end of its own error output), with its values masked.
+async function testRemote(doc: IntegrationDoc, server: string, run0: RunIntegration) {
+    const run = pinned(run0, fromCatalog(doc, server));
     const r = await withSignIn(doc, server, run);
-    const result =
+    const cwd = await testFolder(doc);
+    let result =
         "run" in r
-            ? await getAdapter("claude").test(r.run)
+            ? await getAdapter("claude").test(r.run, cwd)
             : { ok: false, status: "needs-auth", error: "The stored sign-in can't be used. Sign in again." };
+    if (!result.ok && "run" in r) {
+        const why = await whyItFailed(r.run.config, cwd);
+        const bearer = r.run.config.kind === "stdio" || r.run.config.kind === "plugin" ? [] : [(r.run.config.headers ?? {}).Authorization ?? ""].map((v) => v.replace(/^Bearer /, ""));
+        result = { ...result, error: mask([result.error, why && `Its output ended with:\n${why}`].filter(Boolean).join("\n"), r.run.config, bearer).slice(0, 900) };
+    }
     if (run.config.kind === "http" || run.config.kind === "sse") lastTest.set(testKey(String(doc._id), server), result);
     return result;
 }

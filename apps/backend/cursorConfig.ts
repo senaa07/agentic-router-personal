@@ -218,7 +218,7 @@ async function splice(text: string | null, ws: CursorWorkspace, want: Map<string
         const was = ws.cursorServers.includes(n) && Object.hasOwn(state.hashes, n);
         const next = want.get(n);
         const kept = state.envKept.some((f) => serverOf(f) === n); // the user changed it earlier
-        const owned = !!m && (await isOurs(n, cur, was ? state.hashes[n]! : kept ? [] : null, dir));
+        const owned = !!m && (await isOurs(n, cur, was ? state.hashes[n]! : kept ? [] : null, dir, next?.entry.envFile !== undefined));
         if (m && !owned && (was || kept)) {
             if (was) problems.push({ server: n, text: "You changed its entry in .cursor/mcp.json, so the app no longer manages it." });
             for (const f of next?.files ?? []) if (isObject(cur) && cur[f.field] === next!.entry[f.field]) keepEnv.push(f.name); // files it still points to stay up to date
@@ -335,20 +335,21 @@ async function saveDir(dir: string, files: Record<string, string>, prune: boolea
 // Is this entry the app's? With a record for this project (`record`), only if it is exactly what the app wrote. Without one:
 // our launcher form with no other field (nobody else writes that), or what another project's record says the app wrote if
 // that project is gone from its path, so it was moved here. A path that still exists means a copy, or the user's own entry.
-async function isOurs(name: string, entry: unknown, record: string[] | null, dir: string): Promise<boolean> {
+async function isOurs(name: string, entry: unknown, record: string[] | null, dir: string, wantsEnv = false): Promise<boolean> {
     const hash = hashOf(entry);
     if (record) return record.includes(hash);
     const root = dirname(dir);
     if (isObject(entry) && typeof entry.command === "string") {
         const at = join(root, basename(dirname(entry.command)), name);
         const { command, envFile, ...more } = entry;
-        return command === `${at}.sh` && (envFile === undefined || envFile === `${at}.env`) && !Object.keys(more).length;
+        return command === `${at}.sh` && (wantsEnv ? envFile === `${at}.env` : envFile === undefined || envFile === `${at}.env`) && !Object.keys(more).length;
     }
     for (const d of await readdir(root, { withFileTypes: true }).catch((e) => (noEntry(e) ? [] : Promise.reject(e)))) {
         if (!d.isDirectory() || d.name === basename(dir)) continue;
         const { hashes, paths = [] } = await stateOf(join(root, d.name), []);
         if (!Object.hasOwn(hashes, name) || !hashes[name]!.includes(hash)) continue;
-        const gone = await Promise.all(paths.map((p) => stat(p).then(() => false, noEntry)));
+        // Another project's folder may be on a slow or stuck disk: a late answer counts as "not gone"
+        const gone = await Promise.all(paths.map((p) => Promise.race([stat(p).then(() => false, noEntry), new Promise<boolean>((res) => setTimeout(() => res(false), 2_000).unref())])));
         if (gone.length && gone.every(Boolean)) return true;
     }
     return false;

@@ -88,7 +88,7 @@ export function usageOf(i: Integration): { Claude: Use[]; Codex: Use[] } {
     if (i.kind !== "plugin") {
         const hold = i.needsAuth ? "sign-in needed" : "";
         Claude.push({ ok: !hold, text: hold ? `not used: ${hold}` : i.trusted ? "used" : "used, asks before each tool" });
-        Codex.push({ ok: !hold && i.trusted, text: hold ? `not used: ${hold}` : i.trusted ? "used" : "not used: untrusted (it can't ask, so turn on the switch below)" });
+        Codex.push({ ok: !hold && i.trusted, text: hold ? `not used: ${hold}` : i.trusted ? "used" : "not used: untrusted (it can't ask, so turn on “Run its tools without asking” above)" });
         return { Claude, Codex };
     }
     const p = i.parts;
@@ -102,7 +102,7 @@ export function usageOf(i: Integration): { Claude: Use[]; Codex: Use[] } {
         if (hold) both({ ok: false, text: `MCP server ${s}: not used, ${hold}` });
         else {
             ready.push(s);
-            if (!i.trusted) Codex.push({ ok: false, text: `MCP server ${s}: not used, untrusted (it can't ask, so turn on the switch below)` });
+            if (!i.trusted) Codex.push({ ok: false, text: `MCP server ${s}: not used, untrusted (it can't ask, so turn on “Run its tools without asking” above)` });
         }
     }
     if (ready.length) {

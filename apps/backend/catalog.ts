@@ -59,10 +59,13 @@ export async function searchServers(search: string, cursor?: string): Promise<{ 
     const body = page.safeParse(await getJson(`${REGISTRY}/servers?${q}`, "The MCP registry"));
     if (!body.success) throw new Error("The MCP registry sent a response in an unexpected shape.");
     return {
-        items: withinBudget(parseEntries(body.data.servers, "registry").map(toCatalogServer)),
+        items: withinBudget(parseEntries(body.data.servers, "registry").map(toCatalogServer).map((s) => ({ ...s, description: cut(s.description) }))),
         next: body.data.metadata?.nextCursor || undefined,
     };
 }
+
+// Descriptions are the registries' own text: cut here, so a page can't be made large by them
+const cut = (s: string) => (s.length > 1_500 ? `${s.slice(0, 1_499)}…` : s);
 
 // A page may send the browser at most this much of the registries' own text; entries past it are listed but can't be installed from here
 const MAX_PAGE = 1_500_000;
@@ -181,7 +184,7 @@ export function searchPlugins(all: CatalogPlugin[], search: string): Marketplace
         .filter((p) => !q || [p.name, p.description, p.category].some((t) => t?.toLowerCase().includes(q)))
         .map((p) => ({
             name: p.name,
-            description: p.description ?? "",
+            description: cut(p.description ?? ""),
             category: p.category || undefined,
             homepage: p.homepage?.startsWith("https://") ? p.homepage : undefined,
             author: typeof p.author === "string" ? p.author : p.author?.name || undefined,

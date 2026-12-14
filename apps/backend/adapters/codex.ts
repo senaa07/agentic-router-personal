@@ -534,8 +534,7 @@ export const codexAdapter: AgentAdapter = {
                     killCodexTree(ctx.cwd)
                         .catch((e) =>
                             console.error(
-                                "Couldn't kill Codex's processes:",
-                                e,
+                                `Couldn't kill Codex's processes: ${errorKind(e)}`,
                             ),
                         )
                         .finally(() => sdkAbort.abort());
@@ -573,7 +572,7 @@ export const codexAdapter: AgentAdapter = {
             }
         } catch (e) {
             if (ctx.signal.aborted) return { type: "stopped", message: "" };
-            console.error("Codex run failed:", e);
+            console.error(`Codex run failed: ${errorKind(e)}`);
             const reason = (e instanceof Error ? e.message : String(e)).split(
                 "\n",
             )[0];

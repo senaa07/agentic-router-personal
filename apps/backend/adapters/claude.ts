@@ -12,6 +12,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ModelOption, Todo, Usage } from "commons/types";
 import { getApiKey } from "../settings";
+import { errorKind } from "../shared";
 import type {
     AgentAdapter,
     RunIntegration,
@@ -299,7 +300,7 @@ export const claudeAdapter: AgentAdapter = {
             .sort((a, b) => a.name.localeCompare(b.name));
     },
 
-    async test(integration) {
+    async test(integration, cwd) {
         const c = integration.config;
         if (c.kind === "plugin") {
             // A plugin is a folder with .claude-plugin/plugin.json
@@ -321,7 +322,7 @@ export const claudeAdapter: AgentAdapter = {
         }
         // Start just this server and ask the SDK how it went
         const status = await withIdleQuery(
-            { mcpServers: toSdkOptions([integration]).mcpServers },
+            { mcpServers: toSdkOptions([integration]).mcpServers, ...(cwd && { cwd }) },
             async (q) => {
                 for (let i = 0; i < 30; i++) {
                     const s = (await q.mcpServerStatus()).find(
@@ -659,7 +660,7 @@ export const claudeAdapter: AgentAdapter = {
         } catch (e) {
             // An interrupted/aborted run makes the SDK throw: that's the user's stop, not a crash
             if (ctx.signal.aborted) return stopped;
-            console.error("Claude run failed:", e);
+            console.error(`Claude run failed: ${errorKind(e)}`);
             // First line only; the full error (often with a stack dump) is in the server log
             const reason = (e instanceof Error ? e.message : String(e)).split(
                 "\n",
