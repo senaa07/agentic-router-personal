@@ -37,10 +37,11 @@ Hooks and language servers run code on your computer without asking, whatever th
 
 ## Cursor
 
-Servers that are on in a project are written to `.cursor/mcp.json` in its folder. The app only changes its own entries. If you edit one of them, it is yours from then on. Undo and redo leave this file alone.
+Servers that are on in a project are written to `.cursor/mcp.json` in its folder. The app only changes its own entries. If you edit one of them, it is yours from then on. Changes to this file don't show in a task's list of changed files, and undo doesn't revert them.
 
 - There are no keys in the file. Where Cursor needs one, the file names an environment variable, and the app shows which one to set.
 - **Don't commit `.cursor/mcp.json`.** It points to files on your computer that others don't have.
+- On Windows, servers that are started on this computer aren't written to Cursor.
 
 ## Sign-in
 
@@ -60,6 +61,8 @@ For marketplace servers started with `npx`, npm reads your `~/.npmrc`, but not n
 
 **Keys are stored unencrypted on this computer**, in the database and in Cursor's start scripts and env files (only your user can read those files). Don't share or commit `.AgenticRouter`.
 
+While Codex runs, the environment values (often keys) of servers started on this computer are visible in this computer's process list.
+
 ## Coming from an older version
 
 At the first start:
@@ -67,3 +70,6 @@ At the first start:
 - Integrations move from sessions to projects. What was on in any session of a project is now on for the whole project.
 - Plugins you added by folder are copied into the app. Later changes in your folder don't reach the copy: uninstall the plugin and add it again.
 - If a plugin's folder is gone, the app says so on its card and works without it.
+- Every project that has MCP servers switched on gets a `.cursor/mcp.json`.
+
+If you go back to the old version, nothing is lost from the list, but everything is switched off, and plugins are without their MCP servers.

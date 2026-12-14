@@ -69,9 +69,25 @@ function container(c: Stdio, env: Record<string, string | undefined>) {
     return { args: [...c.args.slice(0, at + 1), "--name", name, "--cidfile", idFile, ...c.args.slice(at + 1)], remove };
 }
 
+// Ends a process group. First SIGTERM and up to 1.5 s: npm then removes its lock and a half-done install. Killed at once,
+// it would leave both in the cache it shares with the agents, and the next start would fail.
+async function endGroup(pid: number) {
+    const send = (signal: NodeJS.Signals | 0) => {
+        try {
+            return process.kill(-pid, signal);
+        } catch {
+            return false; // the whole group has ended
+        }
+    };
+    for (const [signal, ms] of [["SIGTERM", 1_500], ["SIGKILL", 500]] as const) {
+        if (!send(signal)) return;
+        for (const end = Date.now() + ms; send(0) && Date.now() < end; ) await wait(25);
+    }
+}
+
 // Starts a stdio server once, the way a run does (same command, environment and folder), connects and lists its tools.
-// If that fails, the end of its own error output says why, masked. It is its own process group, killed as a whole at the
-// end or at the limit, and no stream is waited for after that.
+// If that fails, the end of its own error output says why, masked. It is its own process group, ended as a whole after
+// the test or at the limit, and no stream is waited for after that.
 export async function testStdio(c0: Stdio, cwd: string, typed: string[], ms = 30_000): Promise<TestResult> {
     const c = { ...c0, args: c0.args ?? [] }; // records saved before the schema may have none
     const env = { ...process.env, ...(c.env ?? {}) };
@@ -111,7 +127,7 @@ export async function testStdio(c0: Stdio, cwd: string, typed: string[], ms = 30
     proc.once("error", (e: NodeJS.ErrnoException) => end(e.code === "ENOENT" ? `Command not found: ${c.command}` : `It couldn't be started (${e.code ?? "error"}).`));
     // What it wrote last may still be on its way, but a child of it can hold the stream open
     proc.once("exit", (code, signal) => void Promise.race([closed, wait(500)]).then(() => end(`It stopped with ${signal ? `signal ${signal}` : `exit code ${code}`}.`)));
-    const timer = setTimeout(() => end(`It didn't answer within ${Math.round(ms / 1000)} seconds.`), ms);
+    const timer = setTimeout(() => end(`It didn't answer within ${Math.round(ms / 1000)} seconds. A first start may still be downloading: try again.`), ms);
     try {
         const client = new Client({ name: "agenticrouter", version: "1.0.0" });
         await client.connect(transport, { timeout: ms * 2 });
@@ -125,11 +141,8 @@ export async function testStdio(c0: Stdio, cwd: string, typed: string[], ms = 30
         return { ok: false, status: "failed", error: [ended || "It answered with an error.", why].filter(Boolean).join("\n") };
     } finally {
         clearTimeout(timer);
-        try {
-            if (proc.pid) process.kill(-proc.pid, "SIGKILL");
-        } catch {
-            // the whole group has ended already
-        }
+        proc.stdin.end();
+        if (proc.pid) await endGroup(proc.pid);
         for (const s of [proc.stdin, proc.stdout, proc.stderr]) s.destroy();
         await box.remove().catch((e) => console.error(`The container of a test couldn't be removed: ${(e as Error).name}`));
     }
