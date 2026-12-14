@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { AddMessageSchema, continuable, isConfirmed, parseSlash, readOnlyCommand, resolveCommand, type Task } from "commons/types";
 import { createPolicy } from "../src/adapters/policy";
 import { gitRunsPrograms, isGitRead } from "../src/adapters/gitRead";
-import { claudeAdapter } from "../src/adapters/claude";
+import { claudeAdapter, commandInfo } from "../src/adapters/claude";
 
-const claude = { id: "claude", map: claudeAdapter.commands, live: ["deploy"] };
-const codex = { id: "codex", map: {}, live: ["skill-a"] };
+const claude = { id: "claude", map: claudeAdapter.commands, live: [{ name: "deploy" }, { name: "simplify" }, { name: "context", aliases: ["ctx"] }] };
+const codex = { id: "codex", map: {}, live: [{ name: "skill-a" }] };
 
 test("resolveCommand: command, mode, prompt, refused, unknown", () => {
     expect(resolveCommand(claude, "code-review", "auth")).toMatchObject({ route: "command", send: "/code-review auth" });
@@ -16,13 +16,21 @@ test("resolveCommand: command, mode, prompt, refused, unknown", () => {
     expect(resolveCommand(claude, "plan", "add median")).toMatchObject({ route: "mode", send: "add median" }); // the task as typed
     expect(resolveCommand(claude, "deploy", "now")).toMatchObject({ route: "command", send: "/deploy now" }); // the live list
     expect(resolveCommand(claude, "security-review", "")).toMatchObject({ route: "prompt" }); // not listed: the central text
-    expect(resolveCommand({ ...claude, live: ["security-review"] }, "security-review", "")).toMatchObject({ route: "command" }); // listed: the provider's own
+    expect(resolveCommand({ ...claude, live: [{ name: "security-review" }] }, "security-review", "")).toMatchObject({ route: "command" }); // listed: the provider's own
     expect(resolveCommand(codex, "code-review", "")).toMatchObject({ route: "prompt" });
     expect(resolveCommand(codex, "code-review", "")!.send).toContain("git");
     expect(resolveCommand(codex, "plan", "x")!.send).toContain("Task: x");
     expect(resolveCommand(codex, "skill-a", "x")).toMatchObject({ route: "command" });
     for (const n of ["clear", "model", "mcp", "__internal", "workflow-launch-exec"]) expect(resolveCommand(claude, n, "")).toMatchObject({ route: "refused" });
     expect(resolveCommand(claude, "nope", "x")).toBeNull();
+    // names in lower case, aliases, prototype names, and text that can't be taken for a command
+    expect(resolveCommand(claude, "Code-Review", "")).toMatchObject({ route: "command", name: "code-review" });
+    expect(resolveCommand(claude, "CTX", "")).toMatchObject({ route: "command", name: "context", send: "/context" });
+    expect(resolveCommand(claude, "simplify", "")).toMatchObject({ route: "command" });
+    for (const n of ["constructor", "__proto__", "toString", "hasOwnProperty"]) expect(resolveCommand(claude, n, "")).toSatisfy((r: any) => r === null || r.route === "refused");
+    for (const n of ["settings", "new", "allowed-tools", "Settings"]) expect(resolveCommand(claude, n, "")).toMatchObject({ route: "refused" });
+    expect(resolveCommand({ ...claude, live: [{ name: "config", aliases: ["prefs"] }] }, "prefs", "")).toMatchObject({ route: "refused" }); // an alias of a refused command
+    expect(resolveCommand(claude, "plan", "/etc/hosts is odd")!.send.startsWith("/")).toBe(false);
     // known on another provider: its description and the user's text
     expect(resolveCommand({ ...codex, others: [{ name: "deploy", description: "Ship it" }] }, "deploy", "now")).toMatchObject({ route: "prompt", send: "Ship it\n\nnow" });
 });
@@ -45,8 +53,8 @@ test("confirmed only with the provider's own signal", () => {
     expect(isConfirmed("claude", "plan", "mode", "permissionMode plan")).toBe(true);
     expect(isConfirmed("codex", "plan", "mode", "permissionMode plan")).toBe(false);
     expect(isConfirmed("codex", "code-review", "command", "exitedReviewMode")).toBe(true);
-    expect(isConfirmed("claude", "init", "prompt", "prompt")).toBe(true);
-    expect(isConfirmed("claude", "init", "prompt")).toBe(false);
+    expect(isConfirmed("claude", "init", "prompt")).toBeUndefined(); // a prompt has nothing to confirm
+    expect(isConfirmed("codex", "plan", "prompt", "prompt")).toBeUndefined();
 });
 
 test("tasks and messages from before still work", () => {
@@ -110,4 +118,10 @@ test("plan mode reads and writes the plan folder's .md files, nothing else in it
     expect((await edit(join(plans, "calm-fox.md"))).decision).toBe("allow");
     for (const p of [join(plans, "link.md"), join(plans, "deep", "x.md"), join(plans, "x.txt"), join(home, "other.md"), join(plans, "..", "settings.md")]) expect([p, (await edit(p)).decision]).toEqual([p, "deny"]);
     await rm(home, { recursive: true, force: true });
+});
+
+test("Claude's own commands keep their mark, hint and aliases; skills stay plain", () => {
+    expect(commandInfo({ name: "context", description: "d", argumentHint: "", aliases: [], builtin: true })).toEqual({ name: "context", description: "d", builtin: true });
+    expect(commandInfo({ name: "usage", description: "d", argumentHint: "<x>", aliases: ["cost"], builtin: true })).toEqual({ name: "usage", description: "d", builtin: true, argumentHint: "<x>", aliases: ["cost"] });
+    expect(commandInfo({ name: "my-skill", description: "d", argumentHint: "" })).toEqual({ name: "my-skill", description: "d" }); // a skill: the picker shows it
 });

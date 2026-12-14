@@ -1,3 +1,4 @@
 import { join } from "node:path";
 
-export const ROOT = join(import.meta.dir, "../../../../.AgenticRouter");
+// AGENTICROUTER_ROOT: where tests keep the app's data
+export const ROOT = process.env.AGENTICROUTER_ROOT ?? join(import.meta.dir, "../../../../.AgenticRouter");

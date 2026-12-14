@@ -253,7 +253,8 @@ export type MarketplacePlugin = {
     unsupported?: string;
 };
 
-export type SkillInfo = { name: string; description: string };
+// builtin, argumentHint, aliases: the provider's own commands (Claude's), for the menu and for resolving; the skills picker shows only what is not builtin
+export type SkillInfo = { name: string; description: string; builtin?: boolean; argumentHint?: string; aliases?: string[] };
 
 // An MCP server or plugin, as the browser sees it. Env and header values are never
 // sent (they're usually API keys); only their names are.
@@ -390,7 +391,7 @@ export type ClientSettings = {
 };
 
 // What a command really did: the route taken, what was sent (cut at 200 characters) and whether the provider's own signal was seen
-export type CommandRecord = { name: string; provider: AgentId; route: "command" | "mode" | "prompt"; sent: string; confirmed: boolean; proof?: string };
+export type CommandRecord = { name: string; provider: AgentId; route: "command" | "mode" | "prompt"; sent: string; confirmed?: boolean; proof?: string }; // confirmed: not set for a prompt, which has nothing to confirm
 export type Todo = { text: string; done: boolean };
 export type FileChange = { path: string; added: number; removed: number };
 export type Task = {

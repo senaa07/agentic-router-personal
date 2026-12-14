@@ -9,6 +9,8 @@ import { getAdapter, realPath, requireAvailable, unsafeWorkspace, type EditMode 
 import { getSettings } from "../settings/settings";
 import type { Client } from "../../lib/client";
 import { startTask } from "./tasks";
+import { compactThread } from "./compact";
+import { dirsFor } from "../memory/store";
 import { argOf, chainOf, firstLine, logCommand, originalPrompt, resolveFor, savePlan } from "./commands";
 import { contextFor, markDelivered, threadCost } from "./context";
 import { runAgent } from "./runAgent";
@@ -77,6 +79,11 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
         if (busyWorkspaces.has(String(workspace._id))) {
             return refuse("This project is busy (an undo or an integration change is in progress). Try again in a moment.");
         }
+        // A typed /compact has a flow of its own (it is no task)
+        const typed = parseSlash(data.message);
+        if (!data.continues && (data.command ?? typed?.name)?.toLowerCase() === "compact") {
+            return { type: "notice", payload: { sessionId: data.sessionId, title: "Compact", text: await compactThread(data.sessionId, controller.signal, typed?.name.toLowerCase() === "compact" ? typed.arg : "") } };
+        }
         // The server decides what can be continued, not the browser
         const tasks = session.tasks as Task[];
         const continued = data.continues ? tasks.find((t) => t.n === data.continues) : undefined;
@@ -88,7 +95,6 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             return refuse("That task can't be continued with a different command.");
         }
         // A slash command typed without `command` (an older tab) is resolved here too: one place decides
-        const typed = parseSlash(data.message);
         const asked = continued ? continued.command : (data.command ?? (typed && !APP_COMMANDS.includes(typed.name) ? typed.name : undefined));
         // Without this agents fail with misleading errors (Claude: "binary failed to launch (ENOENT)")
         const folder = await stat(workspace.path).catch(() => null);
@@ -111,7 +117,10 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
         const args = asked ? argOf(original?.prompt ?? data.message, asked) : "";
         // Known nowhere: no command, the text goes as typed
         const resolved = asked ? await resolveFor(adapter, workspace.path, integrations, asked, args) : null;
-        if (resolved?.route === "refused") return refuse(`/${resolved.name} isn't run here. ${resolved.hint}`);
+        if (resolved?.route === "refused") {
+            await logCommand(dirsFor({ id: String(workspace._id), name: workspace.name }, data.sessionId).session, { provider: agent, name: resolved.name, route: "refused", sent: "", files: [] });
+            return refuse(`/${resolved.name} isn't run here. ${resolved.hint}`);
+        }
         const command = resolved?.name;
         // The server decides: whatever mode the browser sent, a plan or a review never edits
         const readOnly = !!resolved && readOnlyCommand(resolved.name, resolved.args);
@@ -120,12 +129,9 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
         }
         const mode: EditMode = readOnly ? "plan" : (data.mode ?? "default");
         if (command === "plan" && !args) throw new Error("Give the plan a task: /plan <task>");
-        let commandPrompt = resolved?.send;
-        if (commandPrompt && continued) {
-            // what the user added to the continuation, besides the default "Continue"
-            const added = [...original!.added, data.message === "Continue" ? "" : data.message].filter(Boolean);
-            commandPrompt += added.map((text) => `\n\nThe user added: ${text}`).join("");
-        }
+        // What the user added to a continuation, besides the default "Continue": it goes with the command on every route
+        const extra = continued ? [...original!.added, data.message === "Continue" ? "" : data.message].filter(Boolean).map((text) => `\n\nThe user added: ${text}`).join("") : "";
+        const commandPrompt = resolved && resolved.send + extra;
         const signInNote = adapter.capabilities.integrations ? skippedNote(skipped) : "";
         // The reply shows the note; the plan file and the task's reason and checkpoint don't hold it
         const bare = (text: string) => (signInNote && text.startsWith(signInNote) ? text.slice(signInNote.length) : text);
@@ -192,8 +198,11 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
 
         let reply: Message;
         let note: string | undefined;
-        const adapterStarted: { value: boolean; thread?: string; total?: number; proof?: string; route?: "prompt" } = { value: false };
+        const adapterStarted: { value: boolean; thread?: string; total?: number; proof?: string; route?: "prompt"; delivered?: boolean } = { value: false };
         let planned: string | undefined;
+        // The review result the context of this run carries (contextFor adds it); only a run that carried it clears it
+        const review = (session.pendingReview ?? {}) as { agent?: string; text?: string };
+        const carriedReview = review.agent === agent && typeof review.text === "string" ? review.text : undefined;
         try {
             // Built from the session as it was before this message's task was added
             const memoryDir = await realPath(run.dirs.memory);
@@ -249,7 +258,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                     started: adapterStarted,
                     // /plan records the plan and stops; a review has no plan to keep
                     onPlan: command === "plan" ? (plan) => void (planned = plan.trim() || planned) : readOnly ? () => {} : undefined,
-                    command: resolved && (resolved.route === "command" || resolved.route === "mode") ? { name: resolved.name, args: resolved.args, route: resolved.route, fallback: FALLBACKS[resolved.name]?.(resolved.args) ?? resolved.send } : undefined,
+                    command: resolved && (resolved.route === "command" || resolved.route === "mode") ? { name: resolved.name, args: resolved.args, route: resolved.route, extra, fallback: (Object.hasOwn(FALLBACKS, resolved.name) ? FALLBACKS[resolved.name]!(resolved.args) : resolved.send) + extra } : undefined,
                     review: command === "code-review" && readOnly,
                 },
                 controller,
@@ -260,15 +269,15 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                 // The provider couldn't run its own command: the prompt ran instead, and the record says so
                 const fellBack = adapterStarted.route === "prompt" && resolved.route !== "prompt";
                 const route: CommandRecord["route"] = fellBack ? "prompt" : (resolved.route as CommandRecord["route"]);
-                const sent = fellBack ? (FALLBACKS[resolved.name]?.(resolved.args) ?? resolved.send) : resolved.send;
+                const sent = fellBack ? (Object.hasOwn(FALLBACKS, resolved.name) ? FALLBACKS[resolved.name]!(resolved.args) : resolved.send) : resolved.send;
                 // The proof is the provider's own signal; a prompt only proves it was sent
                 const ok = reply.payload.type === "result";
-                const proof = route === "prompt" ? (adapterStarted.value && ok ? "prompt" : undefined) : adapterStarted.proof;
+                const proof = route === "prompt" ? undefined : adapterStarted.proof;
                 const confirmed = isConfirmed(agent, resolved.name, route, proof);
-                // A plan or review that changed files says so
-                const files = readOnly ? await run.changed().catch((e) => (console.error(`Couldn't compare the project's files: ${errorKind(e)}`), [] as string[])) : [];
-                if (files.length) reply = { ...reply, payload: { ...reply.payload, message: `${reply.payload.message}\n\nFiles changed while this ran: ${files.slice(0, 20).join(", ")}${files.length > 20 ? ` and ${files.length - 20} more` : ""}` } };
-                const record: CommandRecord = { name: resolved.name, provider: agent, route, sent: sent.slice(0, 200), confirmed, ...(proof && { proof }) };
+                // From the project's snapshots, so a write by a shell command counts too. A plan or review that changed files says so
+                const files = await run.changed().catch((e) => (console.error(`Couldn't compare the project's files: ${errorKind(e)}`), [] as string[]));
+                if (readOnly && files.length) reply = { ...reply, payload: { ...reply.payload, message: `${reply.payload.message}\n\nFiles changed while this ran: ${files.slice(0, 20).join(", ")}${files.length > 20 ? ` and ${files.length - 20} more` : ""}` } };
+                const record: CommandRecord = { name: resolved.name, provider: agent, route, sent: sent.slice(0, 200), ...(confirmed !== undefined && { confirmed }), ...(proof && { proof }) };
                 await SessionModel.updateOne({ _id: data.sessionId, "tasks.n": run.n }, { $set: { "tasks.$.commandRun": record } }).catch((e) => console.error(`Couldn't save the command record: ${errorKind(e)}`));
                 await logCommand(run.dirs.session, { provider: agent, name: resolved.name, route, sent, confirmed, files });
                 // Claude's review runs in a subagent: the main conversation doesn't know its result, so the next run is told (2,000 characters)
@@ -308,8 +317,9 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             console.error(`Couldn't finish the task: ${errorKind(e)}`);
         }
         // Delivered: the adapter really ran and ended with a result or a stop
-        if (adapterStarted.value && "type" in reply.payload && reply.payload.type !== "error") {
-            await markDelivered(data.sessionId, agent, run.n, note).catch((e) => console.error(`Couldn't record what the agent was told: ${errorKind(e)}`));
+        // An adapter that couldn't hand over the context (Codex's own review and compact) says so: nothing counts as told
+        if (adapterStarted.value && adapterStarted.delivered !== false && "type" in reply.payload && reply.payload.type !== "error") {
+            await markDelivered(data.sessionId, agent, run.n, note, carriedReview).catch((e) => console.error(`Couldn't record what the agent was told: ${errorKind(e)}`));
         }
         // matchedCount is 0 if the session was deleted mid-run; nothing to save then
         await SessionModel.updateOne(

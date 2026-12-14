@@ -10,9 +10,10 @@ const plainRecord = (v: unknown): Record<string, unknown> => (v && typeof v === 
 
 // Records that this provider got the handoff (up to task n) and the undo note. Each write is one atomic update.
 // The note goes away once every provider with a thread has had it; the exact-text condition keeps a newer note.
-export async function markDelivered(sessionId: string, agent: AgentId, n: number, note?: string) {
+export async function markDelivered(sessionId: string, agent: AgentId, n: number, note?: string, review?: string) {
     await SessionModel.updateOne({ _id: sessionId }, { $set: { [`seen.${agent}`]: n }, $pull: { compacted: agent } });
-    await SessionModel.updateOne({ _id: sessionId, "pendingReview.agent": agent }, { $unset: { pendingReview: "" } });
+    // Only the review result this run's context carried; a newer one stays
+    if (review) await SessionModel.updateOne({ _id: sessionId, "pendingReview.agent": agent, "pendingReview.text": review }, { $unset: { pendingReview: "" } });
     if (!note) return;
     await SessionModel.updateOne({ _id: sessionId, pendingNote: note }, { $addToSet: { noteSeenBy: agent } });
     const session = await SessionModel.findById(sessionId).select("threads");

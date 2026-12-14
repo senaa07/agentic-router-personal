@@ -53,7 +53,7 @@ Owner's decisions: the provider's own command if it exists; else its mode or swi
 - Same sandbox, model, MCP servers, plugins and environment as a normal run; approval policy `never`; every request from the server is refused.
 - Its items are translated to the SDK's shapes, so the adapter's existing item handling is reused.
 - `/code-review` without text: `uncommittedChanges`; `base <branch>` and `commit <sha>`: those targets; other text: `custom` with the user's text.
-- Never `account/login/start`: it would replace the user's own login.
+- API key: the app server ignores `CODEX_API_KEY` and `OPENAI_API_KEY` (tested). With a key from Settings it starts with `-c cli_auth_credentials_store="ephemeral"` and gets `account/login/start { type: "apiKey" }` after `initialize`: the key stays in memory, no `auth.json` is written, and it is never in arguments or logs. Without a key `account/login/start` is never called, so the user's own login is untouched.
 - A missing method, or a server that doesn't start: the prompt route, recorded as such.
 
 ### Compact

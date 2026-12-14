@@ -29,13 +29,17 @@ export const APP_COMMANDS = ["stop", "continue", "undo", "redo", "switch", "stat
 // Not run: the app has its own control, or they would change the provider's setup past the approval cards
 const REFUSED_HINTS: Record<string, string> = {
     clear: "Start a new session instead.",
+    new: "Start a new session instead.",
+    reset: "Start a new session instead.",
     model: "Pick the model next to the message box.",
     config: "Use Settings.",
+    settings: "Use Settings.",
     mcp: "Use Integrations.",
     resume: "Pick the session in the sidebar.",
     login: "Use Settings > Providers.",
     logout: "Use Settings > Providers.",
     permissions: "Use the edit mode next to the message box.",
+    "allowed-tools": "Use the edit mode next to the message box.",
     hooks: "Hooks are not changed from here.",
     "auto-mode-setup": "This changes the provider's setup, so it isn't run here.",
     import: "This changes the provider's setup, so it isn't run here.",
@@ -43,7 +47,7 @@ const REFUSED_HINTS: Record<string, string> = {
     heapdump: "This isn't run from here.",
     "workflow-launch-exec": "This isn't run from here.",
 };
-export const refusedHint = (name: string): string | undefined => (name.startsWith("__") ? "Names starting with __ are internal." : REFUSED_HINTS[name]);
+export const refusedHint = (name: string): string | undefined => (name.startsWith("__") ? "Names starting with __ are internal." : Object.hasOwn(REFUSED_HINTS, name.toLowerCase()) ? REFUSED_HINTS[name.toLowerCase()] : undefined);
 
 // What the agent is told when the provider has neither the command nor a mode for it
 export const FALLBACKS: Record<string, (args: string) => string> = {
@@ -63,33 +67,42 @@ export function parseSlash(text: string): { name: string; arg: string } | null {
 export type CommandRoute = "command" | "mode" | "prompt" | "refused";
 export type ProviderCommands = {
     id: string;
-    live: string[]; // the names the provider lists right now
+    live: { name: string; aliases?: string[] }[]; // what the provider lists right now, with the names that also reach each
     map: Record<string, "command" | "mode">; // the adapter's own map: command -> how it runs it
     others?: { name: string; description: string }[]; // what another provider lists
 };
 // send: the text for the agent (route "prompt" and "mode": what it is told; "command": the command as typed)
 export type Resolved = { name: string; args: string; route: CommandRoute; send: string; hint?: string };
 
-// null: known nowhere, so the text goes as typed
-export function resolveCommand(p: ProviderCommands, name: string, args: string): Resolved | null {
-    const hint = refusedHint(name);
+// A text the provider could take for a command of its own gets a line break first
+const plain = (text: string) => (text.startsWith("/") ? "\n" + text : text);
+const has = (o: object, k: string) => Object.hasOwn(o, k);
+
+// null: known nowhere, so the text goes as typed. Names are compared in lower case; an alias resolves to its command.
+export function resolveCommand(p: ProviderCommands, typed: string, args: string): Resolved | null {
+    const lower = typed.toLowerCase();
+    const entry = p.live.find((c) => c.name.toLowerCase() === lower || c.aliases?.some((a) => a.toLowerCase() === lower));
+    const name = entry?.name ?? lower;
+    const key = name.toLowerCase();
+    const hint = refusedHint(lower) ?? refusedHint(key);
     if (hint) return { name, args, route: "refused", send: "", hint };
-    const how = p.map[name] ?? (p.live.includes(name) ? "command" : undefined);
+    const how = has(p.map, key) ? p.map[key] : entry ? "command" : undefined;
     if (how === "command") return { name, args, route: "command", send: `/${name}${args ? " " + args : ""}` };
-    if (how === "mode") return { name, args, route: "mode", send: args };
-    if (FALLBACKS[name]) return { name, args, route: "prompt", send: FALLBACKS[name](args) };
-    const other = p.others?.find((o) => o.name === name);
+    if (how === "mode") return { name, args, route: "mode", send: plain(args) };
+    if (has(FALLBACKS, key)) return { name, args, route: "prompt", send: FALLBACKS[key]!(args) };
+    const other = p.others?.find((o) => o.name.toLowerCase() === lower);
     return other ? { name, args, route: "prompt", send: `${other.description}${args ? `\n\n${args}` : ""}` } : null;
 }
 
 // The signal that proves the route ran. An adapter reports exactly this text; `confirmed` is true only with it.
 export function expectedProof(provider: string, name: string, route: CommandRoute): string | undefined {
-    if (route === "prompt") return "prompt"; // nothing to prove but that it was sent
+    if (route === "prompt") return undefined; // nothing to prove: it is only a prompt
     if (route === "mode") return provider === "codex" ? "plan item" : "permissionMode plan";
     if (provider === "codex") return name === "code-review" ? "exitedReviewMode" : name === "compact" ? "contextCompaction" : "accepted";
     return name === "compact" ? "compact_boundary" : "UserPromptExpansion";
 }
-export const isConfirmed = (provider: string, name: string, route: CommandRoute, proof?: string) => !!proof && proof === expectedProof(provider, name, route);
+// undefined for a prompt: there is no built-in command to confirm
+export const isConfirmed = (provider: string, name: string, route: CommandRoute, proof?: string): boolean | undefined => (route === "prompt" ? undefined : !!proof && proof === expectedProof(provider, name, route));
 
 // Reviews and plans change no files; --fix and --comment ask for changes, so a review with them runs in the session's mode
 export const readOnlyCommand = (name: string, args: string) => name === "plan" || (name === "code-review" && !/(^|\s)--(fix|comment)(\s|$)/.test(args));

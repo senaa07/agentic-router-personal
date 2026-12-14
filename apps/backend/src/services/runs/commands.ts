@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { AGENT_IDS, parseSlash, refusedHint, resolveCommand, type AgentId, type Message, type Resolved, type Task } from "commons/types";
 import { getAdapter, type AgentAdapter, type RunIntegration } from "../../adapters/index";
 import { errorKind } from "../../lib/errors";
+import { stamp } from "../memory/rules";
 import type { TaskRun } from "./tasks";
 import type { Client } from "../../lib/client";
 
@@ -35,7 +36,7 @@ export const argOf = (message: string, command: string) => {
 export async function resolveFor(adapter: AgentAdapter, cwd: string, integrations: RunIntegration[], name: string, args: string): Promise<Resolved | null> {
     const listed = (a: AgentAdapter) => a.listCommands(cwd, integrations).catch((e) => (console.error(`Couldn't list ${a.name}'s commands: ${errorKind(e)}`), []));
     // The live list is read only for a name the map and the refused list don't settle
-    const live = name in adapter.commands || refusedHint(name) ? [] : (await listed(adapter)).map((c) => c.name);
+    const live = Object.hasOwn(adapter.commands, name.toLowerCase()) || refusedHint(name) ? [] : await listed(adapter);
     const own = { id: adapter.id, map: adapter.commands, live };
     const found = resolveCommand(own, name, args);
     if (found) return found;
@@ -44,12 +45,13 @@ export async function resolveFor(adapter: AgentAdapter, cwd: string, integration
 }
 
 // One row per command in the session folder's commands.log.md; a failure to write is logged, never fatal
-export async function logCommand(sessionDir: string, row: { provider: string; name: string; route: string; sent: string; confirmed: boolean; files: string[] }) {
+export async function logCommand(sessionDir: string, row: { provider: string; name: string; route: string; sent: string; confirmed?: boolean; files: string[] }) {
     const file = join(sessionDir, "commands.log.md");
     const cell = (t: string) => t.replace(/\s+/g, " ").replace(/\|/g, "/").trim();
     try {
+        await mkdir(sessionDir, { recursive: true, mode: 0o700 });
         const head = (await Bun.file(file).exists()) ? "" : "| date | provider | command | route | sent | confirmed | files changed |\n|---|---|---|---|---|---|---|\n";
-        await appendFile(file, `${head}| ${new Date().toISOString()} | ${row.provider} | /${cell(row.name)} | ${row.route} | ${cell(row.sent).slice(0, 200)} | ${row.confirmed ? "yes" : "no"} | ${cell(row.files.join(", ")) || "none"} |\n`, { mode: 0o600 });
+        await appendFile(file, `${head}| ${stamp()} | ${row.provider} | /${cell(row.name)} | ${row.route} | ${cell(row.sent).slice(0, 200)} | ${row.route === "prompt" ? "no built-in command, sent as a prompt" : row.route === "refused" ? "refused" : row.confirmed ? "yes" : "no"} | ${cell(row.files.join(", ")) || "none"} |\n`, { mode: 0o600 });
     } catch (e) {
         console.error(`Couldn't write commands.log.md: ${errorKind(e)}`);
     }

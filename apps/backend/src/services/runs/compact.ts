@@ -6,7 +6,7 @@ import { logCommand } from "./commands";
 
 // /compact: the provider's own compact on the same thread. Returns the notice text.
 // A provider without one starts a fresh thread, as before. The caller holds the session (runningSessions).
-export async function compactThread(sessionId: string, signal: AbortSignal): Promise<string> {
+export async function compactThread(sessionId: string, signal: AbortSignal, args = ""): Promise<string> {
     const session = await SessionModel.findById(sessionId).select("workspace agent threads");
     const workspace = session && (await WorkspaceModel.findById(session.workspace));
     if (!session || !workspace) throw new Error("Session not found. It may have been deleted.");
@@ -22,8 +22,8 @@ export async function compactThread(sessionId: string, signal: AbortSignal): Pro
     await requireAvailable(agent);
     const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, sessionId);
     const result = await adapter.run({
-        prompt: "/compact",
-        command: { name: "compact", args: "", route: "command", fallback: "/compact" },
+        prompt: `/compact${args ? " " + args : ""}`,
+        command: { name: "compact", args, route: "command", extra: "", fallback: `/compact${args ? " " + args : ""}` },
         cwd: await realPath(workspace.path),
         resume: thread,
         mode: adapter.capabilities.modes.includes("default") ? "default" : "plan", // nothing runs, so the mode only has to be one it takes
@@ -38,8 +38,10 @@ export async function compactThread(sessionId: string, signal: AbortSignal): Pro
         onStep: async () => {},
         onTodos: () => {},
     });
-    const confirmed = result.type === "result" && isConfirmed(agent, "compact", "command", result.proof);
-    await logCommand(dirs.session, { provider: agent, name: "compact", route: "command", sent: "/compact", confirmed, files: [] });
+    const confirmed = result.type === "result" && !!isConfirmed(agent, "compact", "command", result.proof);
+    // The thread's total cost moved, so the next run's own cost stays its own
+    if (result.totalCostUsd) await SessionModel.updateOne({ _id: sessionId }, { $set: { [`costTotals.${agent}`]: result.totalCostUsd } });
+    await logCommand(dirs.session, { provider: agent, name: "compact", route: "command", sent: `/compact${args ? " " + args : ""}`, confirmed, files: [] });
     if (!confirmed) return `${adapter.name} did not compact the thread: ${result.message.trim() || (result.type === "stopped" ? "stopped" : "no sign that it ran")}`;
     // The rules and the memory were in the thread that is now a summary: the next message brings them again
     await SessionModel.updateOne({ _id: sessionId }, { $addToSet: { compacted: agent } });

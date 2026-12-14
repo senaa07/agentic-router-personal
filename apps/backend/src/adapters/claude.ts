@@ -11,7 +11,7 @@ import {
     type SDKResultMessage,
     type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { ModelOption, Todo, Usage } from "commons/types";
+import type { ModelOption, SkillInfo, Todo, Usage } from "commons/types";
 import { getApiKey } from "../services/settings/settings";
 import { errorKind } from "../lib/errors";
 import type {
@@ -220,6 +220,15 @@ function toStep(
     return step;
 }
 
+// One of Claude's commands as the app keeps it: its own ones are marked, with the argument hint and the other names
+export const commandInfo = ({ name, description, argumentHint, aliases, builtin }: { name: string; description: string; argumentHint?: string; aliases?: string[]; builtin?: boolean }): SkillInfo => ({
+    name,
+    description,
+    ...(builtin && { builtin }),
+    ...(argumentHint && { argumentHint }),
+    ...(aliases?.length && { aliases }),
+});
+
 // total_cost_usd is the running total of a resumed thread; a total below the earlier one means the count started again
 export const runCost = (total: number, before = 0) => (total >= before ? total - before : total);
 
@@ -299,15 +308,14 @@ export const claudeAdapter: AgentAdapter = {
         return modelsPromise;
     },
 
-    // Skills (not built-in commands) visible in this folder, incl. enabled plugins' skills
+    // Every command Claude lists in this folder, its own and skills (plugins' too); builtin says which. The skills picker leaves the builtin ones out
     async listCommands(cwd, integrations) {
         const commands = await withIdleQuery(
             { cwd, plugins: toSdkOptions(integrations).plugins },
             (q) => q.supportedCommands(),
         );
         return commands
-            .filter((c) => !c.builtin)
-            .map(({ name, description }) => ({ name, description }))
+            .map(commandInfo)
             .sort((a, b) => a.name.localeCompare(b.name));
     },
 
@@ -552,13 +560,14 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                         },
                     ],
                     // A different command than the one resolved is blocked; the right one is the proof
-                    ...(ctx.command?.route === "command" && {
+                    ...(ctx.command && {
                         UserPromptExpansion: [
                             {
                                 hooks: [
                                     async (input) => {
                                         if (input.hook_event_name !== "UserPromptExpansion") return {};
-                                        if (input.command_name !== ctx.command!.name)
+                                        // A mode's text is the user's own: it must not turn into a command
+                                        if (ctx.command!.route === "mode" || input.command_name.toLowerCase() !== ctx.command!.name.toLowerCase())
                                             return { decision: "block" as const, reason: `Expected /${ctx.command!.name}, not /${input.command_name}.` };
                                         found.proof = "UserPromptExpansion";
                                         return {};
@@ -613,7 +622,8 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                     if (!ctx.resume) ctx.onSession(event.session_id);
                     if (ctx.command?.route === "mode" && event.permissionMode === "plan") found.proof = "permissionMode plan";
                 } else if (event.type === "system" && event.subtype === "compact_boundary") {
-                    found.proof = "compact_boundary";
+                    // An automatic compact in another command's run proves nothing
+                    if (ctx.command?.name === "compact") found.proof = "compact_boundary";
                 } else if (
                     event.type === "stream_event" &&
                     !event.parent_tool_use_id // subagents' text isn't part of the reply

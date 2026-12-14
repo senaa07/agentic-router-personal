@@ -54,7 +54,7 @@ export async function runAgent(
         command?: RunContext["command"];
         review?: boolean; // a /code-review: git reads run in plan mode
         costBefore?: number; // the thread's running total cost before this run
-        started: { value: boolean; thread?: string; total?: number; proof?: string; route?: "prompt" }; // value: set when adapter.run was really called; thread: the id the adapter reported for a new thread; total: the thread's running total cost after the run
+        started: { value: boolean; thread?: string; total?: number; proof?: string; route?: "prompt"; delivered?: boolean }; // value: set when adapter.run was really called; thread: the id the adapter reported for a new thread; total: the thread's running total cost after the run
     },
     controller: AbortController,
 ): Promise<Message> {
@@ -113,6 +113,7 @@ export async function runAgent(
         opts.started.total = result.totalCostUsd;
         opts.started.proof = result.proof;
         opts.started.route = result.route;
+        opts.started.delivered = result.delivered;
     } catch (e) {
         // Adapters shouldn't throw; this keeps a buggy one from hanging the UI
         console.error(`${adapter.name} adapter threw: ${errorKind(e)}`);

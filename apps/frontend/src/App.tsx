@@ -105,7 +105,7 @@ import { Toaster, toast } from "sonner";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import "./index.css";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 
 export function App() {
     const { socket, status } = useSocket();
@@ -1257,7 +1257,9 @@ function SessionToolsDialog({
     const last = useRef(session);
     if (session) last.current = session;
     const shown = last.current;
-    const skills = shown ? skillLists[shown.id] : undefined;
+    const listed = shown ? skillLists[shown.id] : undefined;
+    // The list also holds the provider's own commands (for the / menu); the picker is for skills
+    const skills = useMemo(() => listed?.filter((s) => !s.builtin), [listed]);
 
     const [allSkills, setAllSkills] = useState(true);
     const [picked, setPicked] = useState<string[]>([]);
