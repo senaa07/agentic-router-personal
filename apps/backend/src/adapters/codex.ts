@@ -13,6 +13,7 @@ import type { ModelOption, SkillInfo, Usage } from "commons/types";
 import { codexPluginOverride, ensureCodexCopy } from "../services/marketplace/plugins/codexCopy";
 import { getApiKey } from "../services/settings/settings";
 import { isInside, realPath } from "./policy";
+import { replyText } from "./reply";
 import { errorKind } from "../lib/errors";
 import type { AgentAdapter, RunIntegration, RunResult } from "./types";
 
@@ -408,7 +409,7 @@ export const codexAdapter: AgentAdapter = {
         // new part is streamed
         const reported = new Set<string>(); // item ids already shown as tool use
         const sentLength = new Map<string, number>();
-        let finalText = "";
+        const reply = replyText([ctx.memoryDir, ctx.sessionDir]);
         let wrote = false;
         let usage: CodexUsage | null = null;
         let failure: string | undefined;
@@ -435,12 +436,14 @@ export const codexAdapter: AgentAdapter = {
                         wrote = true;
                     }
                     sentLength.set(item.id, item.text.length);
-                    if (phase === "completed") finalText = item.text; // the last one is the reply
+                    if (phase === "completed") reply.text(item.text);
                     break;
                 }
                 case "command_execution":
-                    if (phase === "started")
+                    if (phase === "started") {
                         ctx.onToolUse({ name: "Shell", file: item.command });
+                        reply.tool(item.command);
+                    }
                     if (phase === "completed")
                         await ctx.onStep({
                             name: "Shell",
@@ -455,6 +458,7 @@ export const codexAdapter: AgentAdapter = {
                     // Codex sends it on item.started and again on item.completed: report once
                     if (!reported.has(item.id)) {
                         reported.add(item.id);
+                        for (const change of item.changes) reply.tool(change.path);
                         for (const change of item.changes)
                             ctx.onToolUse({
                                 name:
@@ -489,6 +493,7 @@ export const codexAdapter: AgentAdapter = {
                         });
                     break;
                 case "mcp_tool_call":
+                    if (phase === "started") reply.tool();
                     if (phase === "started")
                         ctx.onToolUse({
                             name: `mcp__${item.server}__${item.tool}`,
@@ -501,6 +506,7 @@ export const codexAdapter: AgentAdapter = {
                         });
                     break;
                 case "web_search":
+                    if (phase === "started") reply.tool();
                     if (phase === "started")
                         ctx.onToolUse({ name: "WebSearch", file: item.query });
                     if (phase === "completed")
@@ -590,12 +596,12 @@ export const codexAdapter: AgentAdapter = {
             const extra = warnings.length ? `\n\n${warnings.at(-1)}` : "";
             return { type: "error", message: `${failure}${extra}`, usage: u };
         }
-        if (!finalText)
+        if (!reply.value())
             return {
                 type: "error",
                 message: warnings.at(-1) ?? "Codex finished without a reply.",
                 usage: u,
             };
-        return { type: "result", message: notes + finalText, usage: u };
+        return { type: "result", message: notes + reply.value(), usage: u };
     },
 };

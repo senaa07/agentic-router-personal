@@ -255,7 +255,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             if (adapterStarted.total !== undefined) await saveTotal(adapterStarted.total);
             if (command === "plan") reply = await savePlan(client, reply, planned, run, agent, signInNote);
             // The session still counts as running: the follow-up may take a while, and Stop ends it
-            if (rules) await verifyRules(adapter, run, reply, { agent, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before: rules.before, memoryDir, notesDir: rules.notesDir, readOnly: mode === "plan", costBefore: adapterStarted.total ?? costBefore, onTotal: saveTotal, maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined }, controller.signal);
+            if (rules) await verifyRules(adapter, run, reply, { agent, prompt: data.message, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before: rules.before, memoryDir, notesDir: rules.notesDir, readOnly: mode === "plan", costBefore: adapterStarted.total ?? costBefore, onTotal: saveTotal, maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined }, controller.signal);
         } catch (e) {
             // runAgent shouldn't throw; the task must still be closed if it does
             console.error(`runAgent failed: ${errorKind(e)}`);

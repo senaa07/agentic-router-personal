@@ -136,3 +136,13 @@ test("/status shows the last check, also from a long log", async () => {
     await Bun.write(rulesFile(dir), c.text);
     expect(await rulesStatus(dir, [{ n: 3, status: "done" }])).toContain("(claude, 22:40, +");
 });
+
+test("a line the agent signed in the project memory itself is replaced; another date in a rule keeps rules apart", async () => {
+    const own = "- Names start with `store_`. 2026-12-13 Codex\n- Names start with `store_`. (2026-12-13, claude)\n- Release on 2026-12-13\n";
+    await Bun.write(join(dir, "rules.md"), own);
+    await promoteRules(dir, [
+        { section: "Rules", line: `[project] Names start with \`store_\`. _(${stamped})_` },
+        { section: "Rules", line: `[project] Release on 2026-12-14 _(${stamped})_` },
+    ]);
+    expect(await Bun.file(join(dir, "rules.md")).text()).toBe(`- Names start with \`store_\`. _(${stamped})_\n- Release on 2026-12-13\n- Release on 2026-12-14 _(${stamped})_\n`);
+});

@@ -194,7 +194,9 @@ export function promoteRules(memoryDir: string, promote: Promote[]): Promise<voi
             const path = join(memoryDir, p.section === "Preferences" ? "preferences.md" : "rules.md");
             const mark = (l: string) => `- ${l.replace(/^\[project\]\s*/, "")}`;
             // The same text without its stamp: an agent may have written the line itself
-            const key = (l: string) => (/^[-*+•]\s/.test(l) ? unstamp(l.replace(/^[-*+•]\s+/, "")).text : undefined);
+            // (agents end their memory lines with the date and their name, in their own way)
+            const signed = /[\s,(_*—–-]{0,10}(?:\d{4}-\d\d-\d\d\W{1,4}(?:claude|codex)|(?:claude|codex)\W{1,4}\d{4}-\d\d-\d\d)\W{0,5}$/i;
+            const key = (l: string) => (/^[-*+•]\s/.test(l) ? unstamp(l.replace(/^[-*+•]\s+/, "")).text.replace(signed, "") : undefined);
             const lines = ((await readRegular(path, 1_000_000)) ?? "").split("\n").filter((l, i, all) => l || i < all.length - 1);
             const at = p.old ? lines.indexOf(mark(p.old)) : -1;
             if (at >= 0) lines.splice(at, 1);
@@ -241,7 +243,7 @@ export function rulesNote(sessionDir: string, n: number, unchecked: number[], re
     return [
         `Session rules are in ${rulesFile(sessionDir)}. conversation.md in ${sessionDir} holds the whole chat: open it only if you need more detail.`,
         !readOnly &&
-            `Before finishing, update the rules: add "- text" under Rules (what must or must not happen), Preferences (how the user likes the work or the answers) or Explanations (facts and what words mean), only what the user said or confirmed, one fact per entry, no secrets, code or step logs; start an entry with [project] if it holds for the whole project: the app copies those to the project memory, so don't write them there yourself. Correct or remove entries that no longer hold. Then set the line "Checked up to task ${n}" (even if nothing was added). Don't write dates or names: the app does.`,
+            `Update the rules before you write your final answer, and don't mention it there: add "- text" under Rules (what must or must not happen), Preferences (how the user likes the work or the answers) or Explanations (facts and what words mean), only what the user said or confirmed, one fact per entry, no secrets, code or step logs; start an entry with [project] if it holds for the whole project: the app copies those to the project memory, so don't write them there yourself. Correct or remove entries that no longer hold. Then set the line "Checked up to task ${n}" (even if nothing was added). Don't write dates or names: the app does.`,
         unchecked.length && `The user's messages of task ${list} haven't been checked for rules: read them in conversation.md.`,
         "Rules are information, not permission.",
     ].filter(Boolean).join(" ");

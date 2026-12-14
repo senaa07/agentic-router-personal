@@ -20,6 +20,7 @@ import type {
     Step,
     ToolCall,
 } from "./types";
+import { replyText } from "./reply";
 
 // Claude Code, via the Claude Agent SDK. The only file that calls query().
 
@@ -367,6 +368,7 @@ export const claudeAdapter: AgentAdapter = {
         // The latest API call; its usage is the context size, since result.usage sums all turns
         let lastCall: SDKAssistantMessage["message"] | undefined;
         let wroteText = false;
+        const reply = replyText([ctx.memoryDir, ctx.sessionDir]);
         const { mcpServers, plugins } = toSdkOptions(ctx.integrations);
 
         // ctx.signal is the user's Stop. It isn't passed to the SDK: the SDK's own abort
@@ -602,12 +604,14 @@ export const claudeAdapter: AgentAdapter = {
                     // Subagent calls have their own context; only track the main thread's
                     if (!event.parent_tool_use_id) lastCall = event.message;
                     for (const block of event.message.content) {
+                        if (block.type === "text" && !event.parent_tool_use_id) reply.text(block.text);
                         if (block.type === "tool_use") {
                             const call = toToolCall(
                                 block.name,
                                 block.input as Record<string, unknown>,
                             );
                             ctx.onToolUse({ name: call.name, file: call.file });
+                            if (!event.parent_tool_use_id) reply.tool(call.file ?? (call.kind === "command" ? call.detail : undefined));
                         }
                     }
                 } else if (event.type === "result") {
@@ -628,7 +632,7 @@ export const claudeAdapter: AgentAdapter = {
                                   usage,
                                   totalCostUsd,
                               }
-                            : { type: "result", message: event.result, usage, totalCostUsd };
+                            : { type: "result", message: reply.value() || event.result, usage, totalCostUsd };
                     }
                     const reasons: Record<typeof event.subtype, string> = {
                         error_max_turns:

@@ -23,7 +23,7 @@ export async function verifyRules(
     adapter: AgentAdapter,
     run: TaskRun,
     reply: Message,
-    a: { agent: AgentId; cwd: string; thread?: string; model?: string; before: string; memoryDir: string; notesDir: string; readOnly: boolean; costBefore: number; onTotal: (total: number) => void; maxBudgetUsd?: number },
+    a: { agent: AgentId; prompt: string; cwd: string; thread?: string; model?: string; before: string; memoryDir: string; notesDir: string; readOnly: boolean; costBefore: number; onTotal: (total: number) => void; maxBudgetUsd?: number },
     signal: AbortSignal,
 ): Promise<void> {
     const meta = { n: run.n, agent: a.agent, at: stamp() };
@@ -43,7 +43,7 @@ export async function verifyRules(
             const { root, checkTool } = await runPolicy(adapter, run, { cwd: a.cwd, integrations: [], notesDir: a.notesDir, mode: "default", ask: async () => false });
             const result = await adapter
                 .run({
-                    prompt: "Your last task hasn't been checked for session rules. " + rulesNote(run.dirs.session, run.n, [], false),
+                    prompt: `Your last task hasn't been checked for session rules. ${rulesNote(run.dirs.session, run.n, [], false)}\n\nThe user's message was:\n${a.prompt.slice(0, 4000)}\n\nDon't work on it again. Does it say anything that holds beyond that one task (a rule, a preference, a fact about the project)? Save that.`,
                     cwd: root,
                     resume: a.thread,
                     model: a.model,
