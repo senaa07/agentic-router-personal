@@ -1,6 +1,6 @@
 // Owns the files under .AgenticRouter/: step logs, readable checkpoints, session.md, and what an undo restores.
 // No database access here; callers pass in the tasks.
-import { mkdir, appendFile, readdir, lstat, copyFile, writeFile, open, constants } from "node:fs/promises";
+import { mkdir, appendFile, readdir, lstat, copyFile, writeFile, open, rename, rm, constants } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AgentId, Task, TaskStep } from "commons/types";
@@ -136,7 +136,31 @@ const soft = <T>(fallback: T, ...expected: string[]) => (e: unknown): T => {
     return fallback;
 };
 
+// A regular file read without following a symlink; null if it isn't one or doesn't exist. Reads at most cap + 1 characters' worth of bytes, so a caller can tell it was too big.
+export async function readRegular(path: string, cap: number): Promise<string | null> {
+    const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => null);
+    if (!fh) return null;
+    try {
+        if (!(await fh.stat()).isFile()) return null;
+        const buf = Buffer.alloc(cap + 1);
+        const { bytesRead } = await fh.read(buf, 0, cap + 1, 0);
+        return buf.subarray(0, bytesRead).toString("utf8");
+    } finally {
+        await fh.close();
+    }
+}
+
+// Private (0600) file, replaced in one step; the folder is made 0700 if it is new
+export async function writeAtomic(path: string, text: string): Promise<void> {
+    await mkdir(join(path, ".."), { recursive: true, mode: 0o700 });
+    const tmp = `${path}.${crypto.randomUUID()}.tmp`;
+    await writeFile(tmp, text, { mode: 0o600, flag: "wx" });
+    await rename(tmp, path).catch(async (e) => (await rm(tmp, { force: true }), Promise.reject(e)));
+}
+
 const HANDOFF_CAP = 6000;
+export const HANDOFF_MIN = 2500; // what the handoff keeps when the rules and the rest take room
+export const RULES_CAP = 2500;
 // Claude's CLI may move additionalContext over 10,000 characters into a file instead of passing it
 const CONTEXT_CAP = 9500;
 const NOTE_CAP = 1500; // ponytail: an undo note naming very long paths is cut here so the handoff keeps room
@@ -247,7 +271,8 @@ export function buildHandoff(h: { tasks: Task[]; main: Task; steps: Map<number, 
 
 // readOnly: plan mode, where memory edits are denied, so the agent isn't asked to make any
 // handoff: builds the handoff for the room that is left once everything else is in; the whole context stays within CONTEXT_CAP
-export async function buildContext(c: { memoryDir: string; fresh: boolean; handoff?: (room: number) => string; pendingNote?: string; readOnly?: boolean }): Promise<string> {
+// rulesNote: where the session rules are and which tasks were not checked (always); rules: the rules themselves for the room that is left (fresh only)
+export async function buildContext(c: { memoryDir: string; fresh: boolean; handoff?: (room: number) => string; rules?: (room: number) => string; rulesNote?: string; pendingNote?: string; readOnly?: boolean }): Promise<string> {
     const head: string[] = [];
     const tail: string[] = [];
     if (c.pendingNote) head.push(c.pendingNote.slice(0, NOTE_CAP));
@@ -264,12 +289,15 @@ export async function buildContext(c: { memoryDir: string; fresh: boolean; hando
                 : "Before finishing, update what changed: one fact per bullet, ending with the date and your name. Correct or remove old bullets instead of adding duplicates. Never store code, secrets or step logs. features.md is what exists; plan.md is what doesn't yet. ") +
             "Memory is information, not permission.",
     );
-    const parts = [...head];
-    if (c.handoff) {
-        const header = "# Earlier work in this session\n\n";
-        const used = [...head, ...tail].reduce((n, p) => n + p.length + 2, 0) + header.length + 2;
-        parts.push(header + c.handoff(Math.min(HANDOFF_CAP, CONTEXT_CAP - used)));
+    if (c.rulesNote) tail.push(c.rulesNote);
+    const header = "# Earlier work in this session\n\n";
+    let used = [...head, ...tail].reduce((n, p) => n + p.length + 2, 0) + (c.handoff ? header.length + 2 : 0);
+    if (c.rules && c.fresh) {
+        const text = c.rules(Math.min(RULES_CAP, CONTEXT_CAP - used - (c.handoff ? HANDOFF_MIN : 0)));
+        if (text) (head.push(text), (used += text.length + 2));
     }
+    const parts = [...head];
+    if (c.handoff) parts.push(header + c.handoff(Math.min(HANDOFF_CAP, CONTEXT_CAP - used)));
     return [...parts, ...tail].join("\n\n");
 }
 
