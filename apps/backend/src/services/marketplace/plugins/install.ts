@@ -12,7 +12,6 @@ import { COMMAND_FIELDS, KNOWN_FIELDS, catalogManifest, components, hasStray, in
 import type { Kind } from "./clean";
 import type { PluginConfig } from "./paths";
 import type { Expander } from "./read";
-import {  } from "../../memory/store";
 
 // Installs into .AgenticRouter/plugins/<name>/<version>, with the MCP servers taken out of it. Run inside
 // the install queue (integrations.ts), so names can't be taken meanwhile. A failure leaves nothing behind.

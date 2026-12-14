@@ -10,7 +10,6 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { IntegrationConfig } from "commons/types";
 import type { RunIntegration } from "../../adapters/index";
 import { mask } from "../../lib/mask";
-import {  } from "../memory/store";
 import { ROOT } from "../../lib/paths";
 
 // npx reads package.json, .npmrc and node_modules of the folder it starts in, so a project could break a catalogue
