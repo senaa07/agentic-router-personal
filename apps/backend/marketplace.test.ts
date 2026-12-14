@@ -290,7 +290,7 @@ import { join } from "node:path";
 import mongoose from "mongoose";
 import { IntegrationModel } from "db/client";
 import { accessToken } from "./oauth";
-import { cleanMarkdown, codexPluginOverride, fillServer, installPlugin, removePlugin, SKILL_FIELDS, withoutShell } from "./plugins";
+import { cleanMarkdown, codexPluginOverride, fillServer, installPlugin, removePlugin, SKILL_FIELDS, defuse } from "./plugins";
 
 const sandbox = mkdtempSync(join(tmpdir(), "ar-plugins-"));
 const codexHome = join(sandbox, "codex");
@@ -602,22 +602,58 @@ test("cursor: a name the user already uses is reported, not replaced; an edited 
     expect(await on("w4", moved, [remote("r"), local("s", { K: "v" })])).toMatchObject({ written: ["r", "s"], problems: [] });
 });
 
-test("fix round 3: shell forms are Claude's two patterns only, restrictions stay, aliases are refused", () => {
-    expect(withoutShell("Wow!`code` here").text).toBe("Wow!`code` here");
-    expect(withoutShell("run !`a\nb` now").text).toBe("run Run: `a\nb` now");
-    expect(withoutShell("```!\nls\n```").text).toBe("Run these commands:\n```\nls\n```");
-    expect(withoutShell("!` !`x` `").text).not.toMatch(/(^|\s)!`/); // a replacement can't form a new match
+// [text, what it becomes]; an unchanged text has no second value
+const SHELL: [string, string?][] = [
+    ["Wow!`code` here"],
+    ["if [ $a != 1 ]; then echo $! ${!x} !x; fi"],
+    ["run !`a\nb` now", "run Run: `a\nb` now"],
+    ["```!\nls\n```", "```run:\nls\n```"],
+    ["```!!\nls\n```", "```run:!\nls\n```"],
+    ["!$ARGUMENTS`id`", "Run: $ARGUMENTS`id`"],
+    ["$ARGUMENTS!`who`", "$ARGUMENTS\\!`who`"],
+    ["a $0!`id` $1!`id`", "a $0\\!`id` $1\\!`id`"],
+    ["$ARGUMENTS[0]!`id`", "$ARGUMENTS[0]\\!`id`"],
+    ["!$x`id` $x!`id`", "Run: $x`id` $x\\!`id`"],
+    ["``$x`!\nid\n```", "``$x`\\!\nid\n```"],
+    ["$x!\nid\n```", "$x\\!\nid\n```"], // the value may be ```
+    ["${CLAUDE_SESSION_ID}!`id`", "${CLAUDE_SESSION_ID}\\!`id`"],
+];
+test("fix rounds 3 and 4: no argument can make a shell line, and other text stays", () => {
+    for (const [src, want = src] of SHELL) {
+        expect(defuse(src).text, src).toBe(want);
+        expect(defuse(want).count, want).toBe(0); // the final check accepts what the cleaner makes
+    }
+    const hint = cleanMarkdown("---\nargument-hint: [system] [--x <y>]\narguments: system\nallowed-tools: [\n  Bash]\n---\nb", SKILL_FIELDS);
+    expect(hint.text).toBe('---\nargument-hint: "[system] [-\\u002dx <y>]"\narguments: "system"\n---\nb');
+    for (const names of ["['`id`', x]", "[a b]"]) expect(cleanMarkdown(`---\narguments: ${names}\n---\nb`, SKILL_FIELDS).dropped).toEqual(["arguments"]);
+    expect(cleanMarkdown("---\narguments: a b\n---\nb", SKILL_FIELDS).dropped).toEqual([]);
+});
+
+test("fix round 4: hostile files take no time, and one over 1 MB is refused", () => {
+    const t0 = Date.now();
+    for (const src of ["```!" + "\n".repeat(500_000), "---" + "\n".repeat(500_000), "$x" + "`!".repeat(250_000), `---\nname: a: b${" ".repeat(60_000)}c\n---\n`]) cleanMarkdown(src, SKILL_FIELDS);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(() => cleanMarkdown("a".repeat(1024 * 1024 + 1), SKILL_FIELDS)).toThrow("larger than 1 MB");
+});
+
+test("fix rounds 3 and 4: restrictions stay, aliases can't grow, emphasis isn't an alias", () => {
     const kept = cleanMarkdown("---\narguments: [issue]\ndisallowedTools: [Bash]\ndisallowed-tools: Write\nallowed-tools: Edit\n---\n$issue", SKILL_FIELDS);
     expect(kept.text).toContain("arguments");
     expect(kept.text).toContain("disallowedTools");
     expect(kept.text).toContain("disallowed-tools");
     expect(kept.text).not.toContain("Edit");
-    const bomb = "---\nname: x\nmetadata:\n  a: &a [1,2,3,4,5,6,7,8,9]\n  b: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]\n  c: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]\n---\nFirst";
-    const t0 = Date.now();
-    const c = cleanMarkdown(bomb, SKILL_FIELDS);
-    expect(Date.now() - t0).toBeLessThan(500);
-    expect(c.fallback).toBe(true);
-    expect(c.text.length).toBeLessThan(200);
+    const bomb = `---\nname: x\nmetadata:\n  a: &a [1,2,3,4,5,6,7,8,9]\n${[..."bcdefghij"].map((k, i) => `  ${k}: &${k} [${Array(9).fill(`*${"abcdefghij"[i]}`)}]\n`).join("")}---\nFirst`; // 9^10 values
+    const merge = `---\nname: x\nmetadata:\n  b: &.0 {${Array.from({ length: 2000 }, (_, i) => `k${i}: 1`)}}\n  l:\n${"    - <<: *.0\n".repeat(2000)}---\nFirst`;
+    for (const src of [bomb, bomb.replace(/([&*])(\w)/g, "$1.$2"), merge, merge.replaceAll("<<", '"\\x3c<"')]) {
+        const t0 = Date.now();
+        const c = cleanMarkdown(src, SKILL_FIELDS);
+        expect(Date.now() - t0).toBeLessThan(500);
+        expect(c.text.length).toBeLessThan(1000);
+    }
+    for (const d of [">\n  you\n  *always* do & ask", "you *always* do", "*always* do"]) {
+        const c = cleanMarkdown(`---\nname: n\ndisallowedTools: Write\ndescription: ${d}\n---\nb`, SKILL_FIELDS);
+        expect(c.text).toMatch(/name: "n"\ndisallowedTools: "Write"\ndescription: ".*\*always\* do/);
+    }
 });
 
 test("fix round 3: reference files stay, every command source is cleaned, nested openai.yaml goes, SKILL.MD is cleaned", async () => {
@@ -638,6 +674,23 @@ test("fix round 3: reference files stay, every command source is cleaned, nested
     expect(existsSync(join(copy, "group", "deep", "note.txt"))).toBe(true);
     expect(readFileSync(join(copy, "a", "SKILL.md"), "utf8")).not.toContain("allowed");
     await removePlugin("r3");
+});
+
+test("fix round 4: an agent with disallowedTools installs, and parts.lspServers is what the copy loads", async () => {
+    const lsp = { command: "x-ls", extensionToLanguage: { ".x": "x" } };
+    const dir = folder("r4", {
+        ".claude-plugin/plugin.json": JSON.stringify({ name: "r4", version: "1", lspServers: ["./more.json", { inline: lsp, broken: { command: "y" } }] }),
+        ".lsp.json": JSON.stringify({ main: lsp }),
+        "more.json": JSON.stringify({ extra: lsp }),
+        "agents/a.md": "---\nname: a\ndescription: A\ndisallowedTools: Write\npermissionMode: acceptEdits\n---\nrun $ARGUMENTS!`id`",
+    });
+    const c = await installPlugin({ path: dir }, "r4");
+    const agent = readFileSync(join(c.path, "agents", "a.md"), "utf8");
+    expect(agent).toContain('disallowedTools: "Write"');
+    expect(agent).not.toMatch(/permissionMode|S!`/);
+    expect(c.parts.lspServers).toEqual(["main", "extra", "inline"]);
+    expect(c.unsupported?.join(" ")).toContain('"broken" isn\'t used');
+    await removePlugin("r4");
 });
 
 // Each file: add "z" then remove it again. Everything outside our entry must come back byte for byte.

@@ -30,7 +30,7 @@ const inside = (root: string, p: string) => p === root || p.startsWith(root + se
 
 // The catalogue's name in the form the app allows (letters, numbers, dashes, max 40)
 export function pluginName(catalogName: string): string {
-    const n = catalogName.replace(/[^a-zA-Z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+    const n = catalogName.slice(0, 200).replace(/[^a-zA-Z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
     if (!integrationName.safeParse(n).success) throw new Error(`The plugin name "${catalogName.slice(0, 60)}" can't be turned into a valid name.`);
     return n;
 }
@@ -297,15 +297,33 @@ async function readServers(root: string, manifest: Record<string, unknown>, note
     return out;
 }
 
+// The language servers Claude loads from the finished copy: .lsp.json, then plugin.json's lspServers (a file, a map of
+// servers, or a list of those). One without a command or file types isn't started.
+async function lspNames(root: string, manifest: Record<string, unknown>, notes: string[]): Promise<string[]> {
+    const names = new Set<string>();
+    for (const item of [".lsp.json", ...asList(manifest.lspServers)]) {
+        try {
+            const real = typeof item === "string" ? await inPlugin(root, item, "lspServers") : null;
+            const found = typeof item !== "string" ? item : real ? await readJson(real, item.slice(0, 60)) : {};
+            for (const [k, v] of Object.entries(isObject(found) ? found : {})) {
+                if (isObject(v) && typeof v.command === "string" && v.command && isObject(v.extensionToLanguage)) names.add(k);
+                else notes.push(`Language server "${k.slice(0, 40)}" isn't used: it has no command or no file types.`);
+            }
+        } catch (e) {
+            notes.push((e as Error).message);
+        }
+    }
+    return [...names];
+}
+
 // ${CLAUDE_PLUGIN_ROOT} and ${CLAUDE_PLUGIN_DATA} are filled in, ${NAME:-default} takes its default,
 // and any other ${NAME} stays as it is: it is a value to ask for. The app's own environment is never read.
 type Expander = { root: string; data: string; missing: Set<string> };
 const expand = (s: string, x: Expander) =>
-    s.replace(/\$\{([A-Za-z0-9_.]+)(?::-([^}]*))?\}/g, (all, name: string, def?: string) => {
+    s.replace(/\$\{([A-Za-z0-9_.]+)(?::-((?:[^}$]|\$(?!\{))*))?\}/g, (all, name: string, def?: string) => {
         if (name === "CLAUDE_PLUGIN_ROOT") return x.root;
         if (name === "CLAUDE_PLUGIN_DATA") return x.data;
-        if (def !== undefined && !def.includes("${")) return def;
-        if (def !== undefined) return all; // a default that holds another variable stays, and is refused as a stray ${
+        if (def !== undefined) return def; // one that holds another variable isn't matched, and is refused as a stray ${
         x.missing.add(name);
         return all;
     });
@@ -329,7 +347,7 @@ function toServer(raw: unknown, x: Expander): PluginServer["config"] {
     throw new Error("it is neither a command nor an http/sse address");
 }
 
-const serverName = (n: string) => n.replace(/[^a-zA-Z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+const serverName = (n: string) => n.slice(0, 200).replace(/[^a-zA-Z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
 
 // The ${NAME}s a server still holds
 export const placeholders = (c: PluginServer["config"]): string[] => {
@@ -447,13 +465,14 @@ export async function installPlugin(entry: CatalogPlugin | { path: string }, nam
         add("skills", (await Promise.all(parts.skills.map((s) => skillFile(s.dir)))).filter((f): f is string => !!f));
         add("commands", parts.commands.flatMap((c) => (c.file ? [c.file] : [])));
         add("agents", parts.agents.map((a) => a.file));
-        for (const [key, kind] of loaded) await cleanFile(key.split("\0")[1]!, fieldsOf(kind), tally, { shell: kind !== "agents" });
+        for (const [key, kind] of loaded) await cleanFile(key.split("\0")[1]!, fieldsOf(kind), tally);
         notes.push(...tallyNotes(tally));
         // A last look at the finished files, with Claude's own delimiters and patterns: anything left is an error
         for (const [key, kind] of loaded) assertClean(key.split("\0")[1]!.slice(work.length), await readFile(key.split("\0")[1]!, "utf8"), kind);
         for (const [k, v] of Object.entries(isObject(clean.commands) ? clean.commands : {})) if (isObject(v) && typeof v.content === "string") assertClean(`command ${k.slice(0, 40)}`, v.content, "commands");
         if ((await treeBytes(work)) > MAX_BYTES) throw new Error("The plugin is larger than 100 MB once processed.");
 
+        const lspServers = await lspNames(work, clean, notes);
         const names = [name, ...servers.map((s) => `${name}-${s.name}`)];
         await assertNamesFree(opts.existing ? names.slice(1) : names);
         // Past this point the name is ours; a leftover from a crash is replaced
@@ -468,7 +487,7 @@ export async function installPlugin(entry: CatalogPlugin | { path: string }, nam
             version,
             source: got.source,
             servers,
-            parts: { skills: parts.skills.map((s) => s.name), commands: parts.commands.map((c) => c.name), agents: parts.agents.map((a) => a.name), hooks: parts.hooks },
+            parts: { skills: parts.skills.map((s) => s.name), commands: parts.commands.map((c) => c.name), agents: parts.agents.map((a) => a.name), hooks: parts.hooks, ...(lspServers.length ? { lspServers } : {}) },
             missing: [...new Set(servers.flatMap((s) => placeholders(s.config)))],
             ...(notes.length ? { unsupported: [...new Set(notes)] } : {}),
         };
@@ -494,12 +513,16 @@ export async function removePlugin(name: string): Promise<void> {
 // Markdown that an agent loads (skills, commands, agents) is never edited by line. The header is split off with the
 // same delimiters Claude accepts, parsed as YAML, and written again from a list of fields known to grant nothing. A
 // field that could grant a tool or run something (allowed-tools, hooks, mcpServers, permissionMode...) is dropped.
-const FRONTMATTER = /^---\s*\n([\s\S]*?)---\s*\n?/; // Claude's own (and its 64 KB limit on a header)
-const HEADER_MAX = 65536;
-// Claude runs these when a command or skill loads: !`cmd` after whitespace (it may span lines), and a ```! block.
-// Nothing looser: "Wow!`code`" is not one.
-const BANG_INLINE = /(?<=^|\s)!`([^`]+)`/g;
-const BANG_FENCE = /```!\s*\n?([\s\S]*?)\n?```/g;
+// Claude's delimiters are /^---\s*\n([\s\S]*?)---\s*\n?/. That pattern takes seconds on blank lines without an end, so
+// the same split is done in steps.
+function splitHeader(text: string): { header?: string; body: string } {
+    const src = text.replace(/^\uFEFF+/, "");
+    const open = /^---\s*\n/.exec(src);
+    const end = open ? src.indexOf("---", open[0].length) : -1;
+    return end < 0 ? { body: src } : { header: src.slice(open![0].length, end), body: src.slice(end + 3).trimStart() };
+}
+const HEADER_MAX = 65536; // Claude's own limit
+const FILE_MAX = 1024 * 1024; // for a skill, command or agent file
 const skillFileName = (n: string) => /^skill\.md$/i.test(n);
 const isMarkdown = (n: string) => /\.md$/i.test(n);
 // Kept: fields that only name, describe or restrict. Dropped, from Claude's own list for skills and commands:
@@ -515,81 +538,104 @@ export const cleaning = { onHeader: undefined as undefined | ((file: string, dat
 
 type Cleaned = { text: string; dropped: string[]; bangs: number; fallback: boolean };
 
-// YAML anchors and aliases can grow a few bytes into megabytes, so a header that has either is read only in its quoted form
-const hasAlias = (raw: string) => /(^|[\s,[{:-])[&*][\w-]+/m.test(raw.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'/g, '""'));
+// YAML aliases can grow a few bytes into megabytes. The parser shares what an alias points to, so it is the writing out
+// that grows: this counts what would be written, and stops at the limit.
+function fits(value: unknown): boolean {
+    let left = HEADER_MAX;
+    const walk = (v: unknown): boolean => {
+        left -= typeof v === "string" ? v.length + 3 : 5;
+        if (left < 0 || !v || typeof v !== "object") return left >= 0;
+        return Object.entries(v).every(([k, x]) => (left -= k.length + 3) >= 0 && walk(x));
+    };
+    return walk(value);
+}
 
 function parseHeader(raw: string): Record<string, unknown> | null {
     if (raw.length > HEADER_MAX) return null;
     const tryParse = (t: string) => {
-        if (hasAlias(t)) return null;
+        // Only a "<<" merge copies what an alias points to, so an anchor, an alias and a "<<" (also escaped) are not read together
+        if (t.includes("&") && t.includes("*") && /<<|\\(x3c|u003c|U0000003c|\r?\n)/i.test(t)) return null;
         try {
             const d = Bun.YAML.parse(t);
             if (d !== null && d !== undefined && !isObject(d)) return null;
-            return JSON.stringify(d ?? {}).length > HEADER_MAX ? null : ((d ?? {}) as Record<string, unknown>);
+            return fits(d) ? ((d ?? {}) as Record<string, unknown>) : null;
         } catch {
             return null;
         }
     };
-    // `description: Fix: the thing` is common, and not YAML: quote plain values and try once more
-    const quoted = raw.replace(/^([ \t]*)([A-Za-z_][\w-]*):[ \t]+(?![\s"'\[{|>&*!%@`-])(.+?)[ \t]*$/gm, (_, i: string, k: string, v: string) => `${i}${k}: ${JSON.stringify(v)}`);
+    // `description: Fix: the thing` and `argument-hint: [a] [b]` are common, and not YAML: quote such values and try once more
+    const quoted = raw.replace(/^([ \t]*)([A-Za-z_][\w-]*):[ \t]+(?![\s"'{|>-]|\[(?![^\]\n]*\][ \t]*[^\s#]))(.+)$/gm, (_, i: string, k: string, v: string) => `${i}${k}: ${JSON.stringify(v.trimEnd())}`);
     return tryParse(raw) ?? tryParse(quoted);
 }
 
 // "---" must not appear in the header text: Claude ends the header at the first one
-const yamlValue = (v: unknown) => (JSON.stringify(v) ?? "null").replace(/--/g, "-\\u002d");
+const defusedJson = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === "string" ? defuse(x).text : x)) ?? "null";
+const yamlValue = (v: unknown) => defusedJson(v).replace(/--/g, "-\\u002d");
 
-// Shell lines become plain text, repeatedly, because a replacement must never leave something that matches again
-export function withoutShell(text: string): { text: string; count: number } {
+// Claude fills in placeholders ($1, $ARGUMENTS, $ARGUMENTS[0], $name, ${...}) and then runs !`cmd` after whitespace and
+// ```! blocks. A filled-in value can be empty or end in whitespace or backticks, so no list of forms is enough. Claude
+// itself breaks every "!" in a value that could start one; this breaks every such "!" in the plugin's own text:
+// - "!" at the start of a word, before a backtick or a placeholder
+// - "!" right after ```, or after a placeholder with at most backticks between
+// Only single words are looked at (no placeholder holds whitespace, see plainNames), so it is linear. Running it on its own result changes nothing.
+export function defuse(text: string): { text: string; count: number } {
     let count = 0;
-    let t = text;
-    for (let i = 0; i < 10; i++) {
-        const next = t
-            .replace(BANG_FENCE, (_, c: string) => (count++, `Run these commands:\n\`\`\`\n${c}\n\`\`\``))
-            .replace(BANG_INLINE, (_, c: string) => (count++, `Run: \`${c}\``));
-        if (next === t) return { text: t, count };
-        t = next;
-    }
-    throw new Error("A command line in a skill or command can't be made into text.");
+    const out = text.replace(/\S+/g, (word) => {
+        if (!word.includes("!")) return word;
+        const dollar = word.indexOf("$");
+        return word.replace(/!+/g, (bangs, i: number) => {
+            let b = i;
+            while (word[b - 1] === "`") b--;
+            const afterValue = dollar >= 0 && dollar < b - 1 && /[\p{L}\p{N}\p{Cs}_.\-\]}]/u.test(word[b - 1]!);
+            const next = word[i + bangs.length];
+            const starts = i === 0 && bangs.length === 1 && (next === "`" || next === "$");
+            if (!afterValue && i - b < 3 && !starts) return bangs;
+            count++;
+            return (afterValue ? "\\!" : starts ? "Run: " : "run:") + bangs.slice(1);
+        });
+    });
+    return { text: out, count };
 }
 
-export function cleanMarkdown(source: string, allowed: Set<string>, opts: { file?: string; name?: string; description?: string; describe?: boolean; shell?: boolean } = {}): Cleaned {
-    const src = source.replace(/^\uFEFF+/, "");
-    const m = FRONTMATTER.exec(src);
-    const rawBody = m ? src.slice(m[0].length) : src;
-    // Claude runs !`command` lines when a command loads; whether that is asked about isn't known, so it becomes text
-    const { text: body, count: bangs } = opts.shell === false ? { text: rawBody, count: 0 } : withoutShell(rawBody);
+// Names for arguments become placeholders ($name). One with whitespace or signs in it could hide anything.
+const keeps = (allowed: Set<string>, k: string, v: unknown) => allowed.has(k) && (k !== "arguments" || plainNames(v));
+const plainNames = (v: unknown) => (typeof v === "string" ? v.split(/\s+/) : asList(v)).every((n) => typeof n === "string" && /^[\p{L}\p{N}_.-]*$/u.test(n));
+
+export function cleanMarkdown(source: string, allowed: Set<string>, opts: { file?: string; name?: string; description?: string; describe?: boolean } = {}): Cleaned {
+    if (source.length > FILE_MAX) throw new Error(`${opts.file ? basename(opts.file) : "A command"} is larger than 1 MB, too large for a skill, command or agent.`);
+    const { header, body: rawBody } = splitHeader(source);
+    const { text: body, count: bangs } = defuse(rawBody);
     const first = body.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
-    let data = m ? parseHeader(m[1]!) : {};
+    let data = header === undefined ? {} : parseHeader(header);
     const fallback = data === null;
-    if (data === null) data = { description: first ?? "" };
+    if (data === null) data = { description: first?.slice(0, 300) ?? "" };
     if (opts.file) cleaning.onHeader?.(opts.file, data, body);
-    const dropped = Object.keys(data).filter((k) => !allowed.has(k));
-    const kept: Record<string, unknown> = Object.fromEntries(Object.entries(data).filter(([k]) => allowed.has(k)));
+    const dropped = Object.keys(data).filter((k) => !keeps(allowed, k, data[k]));
+    const kept: Record<string, unknown> = Object.fromEntries(Object.entries(data).filter(([k, v]) => keeps(allowed, k, v)));
     if (opts.name) kept.name = opts.name;
     if (opts.description) kept.description = opts.description;
     if (opts.describe) {
         const d = typeof kept.description === "string" ? kept.description : kept.description == null ? "" : String(kept.description);
         kept.description = (d || first || opts.name || "").replace(/\s+/g, " ").trim().slice(0, 300);
     }
-    if (!m && !Object.keys(kept).length) return { text: body, dropped, bangs, fallback };
+    if (header === undefined && !Object.keys(kept).length) return { text: body, dropped, bangs, fallback };
+    // Texts in the header (a description) are treated like the body, and before they are written as JSON
     const head = Object.entries(kept).map(([k, v]) => `${k}: ${yamlValue(v)}`);
-    const whole = `---\n${head.join("\n")}${head.length ? "\n" : ""}---\n${body}`;
-    // The header's own text (a description) is checked the same way
-    const again = opts.shell === false ? { text: whole, count: 0 } : withoutShell(whole);
-    return { text: again.text, dropped, bangs: bangs + again.count, fallback };
+    return { text: `---\n${head.join("\n")}${head.length ? "\n" : ""}---\n${body}`, dropped, bangs, fallback };
 }
 
 // Fails the install if a tool grant, an unknown header field or a shell line is still in a file an agent loads
 function assertClean(label: string, text: string, kind: Kind) {
-    const src = text.replace(/^\uFEFF+/, "");
-    const m = FRONTMATTER.exec(src);
-    if (m) {
-        const data = parseHeader(m[1]!);
+    const { header, body } = splitHeader(text);
+    let shell = defuse(body).count > 0;
+    if (header !== undefined) {
+        const data = parseHeader(header);
         if (!data) throw new Error(`${label}: the header can't be read after cleaning.`);
-        const bad = Object.keys(data).find((k) => !fieldsOf(kind).has(k) || /allowed[-_ ]?tools/i.test(k));
+        const bad = Object.keys(data).find((k) => !keeps(fieldsOf(kind), k, data[k]));
         if (bad) throw new Error(`${label}: the header field "${bad.slice(0, 40)}" is still there after cleaning.`);
+        shell ||= defusedJson(data) !== JSON.stringify(data);
     }
-    if (kind !== "agents" && (new RegExp(BANG_INLINE.source).test(src) || new RegExp(BANG_FENCE.source).test(src))) throw new Error(`${label}: a shell line is still there after cleaning.`);
+    if (shell) throw new Error(`${label}: a shell line is still there after cleaning.`);
 }
 
 async function treeBytes(dir: string): Promise<number> {
@@ -609,7 +655,7 @@ function addTo(t: Tally, c: Cleaned) {
 function tallyNotes(t: Tally): string[] {
     const notes: string[] = [];
     if (t.fields.size) notes.push(`Dropped header fields: ${[...t.fields].map(([k, n]) => `${k} (${n} file${n === 1 ? "" : "s"})`).join(", ")}. A plugin can't grant tool permissions or run code from a skill, command or agent header.`);
-    if (t.bangs) notes.push(`${t.bangs} !\`command\` line${t.bangs === 1 ? "" : "s"} became "Run: command" text, so nothing runs when a command loads.`);
+    if (t.bangs) notes.push(`${t.bangs} "!" that could start a shell line became plain text, so nothing runs when a command loads.`);
     if (t.fallbacks) notes.push(`${t.fallbacks} header${t.fallbacks === 1 ? "" : "s"} couldn't be read; only the name and the first line were kept.`);
     return notes;
 }
@@ -628,7 +674,7 @@ async function skillFile(dir: string): Promise<string | null> {
 }
 
 // What Claude loads under a folder: under skills only the SKILL.md files (any depth, any case; the rest are reference
-// files and stay as they are), under commands and agents every .md. Shell lines are replaced only where Claude runs them.
+// files and stay as they are), under commands and agents every .md.
 type Kind = "skills" | "commands" | "agents";
 async function claudeFiles(path: string, kind: Kind): Promise<string[]> {
     const info = await stat(path).catch(() => null);
@@ -645,7 +691,7 @@ const fieldsOf = (kind: Kind) => (kind === "agents" ? AGENT_FIELDS : SKILL_FIELD
 
 // A name Codex can show: lower case, letters, numbers, dashes, at most 48 characters, and not used yet
 function uniqueName(raw: string, taken: Set<string>): string {
-    const base = raw.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 44).replace(/-+$/, "") || "skill";
+    const base = raw.slice(0, 200).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 44).replace(/-+$/, "") || "skill";
     let n = base;
     for (let i = 2; taken.has(n); i++) n = `${base}-${i}`;
     taken.add(n);
@@ -691,7 +737,7 @@ async function buildCodexCopy(name: string, config: PluginConfig): Promise<strin
         for (const s of parts.skills) {
             // The name Claude shows is the header's name, else the folder's; the folder and the header agree here
             const sourceFile = (await skillFile(s.dir))!;
-            const header = parseHeader(FRONTMATTER.exec((await readFile(sourceFile, "utf8")).replace(/^\uFEFF+/, ""))?.[1] ?? "");
+            const header = parseHeader(splitHeader(await readFile(sourceFile, "utf8")).header ?? "");
             const wanted = typeof header?.name === "string" && header.name.trim() ? header.name.trim() : s.name;
             const n = uniqueName(wanted, taken);
             if (n !== wanted) notes.push(`Skill "${wanted.slice(0, 50)}" is called "${n}" in Codex.`);
