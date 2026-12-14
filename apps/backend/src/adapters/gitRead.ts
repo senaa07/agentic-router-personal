@@ -69,7 +69,15 @@ const git = async (root: string, args: string[]) => {
 };
 export async function gitRunsPrograms(root: string, touched: string[] = []): Promise<boolean> {
     try {
-        if (await stat(join(root, ".gitmodules")).then(() => true, () => false)) return true;
+        // The settings first: any later git call could already start what they name
+        const risky = (await git(root, ["config", "--list", "--show-scope", "--name-only"])).split("\n").some((l) => {
+            const [scope, name] = l.split("\t");
+            return (scope === "local" || scope === "worktree") && RISKY.test(name ?? "");
+        });
+        if (risky) return true;
+        // From the top: the project may be a folder inside the repository
+        const top = (await git(root, ["rev-parse", "--show-toplevel"])).trim();
+        if (await stat(join(top, ".gitmodules")).then(() => true, () => false)) return true;
         const real = await realPath(root);
         // A directory with a .git of its own on the way from the project to a path the command names
         for (const path of touched) {
@@ -78,11 +86,7 @@ export async function gitRunsPrograms(root: string, touched: string[] = []): Pro
                 if (await stat(join(dir, ".git")).then(() => true, () => false)) return true;
             }
         }
-        if ((await git(root, ["ls-files", "--stage"])).split("\n").some((l) => l.startsWith("160000"))) return true; // a gitlink: a nested repository
-        return (await git(root, ["config", "--list", "--show-scope", "--name-only"])).split("\n").some((l) => {
-            const [scope, name] = l.split("\t");
-            return (scope === "local" || scope === "worktree") && RISKY.test(name ?? "");
-        });
+        return (await git(top, ["-c", "core.fsmonitor=false", "ls-files", "--stage"])).split("\n").some((l) => l.startsWith("160000")); // a gitlink: a nested repository
     } catch (e) {
         console.error(`Couldn't read git's settings: ${e instanceof Error ? e.message : String(e)}`);
         return true; // unknown: ask

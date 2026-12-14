@@ -117,7 +117,7 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     let stderr = "";
     const waiting = new Map<number, { ok(v: Raw): void; fail(e: Error): void }>();
     let next = 1;
-    const seen = { entered: false, exited: false, compacted: false, plan: false };
+    const seen = { entered: false, exited: false, compacted: false, plan: false, review: undefined as string | undefined };
     let lastError: string | undefined;
     let threadId: string | undefined; // only this thread's events count
     let usage: { first?: Raw; last?: Raw } = {}; // thread/tokenUsage/updated: the first and the latest of our turn
@@ -167,7 +167,9 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
                 if (raw.type === "contextCompaction") seen.compacted = true;
                 if (raw.type === "plan") seen.plan = true;
             }
-            const item = toSdkItem(raw);
+            if (raw.type === "exitedReviewMode") seen.review = raw.review;
+            // The review comes a second time as a message
+            const item = raw.type === "agentMessage" && raw.text && raw.text === seen.review ? undefined : toSdkItem(raw);
             if (item) queue = queue.then(async () => {
                 await o.onItem(item, phase);
                 const stop = o.failed?.();

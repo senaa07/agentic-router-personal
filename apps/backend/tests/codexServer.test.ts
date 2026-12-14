@@ -42,6 +42,7 @@ test("review: its items arrive in the SDK's shapes, the proof is both review ite
     expect(r.items.map(([phase, i]) => `${phase}:${i.type}`)).toEqual(["started:command_execution", "completed:command_execution", "completed:agent_message"]);
     expect(r.items[1][1]).toMatchObject({ command: "git diff", aggregated_output: "diff", exit_code: 0, status: "completed" });
     expect(r.items[2][1].text).toBe("Found 1 problem in a.ts");
+    expect(r.items.filter((i: any) => i[1].type === "agent_message")).toHaveLength(1); // the server sends the review twice
     expect(r.sent.find((m) => m.method === "review/start").params.target).toEqual({ type: "uncommittedChanges" });
     expect(r.sent.find((m) => m.method === "thread/resume").params).toMatchObject({ threadId: "t1", sandbox: "read-only", approvalPolicy: "never" });
     expect(r.sent.find((m) => m.id === 99).error).toBeDefined(); // the server's request was refused

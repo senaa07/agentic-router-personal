@@ -236,10 +236,13 @@ export function localOutput(content: string) {
     for (const [, tag, text] of content.matchAll(/<local-command-(stdout|stderr)>([\s\S]*?)<\/local-command-\1>/g)) out[tag as "stdout" | "stderr"].push(text!.trim());
     return out;
 }
-// A run that ended with no reply text: what the command printed, its failure as an error, or a plain statement
-export function noTextReply(local: { stdout: string[]; stderr: string[] }): { type: "result" | "error"; message: string } {
+// A run that ended with no reply text: what the command printed, its failure as an error, or a plain statement.
+// worked: there is a sign that it did something (its proof, a plan, a tool call), so silence is no error
+export function noTextReply(local: { stdout: string[]; stderr: string[] }, worked = false): { type: "result" | "error"; message: string } {
     const stdout = local.stdout.join("\n\n");
-    return stdout ? { type: "result", message: stdout } : { type: "error", message: local.stderr.join("\n\n") || "Claude Code finished without any text." };
+    if (stdout) return { type: "result", message: stdout };
+    const stderr = local.stderr.join("\n\n");
+    return { type: worked && !stderr ? "result" : "error", message: stderr || "Claude Code finished without any text." };
 }
 
 // total_cost_usd is the running total of a resumed thread; a total below the earlier one means the count started again
@@ -404,6 +407,7 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
         // The latest API call; its usage is the context size, since result.usage sums all turns
         let lastCall: SDKAssistantMessage["message"] | undefined;
         let wroteText = false;
+        let usedTools = false;
         const local = { stdout: [] as string[], stderr: [] as string[] }; // what a local command printed
         const reply = replyText([ctx.memoryDir, ctx.sessionDir]);
         const { mcpServers, plugins } = toSdkOptions(ctx.integrations);
@@ -668,6 +672,7 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                     for (const block of event.message.content) {
                         if (block.type === "text" && !event.parent_tool_use_id) reply.text(block.text);
                         if (block.type === "tool_use") {
+                            usedTools = true;
                             const call = toToolCall(
                                 block.name,
                                 block.input as Record<string, unknown>,
@@ -688,11 +693,12 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                     const usage = toUsage(event, lastCall, ctx.costBefore);
                     const totalCostUsd = event.total_cost_usd;
                     if (ctx.signal.aborted) return { ...stopped, usage, totalCostUsd };
-                    // A built-in that Claude Code answers itself makes no model call and fires no hook
-                    if (!found.proof && ctx.command?.builtin && event.num_turns === 0) found.proof = LOCAL_PROOF;
+                    // A built-in that Claude Code answers itself makes no model call and fires no hook; its answer is the sign that it ran
+                    const answered = event.subtype === "success" && !event.is_error && !local.stderr.length && !!(reply.value() || event.result || local.stdout.join("")).trim();
+                    if (!found.proof && ctx.command?.builtin && event.num_turns === 0 && answered) found.proof = LOCAL_PROOF;
                     if (event.subtype === "success" && !event.is_error && !(reply.value() || event.result).trim()) {
                         // No text at all: say why, never an empty reply
-                        const none = noTextReply(local);
+                        const none = noTextReply(local, !!found.proof || usedTools);
                         if (none.type === "error") found.proof = undefined; // it didn't run
                         return { ...none, usage, totalCostUsd };
                     }

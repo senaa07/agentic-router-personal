@@ -79,7 +79,7 @@ const has = (o: object, k: string) => Object.hasOwn(o, k);
 // null: known nowhere, so the text goes as typed. Names are compared in lower case; an exact name comes before an alias.
 export function resolveCommand(p: ProviderCommands, typed: string, args: string): Resolved | null {
     const lower = typed.toLowerCase();
-    const refuse = (name: string, why: string): Resolved => ({ name, args, route: "refused", send: "", hint: `/${name} isn't run here. ${why}` });
+    const refuse = (name: string, why: string): Resolved => ({ name, args, route: "refused", send: "", hint: why.startsWith("Describe") ? why : `/${name} isn't run here. ${why}` });
     // The app's own commands are the app's, whatever a provider calls its commands or their aliases
     if (APP_COMMANDS.includes(lower)) return refuse(lower, `Use the app's own /${lower} from the message box.`);
     const entry = p.live.find((c) => c.name.toLowerCase() === lower) ?? p.live.find((c) => c.aliases?.some((a) => a.toLowerCase() === lower));
@@ -92,7 +92,7 @@ export function resolveCommand(p: ProviderCommands, typed: string, args: string)
     const builtin = entry?.builtin;
     if (how === "command") return { name, args, route: "command", send: `/${name}${args ? " " + args : ""}`, ...(builtin && { builtin }) };
     // A mode's text is the user's own task; one that starts with "/" would be taken for a command
-    if (how === "mode") return args.startsWith("/") ? refuse(name, "Describe the task in words.") : { name, args, route: "mode", send: args };
+    if (how === "mode") return args.startsWith("/") ? refuse(name, `Describe the task in words after /${name}; it can't start with "/".`) : { name, args, route: "mode", send: args };
     if (has(FALLBACKS, key)) return { name, args, route: "prompt", send: FALLBACKS[key]!(args) };
     const other = p.others?.find((o) => o.name.toLowerCase() === lower);
     return other ? { name, args, route: "prompt", send: `${other.description}${args ? `\n\n${args}` : ""}` } : null;

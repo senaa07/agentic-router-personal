@@ -72,6 +72,7 @@ for await (const chunk of process.stdin) {
                 note("item/started", { item: item("commandExecution", { command: "git diff", status: "inProgress", aggregatedOutput: null, exitCode: null }) });
                 note("item/completed", { item: item("commandExecution", { command: "git diff", status: "completed", aggregatedOutput: "diff", exitCode: 0 }) });
                 if (scenario !== "noexit") note("item/completed", { item: item("exitedReviewMode", { review: "Found 1 problem in a.ts" }) });
+                if (scenario !== "noexit") note("item/completed", { item: item("agentMessage", { text: "Found 1 problem in a.ts" }) }); // as the real server does
                 done();
                 break;
             case "turn/start":

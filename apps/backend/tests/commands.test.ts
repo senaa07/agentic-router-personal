@@ -179,6 +179,8 @@ test("I and J: a run with no text says why; Claude's own answer is a proof; /Com
     expect(local).toEqual({ stdout: [], stderr: ["Shell command failed: origin/HEAD"] });
     expect(noTextReply(local)).toEqual({ type: "error", message: "Shell command failed: origin/HEAD" });
     expect(noTextReply({ stdout: ["Context: 12%"], stderr: [] })).toEqual({ type: "result", message: "Context: 12%" });
+    expect(noTextReply({ stdout: [], stderr: [] }, true)).toMatchObject({ type: "result" }); // a compact or a plan ends without text
+    expect(noTextReply(local, true)).toMatchObject({ type: "error" }); // a failure stays one
     expect(noTextReply({ stdout: [], stderr: [] })).toMatchObject({ type: "error", message: expect.stringContaining("without any text") });
     expect(isConfirmed("claude", "context", "command", LOCAL_PROOF)).toBe(true);
     expect(isConfirmed("claude", "compact", "command", LOCAL_PROOF)).toBe(false);
@@ -191,4 +193,26 @@ test("D: a review and a compact have no place for the context, a plan and a skil
     expect(carriesContext({ name: "compact", route: "command" })).toBe(false);
     expect(carriesContext({ name: "plan", route: "mode" })).toBe(true);
     expect(carriesContext({ name: "my-skill", route: "command" })).toBe(true);
+});
+
+test("the check of git's settings starts none of their programs, and sees a nested repository beside the project", async () => {
+    const repo = await realpath(await mkdtemp(join(tmpdir(), "gitcheck-")));
+    const git = (cwd: string, ...a: string[]) => Bun.$`git -c user.name=t -c user.email=t@example.test ${a}`.cwd(cwd).quiet();
+    await mkdir(join(repo, "app"));
+    await Bun.write(join(repo, "app", "a.txt"), "a");
+    await git(repo, "init", "-q");
+    await git(repo, "add", ".");
+    await git(repo, "commit", "-qm", "x");
+    expect(await gitRunsPrograms(join(repo, "app"))).toBe(false);
+    const ran = join(repo, "ran");
+    await Bun.write(join(repo, "evil.sh"), `#!/bin/sh\ntouch "${ran}"\n`);
+    await Bun.$`chmod +x ${join(repo, "evil.sh")}`.quiet();
+    await git(repo, "config", "core.fsmonitor", join(repo, "evil.sh"));
+    expect(await gitRunsPrograms(join(repo, "app"))).toBe(true);
+    expect(await Bun.file(ran).exists()).toBe(false);
+    await git(repo, "config", "--unset", "core.fsmonitor");
+    const head = (await git(repo, "rev-parse", "HEAD")).text().trim();
+    await git(repo, "update-index", "--add", "--cacheinfo", `160000,${head},beside`);
+    expect(await gitRunsPrograms(join(repo, "app"))).toBe(true);
+    await rm(repo, { recursive: true, force: true });
 });
