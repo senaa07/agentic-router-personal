@@ -73,7 +73,7 @@ export function CommandList({ matches, active, onPick }: { matches: readonly Com
                     onClick={() => onPick(c)}
                     className={cn("flex cursor-pointer items-baseline gap-2 rounded-sm px-2 py-1.5 text-sm", i === active && "bg-accent text-accent-foreground")}
                 >
-                    <span className="shrink-0 font-mono">
+                    <span className="max-w-[65%] shrink-0 truncate font-mono">
                         /{c.name}
                         {c.args && <span className="text-muted-foreground"> {c.args}</span>}
                     </span>

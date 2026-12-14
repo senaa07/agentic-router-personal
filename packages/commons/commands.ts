@@ -9,7 +9,7 @@ export const COMMANDS: readonly { name: CommandName; args?: string; description:
     { name: "switch", args: "<provider>", description: "Change provider" },
     { name: "status", description: "Provider, task, progress, files changed" },
     { name: "memory", description: "Show the project memory" },
-    { name: "compact", description: "Start a fresh thread on the same provider with memory and a handoff" },
+    { name: "compact", description: "Summarize the conversation to free up context" },
     { name: "plan", args: "<task>", description: "Write a plan and stop. Changes no files" },
     { name: "code-review", args: "[focus]", description: "Review uncommitted changes. Changes no files" },
 ];

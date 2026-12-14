@@ -85,3 +85,12 @@ Global: small diffs, no new dependency, the layer rule of `apps/backend/README.m
 1. **Routes, Claude, checks:** commons list and types, `resolveCommand`, fallback prompts, Claude's routes and hook, review policy, record and log, `/status`, review result as context, compact through `adapter.run`.
 2. **Codex app server:** the client, item translation, review, plan, compact, skills, fallback.
 3. **Screen:** menu with the provider's commands, the line under the reply.
+
+## Changed while building
+
+- **Plans:** in plan mode Claude may write its plan to `~/.claude/plans/*.md`, its own place (a folder of ours outside the project is ignored). `canUseTool` has to be set for Claude to get its "plan finished" tool, also in the normal "Plan only" mode, and an approved plan needs `updatedInput` in the hook's answer.
+- **Git reads during a review** run without a card only if the repository's own settings can't start a program and there is no nested repository; checked before every command, settings first.
+- **Claude's local built-ins** (`/context`) fire no hook: their proof is an answer without a model call. A failed one shows its reason (`/security-review` needs a remote, `origin/HEAD`).
+- **Codex with an API key:** the app server ignores the environment, so it gets an in-memory login; the owner's own login file isn't touched.
+- **Codex's review** reports no token usage, so its reply shows none.
+- **Names:** compared in lower case, exact names before aliases. Task text after `/plan` can't start with "/".
