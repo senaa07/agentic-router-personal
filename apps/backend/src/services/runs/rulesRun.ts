@@ -72,7 +72,8 @@ export async function verifyRules(
             const next = await applyCheck(run.dirs.session, a.before, meta, check.text);
             // A follow-up that damaged the file leaves the first check's rows, counts and promotions as they were
             if (next.damaged) check.log.push(...next.log);
-            else check = next;
+            // Text only the first check saw (an entry it cut, a damaged file) stays in the log too
+            else check = { ...next, log: [...check.log.filter((l) => !next.log.includes(l)), ...next.log] };
             if (check.ok) status = "reminded";
         }
         await logCheck(run.dirs.session, meta, status, check);

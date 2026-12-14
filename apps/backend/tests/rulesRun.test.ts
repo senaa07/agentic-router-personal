@@ -66,6 +66,17 @@ test("a follow-up that empties the file keeps the first check's log rows and pro
     expect(await Bun.file(join(dir, "memory", "rules.md")).text()).toContain("- N _(");
 });
 
+test("an entry the first check cut stays in the log when the follow-up succeeds", async () => {
+    const before = await ensureRules(session(), 0);
+    const long = "x".repeat(2100) + " THE END";
+    await Bun.write(rulesFile(session()), before.replace("## Rules\n", `## Rules\n- ${long}\n`));
+    const fake = adapter(async () => void (await answer(1)));
+    await verifyRules(fake.adapter, taskRun(1), reply(), { agent: "codex", cwd: dir, thread: "t1", before, memoryDir: join(dir, "memory"), notesDir: join(session(), "rules"), readOnly: false, costBefore: 0, onTotal: () => {} }, new AbortController().signal);
+    const log = await Bun.file(join(session(), "session.rules.log.md")).text();
+    expect(log).toContain("THE END");
+    expect(log).toContain("| reminded |");
+});
+
 test("cost: a resumed thread's total is cut to this run, the follow-up gets what is left of the budget", async () => {
     expect([runCost(0.0505, 0.046), runCost(0.03, 0.05), runCost(0.01)].map((n) => +n.toFixed(4))).toEqual([0.0045, 0.03, 0.01]);
     const task = { n: 1, agent: "claude", messageId: "u1" };
@@ -78,6 +89,7 @@ test("cost: a resumed thread's total is cut to this run, the follow-up gets what
     expect(threadCost(old, "codex")).toBe(0);
     expect(threadCost({ ...old, threads: {} }, "claude")).toBe(0);
     expect(threadCost({ ...old, costTotals: { claude: 0.07 } }, "claude")).toBe(0.07);
+    expect(threadCost({ ...old, costTotals: { claude: 0 } }, "claude")).toBe(0); // a new thread, stopped before it had a total
 
     const before = await ensureRules(session(), 0);
     const totals: number[] = [];

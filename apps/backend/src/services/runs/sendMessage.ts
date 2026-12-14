@@ -202,8 +202,9 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             note = session.pendingNote && !told.includes(agent) ? session.pendingNote : undefined;
             // A problem with the rules never fails the run: it runs without them
             const costBefore = threadCost(session, agent);
+            // 0 is what a crashed start reports, not the thread's total
             const saveTotal = (total: number) =>
-                SessionModel.updateOne({ _id: data.sessionId }, { $set: { [`costTotals.${agent}`]: total } }).catch((e) => console.error(`Couldn't save the thread's cost: ${errorKind(e)}`));
+                total > 0 && SessionModel.updateOne({ _id: data.sessionId }, { $set: { [`costTotals.${agent}`]: total } }).catch((e) => console.error(`Couldn't save the thread's cost: ${errorKind(e)}`));
             let rules: { before: string; notesDir: string } | undefined;
             try {
                 const before = await ensureRules(run.dirs.session, tasks.reduce((max, t) => Math.max(max, t.n), 0), memoryDir);

@@ -89,7 +89,7 @@ export async function runAgent(
                 // updateOne, not session.save(): save() throws if the session was deleted mid-run
                 SessionModel.updateOne(
                     { _id: sessionId },
-                    { $set: { [`threads.${adapter.id}`]: agentSessionId }, $unset: { [`costTotals.${adapter.id}`]: "" } }, // a new thread starts counting again
+                    { $set: { [`threads.${adapter.id}`]: agentSessionId, [`costTotals.${adapter.id}`]: 0 } }, // a new thread starts counting again
                 ).catch((e) =>
                     console.error("Couldn't save the thread id:", e),
                 );
