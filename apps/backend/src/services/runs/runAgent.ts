@@ -1,6 +1,6 @@
 import { SessionModel } from "db/client";
 import type { Message, ToolUse } from "commons/types";
-import { createPolicy, isInside, realPath, type AgentAdapter, type EditMode, type RunIntegration, type RunResult } from "../../adapters/index";
+import { createPolicy, isInside, realPath, type AgentAdapter, type EditMode, type RunContext, type RunIntegration, type RunResult } from "../../adapters/index";
 import { errorKind } from "../../lib/errors";
 import { ROOT } from "../../lib/paths";
 import type { Client } from "../../lib/client";
@@ -50,10 +50,10 @@ export async function runAgent(
         memoryDir: string; // canonical
         notesDir?: string; // canonical: the session's rules/; missing if the rules can't be used
         onPlan?: (plan: string) => void;
-        command?: { name: string; args: string; route: "command" | "mode" };
+        command?: RunContext["command"];
         review?: boolean; // a /code-review: git reads run in plan mode
         costBefore?: number; // the thread's running total cost before this run
-        started: { value: boolean; thread?: string; total?: number; proof?: string }; // value: set when adapter.run was really called; thread: the id the adapter reported for a new thread; total: the thread's running total cost after the run
+        started: { value: boolean; thread?: string; total?: number; proof?: string; route?: "prompt" }; // value: set when adapter.run was really called; thread: the id the adapter reported for a new thread; total: the thread's running total cost after the run
     },
     controller: AbortController,
 ): Promise<Message> {
@@ -111,6 +111,7 @@ export async function runAgent(
         });
         opts.started.total = result.totalCostUsd;
         opts.started.proof = result.proof;
+        opts.started.route = result.route;
     } catch (e) {
         // Adapters shouldn't throw; this keeps a buggy one from hanging the UI
         console.error(`${adapter.name} adapter threw: ${errorKind(e)}`);

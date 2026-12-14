@@ -23,10 +23,10 @@ export async function compactThread(sessionId: string, signal: AbortSignal): Pro
     const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, sessionId);
     const result = await adapter.run({
         prompt: "/compact",
-        command: { name: "compact", args: "", route: "command" },
+        command: { name: "compact", args: "", route: "command", fallback: "/compact" },
         cwd: await realPath(workspace.path),
         resume: thread,
-        mode: "default",
+        mode: adapter.capabilities.modes.includes("default") ? "default" : "plan", // nothing runs, so the mode only has to be one it takes
         integrations: [],
         limits: {},
         signal,

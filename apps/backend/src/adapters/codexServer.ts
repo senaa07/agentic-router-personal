@@ -1,0 +1,229 @@
+import type { ThreadItem } from "@openai/codex-sdk";
+
+// A small client for `codex app-server` (JSON lines over stdio), for what `codex exec` can't do:
+// its own /review, plan mode, compact and skills. One process per command run, ended afterwards.
+// Never calls account/login/start: that would replace the user's own login. Every request the server makes is refused.
+
+const WAIT_MS = 60_000; // a request the server never answers
+
+type Raw = Record<string, any>;
+class RpcError extends Error {
+    constructor(
+        message: string,
+        readonly code?: number,
+    ) {
+        super(message);
+    }
+}
+
+// The processes and everything below them, deepest first, so nothing is left to respawn
+export async function killTree(roots: number[]) {
+    const ps = await Bun.$`ps -Ao pid=,ppid=`.quiet().nothrow();
+    const procs = ps.stdout
+        .toString()
+        .split("\n")
+        .map((l) => /^\s*(\d+)\s+(\d+)/.exec(l))
+        .filter((m): m is RegExpExecArray => !!m)
+        .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]) }));
+    const tree: number[] = [];
+    const visit = (pid: number) => {
+        for (const child of procs.filter((p) => p.ppid === pid)) visit(child.pid);
+        tree.push(pid);
+    };
+    roots.forEach(visit);
+    for (const pid of tree) {
+        try {
+            process.kill(pid, "SIGKILL");
+        } catch {} // already gone
+    }
+}
+
+const status = (s: string) => (s === "inProgress" ? "in_progress" : s === "completed" ? "completed" : "failed");
+
+// The server's item -> the SDK's shape, so the adapter's own item handling is reused. Items it has no use for: undefined.
+export function toSdkItem(item: Raw): ThreadItem | undefined {
+    const id = String(item.id);
+    switch (item.type) {
+        case "agentMessage":
+        case "plan":
+            return { id, type: "agent_message", text: String(item.text ?? "") };
+        case "exitedReviewMode": // the review's text is its reply
+            return { id, type: "agent_message", text: String(item.review ?? "") };
+        case "commandExecution":
+            return { id, type: "command_execution", command: String(item.command), aggregated_output: item.aggregatedOutput ?? "", exit_code: item.exitCode ?? undefined, status: status(item.status) } as ThreadItem;
+        case "fileChange":
+            return { id, type: "file_change", changes: (item.changes ?? []).map((c: Raw) => ({ path: c.path, kind: c.kind?.type })), status: item.status === "completed" ? "completed" : "failed" } as ThreadItem;
+        case "mcpToolCall":
+            return { id, type: "mcp_tool_call", server: item.server, tool: item.tool, arguments: item.arguments, status: status(item.status) } as ThreadItem;
+        case "webSearch":
+            return { id, type: "web_search", query: String(item.query ?? "") };
+    }
+}
+
+// /code-review's text: nothing = the uncommitted changes; "base <branch>" and "commit <sha>"; else the text is the instruction
+export function reviewTarget(args: string) {
+    const base = /^base\s+(\S+)$/.exec(args);
+    const commit = /^commit\s+(\S+)$/.exec(args);
+    return base ? { type: "baseBranch", branch: base[1] } : commit ? { type: "commit", sha: commit[1], title: null } : args ? { type: "custom", instructions: args } : { type: "uncommittedChanges" };
+}
+
+export type ServerOptions = {
+    bin: string;
+    env: Record<string, string>;
+    flags: string[]; // extra `-c key=value` arguments, as the normal run gets
+    cwd: string;
+    thread?: string; // none: a new thread is started
+    model?: string;
+    sandbox: "read-only" | "workspace-write";
+    config: Record<string, unknown>; // mcp_servers, writable roots...
+    command: { name: string; args: string; route: "command" | "mode" };
+    signal: AbortSignal;
+    onThread(id: string): void;
+    onItem(item: ThreadItem, phase: "started" | "completed"): Promise<void> | void;
+    onWarning(message: string): void;
+};
+// unsupported: the method is missing or the server doesn't start, so the prompt route takes over
+export type ServerOutcome = { kind: "done"; proof?: string } | { kind: "unsupported"; reason: string } | { kind: "failed"; message: string } | { kind: "stopped" };
+
+// Ends with an outcome on every path, and the process (with everything it started) is gone afterwards
+export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
+    if (o.signal.aborted) return { kind: "stopped" };
+    let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
+    try {
+        proc = Bun.spawn([o.bin, "app-server", ...o.flags], { cwd: o.cwd, env: o.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    } catch (e) {
+        return { kind: "unsupported", reason: `the app server didn't start: ${e instanceof Error ? e.message : String(e)}` };
+    }
+    let finish!: (r: ServerOutcome) => void;
+    const ended = new Promise<ServerOutcome>((r) => (finish = r));
+    let ready = false; // the handshake is done: an end before it means the server doesn't start
+    let stderr = "";
+    const waiting = new Map<number, { ok(v: Raw): void; fail(e: Error): void }>();
+    let next = 1;
+    const seen = { entered: false, exited: false, compacted: false, plan: false };
+    let lastError: string | undefined;
+    let queue: Promise<unknown> = Promise.resolve(); // items are handled in order
+
+    const send = (m: Raw) => {
+        try {
+            proc.stdin.write(JSON.stringify(m) + "\n");
+            proc.stdin.flush();
+        } catch (e) {
+            finish({ kind: "failed", message: `Couldn't write to the Codex app server: ${e instanceof Error ? e.message : String(e)}` });
+        }
+    };
+    const call = (method: string, params: Raw) =>
+        new Promise<Raw>((ok, fail) => {
+            const id = next++;
+            const timer = setTimeout(() => (waiting.delete(id), fail(new Error(`${method} got no answer`))), WAIT_MS);
+            waiting.set(id, { ok: (v) => (clearTimeout(timer), ok(v)), fail: (e) => (clearTimeout(timer), fail(e)) });
+            send({ id, method, params });
+        });
+
+    const proofOf = (): string | undefined => {
+        const { name, route } = o.command;
+        if (route === "mode") return seen.plan ? "plan item" : undefined;
+        if (name === "code-review") return seen.entered && seen.exited ? "exitedReviewMode" : undefined;
+        if (name === "compact") return seen.compacted ? "contextCompaction" : undefined;
+        return "accepted"; // a skill: the server took the turn
+    };
+    const onNote = (m: Raw) => {
+        const p = m.params ?? {};
+        if (m.method === "item/started" || m.method === "item/completed") {
+            const phase = m.method === "item/started" ? "started" : "completed";
+            const raw = p.item ?? {};
+            if (raw.type === "enteredReviewMode") seen.entered = true;
+            if (phase === "completed") {
+                if (raw.type === "exitedReviewMode") seen.exited = true;
+                if (raw.type === "contextCompaction") seen.compacted = true;
+                if (raw.type === "plan") seen.plan = true;
+            }
+            const item = toSdkItem(raw);
+            if (item) queue = queue.then(() => o.onItem(item, phase)).catch((e) => finish({ kind: "failed", message: `Couldn't handle an item: ${e instanceof Error ? e.message : String(e)}` }));
+        } else if (m.method === "error") {
+            if (p.willRetry) o.onWarning(String(p.error?.message ?? "Codex is retrying."));
+            else if (p.error?.message) lastError = p.error.message;
+        } else if (m.method === "turn/completed") {
+            queue.then(() => {
+                const turn = p.turn ?? {};
+                if (turn.status === "completed") finish({ kind: "done", proof: proofOf() });
+                else if (turn.status === "interrupted") finish({ kind: "stopped" });
+                else finish({ kind: "failed", message: turn.error?.message ?? lastError ?? "Codex's turn failed." });
+            });
+        }
+    };
+    const onLine = (line: string) => {
+        let m: Raw;
+        try {
+            m = JSON.parse(line);
+        } catch {
+            return finish({ kind: "failed", message: "The Codex app server sent a line that isn't JSON." });
+        }
+        if (m === null || typeof m !== "object") return finish({ kind: "failed", message: "The Codex app server sent an unexpected message." });
+        if (m.id !== undefined && m.method) return send({ id: m.id, error: { code: -32000, message: "AgenticRouter doesn't answer requests from the app server." } });
+        if (m.id !== undefined) {
+            const w = waiting.get(m.id);
+            waiting.delete(m.id);
+            if (w) m.error ? w.fail(new RpcError(String(m.error.message ?? "request failed"), m.error.code)) : w.ok(m.result ?? {});
+        } else onNote(m);
+    };
+    // Read both pipes until they close; a server that exits without a result is a crash (or doesn't start)
+    const dec = new TextDecoder();
+    const reading = (async () => {
+        let buf = "";
+        for await (const chunk of proc.stdout) {
+            buf += dec.decode(chunk, { stream: true });
+            for (let i; (i = buf.indexOf("\n")) >= 0; buf = buf.slice(i + 1)) if (buf.slice(0, i).trim()) onLine(buf.slice(0, i));
+        }
+    })().catch((e) => finish({ kind: "failed", message: `Couldn't read the Codex app server: ${e instanceof Error ? e.message : String(e)}` }));
+    const draining = (async () => {
+        for await (const chunk of proc.stderr) stderr = (stderr + dec.decode(chunk, { stream: true })).slice(-1000);
+    })().catch(() => {});
+    void proc.exited.then(async () => {
+        await reading;
+        await queue;
+        const tail = stderr.trim().split("\n").at(-1) ?? "";
+        finish(ready ? { kind: "failed", message: `The Codex app server ended before the command finished${tail ? `: ${tail}` : ""}.` } : { kind: "unsupported", reason: `the app server ended at once${tail ? `: ${tail}` : ""}` });
+    });
+
+    const start = async () => {
+        const { command } = o;
+        await call("initialize", { clientInfo: { name: "agentic-router", title: null, version: "0" }, capabilities: { experimentalApi: true } });
+        send({ method: "initialized" });
+        ready = true;
+        const params = { cwd: o.cwd, sandbox: o.sandbox, approvalPolicy: "never", ...(o.model && { model: o.model }), config: o.config };
+        const opened = o.thread ? await call("thread/resume", { threadId: o.thread, ...params }) : await call("thread/start", params);
+        const threadId: string = opened.thread?.id ?? o.thread;
+        if (!o.thread) o.onThread(threadId);
+        if (command.route === "mode") {
+            // Plan mode is experimental; the model is the thread's own
+            await call("turn/start", { threadId, input: [{ type: "text", text: command.args, text_elements: [] }], collaborationMode: { mode: "plan", settings: { model: opened.model, reasoning_effort: null, developer_instructions: null } } });
+        } else if (command.name === "code-review") await call("review/start", { threadId, target: reviewTarget(command.args) });
+        else if (command.name === "compact") await call("thread/compact/start", { threadId });
+        else {
+            const entries: Raw[] = (await call("skills/list", { cwds: [o.cwd] })).data ?? [];
+            const skill = entries.flatMap((e) => e.skills ?? []).find((s: Raw) => s.name === command.name);
+            if (!skill) throw new RpcError(`unknown skill ${command.name}`, -32601);
+            const input: Raw[] = [{ type: "skill", name: skill.name, path: skill.path }];
+            if (command.args) input.push({ type: "text", text: command.args, text_elements: [] });
+            await call("turn/start", { threadId, input });
+        }
+    };
+    const missing = /unknown (variant|method)|not found|not supported|unsupported|experimental/i;
+    start().catch((e) => {
+        if (!ready) finish({ kind: "unsupported", reason: e instanceof Error ? e.message : String(e) });
+        else if (e instanceof RpcError && (e.code === -32601 || o.command.route === "mode" || missing.test(e.message))) finish({ kind: "unsupported", reason: e.message });
+        else finish({ kind: "failed", message: e instanceof Error ? e.message : String(e) });
+    });
+    const onAbort = () => finish({ kind: "stopped" });
+    o.signal.addEventListener("abort", onAbort, { once: true });
+    try {
+        return await ended;
+    } finally {
+        o.signal.removeEventListener("abort", onAbort);
+        for (const w of waiting.values()) w.fail(new Error("closed"));
+        await killTree([proc.pid]).catch((e) => console.error(`Couldn't end the Codex app server: ${e instanceof Error ? e.message : String(e)}`));
+        await proc.exited;
+        await draining;
+    }
+}

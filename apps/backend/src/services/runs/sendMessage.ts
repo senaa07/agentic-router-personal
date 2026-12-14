@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { APP_COMMANDS, continuable, isConfirmed, parseSlash, readOnlyCommand, type AgentId, type CommandRecord, type Message, type OutgoingMessageType, type Task } from "commons/types";
+import { APP_COMMANDS, FALLBACKS, continuable, isConfirmed, parseSlash, readOnlyCommand, type AgentId, type CommandRecord, type Message, type OutgoingMessageType, type Task } from "commons/types";
 import type { AddMessageSchemaType } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { resolveRun, skippedNote } from "../marketplace/resolve";
@@ -192,7 +192,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
 
         let reply: Message;
         let note: string | undefined;
-        const adapterStarted: { value: boolean; thread?: string; total?: number; proof?: string } = { value: false };
+        const adapterStarted: { value: boolean; thread?: string; total?: number; proof?: string; route?: "prompt" } = { value: false };
         let planned: string | undefined;
         try {
             // Built from the session as it was before this message's task was added
@@ -249,7 +249,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                     started: adapterStarted,
                     // /plan records the plan and stops; a review has no plan to keep
                     onPlan: command === "plan" ? (plan) => void (planned = plan.trim() || planned) : readOnly ? () => {} : undefined,
-                    command: resolved && (resolved.route === "command" || resolved.route === "mode") ? { name: resolved.name, args: resolved.args, route: resolved.route } : undefined,
+                    command: resolved && (resolved.route === "command" || resolved.route === "mode") ? { name: resolved.name, args: resolved.args, route: resolved.route, fallback: FALLBACKS[resolved.name]?.(resolved.args) ?? resolved.send } : undefined,
                     review: command === "code-review" && readOnly,
                 },
                 controller,
@@ -257,17 +257,20 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             if (adapterStarted.total !== undefined) await saveTotal(adapterStarted.total);
             if (command === "plan") reply = await savePlan(client, reply, planned, run, agent, signInNote);
             if (resolved && reply.role === "assistant") {
+                // The provider couldn't run its own command: the prompt ran instead, and the record says so
+                const fellBack = adapterStarted.route === "prompt" && resolved.route !== "prompt";
+                const route: CommandRecord["route"] = fellBack ? "prompt" : (resolved.route as CommandRecord["route"]);
+                const sent = fellBack ? (FALLBACKS[resolved.name]?.(resolved.args) ?? resolved.send) : resolved.send;
                 // The proof is the provider's own signal; a prompt only proves it was sent
                 const ok = reply.payload.type === "result";
-                const proof = resolved.route === "prompt" ? (adapterStarted.value && ok ? "prompt" : undefined) : adapterStarted.proof;
-                const route = resolved.route as CommandRecord["route"];
+                const proof = route === "prompt" ? (adapterStarted.value && ok ? "prompt" : undefined) : adapterStarted.proof;
                 const confirmed = isConfirmed(agent, resolved.name, route, proof);
                 // A plan or review that changed files says so
                 const files = readOnly ? await run.changed().catch((e) => (console.error(`Couldn't compare the project's files: ${errorKind(e)}`), [] as string[])) : [];
                 if (files.length) reply = { ...reply, payload: { ...reply.payload, message: `${reply.payload.message}\n\nFiles changed while this ran: ${files.slice(0, 20).join(", ")}${files.length > 20 ? ` and ${files.length - 20} more` : ""}` } };
-                const record: CommandRecord = { name: resolved.name, provider: agent, route, sent: resolved.send.slice(0, 200), confirmed, ...(proof && { proof }) };
+                const record: CommandRecord = { name: resolved.name, provider: agent, route, sent: sent.slice(0, 200), confirmed, ...(proof && { proof }) };
                 await SessionModel.updateOne({ _id: data.sessionId, "tasks.n": run.n }, { $set: { "tasks.$.commandRun": record } }).catch((e) => console.error(`Couldn't save the command record: ${errorKind(e)}`));
-                await logCommand(run.dirs.session, { provider: agent, name: resolved.name, route, sent: resolved.send, confirmed, files });
+                await logCommand(run.dirs.session, { provider: agent, name: resolved.name, route, sent, confirmed, files });
                 // Claude's review runs in a subagent: the main conversation doesn't know its result, so the next run is told (2,000 characters)
                 if (agent === "claude" && command === "code-review" && ok) {
                     await SessionModel.updateOne({ _id: data.sessionId }, { $set: { pendingReview: { agent, text: reply.payload.message.slice(0, 2000) } } }).catch((e) => console.error(`Couldn't keep the review result: ${errorKind(e)}`));

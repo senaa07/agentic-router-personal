@@ -13,9 +13,10 @@ import type { ModelOption, SkillInfo, Usage } from "commons/types";
 import { codexPluginOverride, ensureCodexCopy } from "../services/marketplace/plugins/codexCopy";
 import { getApiKey } from "../services/settings/settings";
 import { isInside, realPath } from "./policy";
+import { killTree, runServer } from "./codexServer";
 import { replyText } from "./reply";
 import { errorKind } from "../lib/errors";
-import type { AgentAdapter, RunIntegration, RunResult } from "./types";
+import type { AgentAdapter, RunContext, RunIntegration, RunResult } from "./types";
 
 // OpenAI Codex, via @openai/codex-sdk (which drives the bundled `codex exec` CLI).
 //
@@ -109,18 +110,7 @@ async function killCodexTree(cwd: string) {
             p.cmd.startsWith(CODEX_BIN) &&
             p.cmd.includes(`--cd ${cwd}`),
     );
-    const tree: number[] = [];
-    const visit = (pid: number) => {
-        for (const child of procs.filter((p) => p.ppid === pid))
-            visit(child.pid);
-        tree.push(pid);
-    };
-    roots.forEach((r) => visit(r.pid));
-    for (const pid of tree) {
-        try {
-            process.kill(pid, "SIGKILL");
-        } catch {} // already gone
-    }
+    await killTree(roots.map((r) => r.pid));
 }
 
 // Signed in = an OpenAI key in Settings, or the CLI's own `codex login`
@@ -239,6 +229,47 @@ const MODES: AgentAdapter["capabilities"]["modes"] = ["acceptEdits", "plan"];
 const byPriority = (a: CatalogModel, b: CatalogModel) =>
     (a.priority ?? 99) - (b.priority ?? 99);
 
+// What a run needs whichever way it talks to Codex (the SDK or the app server): config, environment and sandbox
+async function prepare(ctx: RunContext) {
+    const { servers, skipped, env: headerEnv } = toCodexMcp(ctx.integrations);
+    // A plugin whose Codex copy can't be made is left out; the run goes on
+    const plugins: string[] = [];
+    const lost: string[] = [];
+    for (const p of ctx.integrations) {
+        if (p.config.kind !== "plugin") continue;
+        try {
+            await ensureCodexCopy(p.name, p.config);
+            plugins.push(p.name);
+        } catch (e) {
+            console.error(`Codex copy of plugin "${p.name}" failed: ${errorKind(e)}`);
+            lost.push(`${p.name} (${e instanceof Error ? e.message : "copy failed"})`);
+        }
+    }
+    const pluginOverride = codexPluginOverride(plugins);
+    const apiKey = await getApiKey("openai");
+    const config = Object.keys(servers).length
+        ? {
+              mcp_servers: servers,
+              // Commands Codex runs see the header variables empty (the MCP client reads them from
+              // Codex's own environment). `set` adds to the user's own policy; nothing is read from their config.
+              ...(Object.keys(headerEnv).length && { shell_environment_policy: { set: Object.fromEntries(Object.keys(headerEnv).map((v) => [v, ""])) } }),
+          }
+        : undefined;
+    // Giving the SDK an environment replaces the one it would inherit, so it is the app's own plus the headers
+    const env = Object.keys(headerEnv).length ? codexEnv(headerEnv) : undefined;
+    const cwd = ctx.notesOnly && ctx.notesDir ? ctx.notesDir : ctx.cwd; // a follow-up can't write in the project
+    const options: ThreadOptions = {
+        model: ctx.model,
+        workingDirectory: cwd,
+        // Workspaces needn't be git repos; the sandbox below is what keeps them safe
+        skipGitRepoCheck: true,
+        sandboxMode: ctx.mode === "plan" ? "read-only" : "workspace-write",
+        approvalPolicy: "never",
+        ...(ctx.memoryDir && !ctx.notesOnly && { additionalDirectories: [ctx.memoryDir, ...(ctx.notesDir ? [ctx.notesDir] : [])] }),
+    };
+    return { skipped, lost, pluginOverride, apiKey, config, env, cwd, options };
+}
+
 export const codexAdapter: AgentAdapter = {
     id: "codex",
     name: "Codex",
@@ -248,7 +279,8 @@ export const codexAdapter: AgentAdapter = {
         integrations: true,
         modes: MODES,
     },
-    commands: {},
+    // Its own review, plan mode and compact run through the app server (codexServer.ts); skills are in the live list
+    commands: { "code-review": "command", compact: "command", plan: "mode" },
     // Codex reads skills from <repo>/.agents/skills (also .codex/skills and $CODEX_HOME/skills)
     skillDir: (cwd, name) => join(cwd, ".agents", "skills", name),
 
@@ -360,48 +392,16 @@ export const codexAdapter: AgentAdapter = {
                     "Codex can't ask before each change. Switch the edit mode to Auto-accept edits (sandboxed to the workspace) or Plan only (read-only).",
             };
         }
-        const { servers, skipped, env: headerEnv } = toCodexMcp(ctx.integrations);
-        // A plugin whose Codex copy can't be made is left out; the run goes on
-        const plugins: string[] = [];
-        const lost: string[] = [];
-        for (const p of ctx.integrations) {
-            if (p.config.kind !== "plugin") continue;
-            try {
-                await ensureCodexCopy(p.name, p.config);
-                plugins.push(p.name);
-            } catch (e) {
-                console.error(`Codex copy of plugin "${p.name}" failed: ${errorKind(e)}`);
-                lost.push(`${p.name} (${e instanceof Error ? e.message : "copy failed"})`);
-            }
-        }
-        const pluginOverride = codexPluginOverride(plugins);
-        const apiKey = await getApiKey("openai");
+        const prep = await prepare(ctx);
+        const { skipped, lost, cwd, options } = prep;
         const codex = new Codex({
-            apiKey, // undefined -> the CLI's own `codex login`
+            apiKey: prep.apiKey, // undefined -> the CLI's own `codex login`
             // OPENAI_BASE_URL lets tests and proxies point Codex elsewhere
             baseUrl: process.env.OPENAI_BASE_URL,
-            // Giving the SDK an environment replaces the one it would inherit, so it is the app's own plus the headers
-            env: Object.keys(headerEnv).length ? codexEnv(headerEnv) : undefined,
-            config: Object.keys(servers).length
-                ? {
-                      mcp_servers: servers,
-                      // Commands Codex runs see the header variables empty (the MCP client reads them from
-                      // Codex's own environment). `set` adds to the user's own policy; nothing is read from their config.
-                      ...(Object.keys(headerEnv).length && { shell_environment_policy: { set: Object.fromEntries(Object.keys(headerEnv).map((v) => [v, ""])) } }),
-                  }
-                : undefined,
-            configOverrides: pluginOverride ? [pluginOverride] : undefined,
+            env: prep.env,
+            config: prep.config,
+            configOverrides: prep.pluginOverride ? [prep.pluginOverride] : undefined,
         });
-        const cwd = ctx.notesOnly && ctx.notesDir ? ctx.notesDir : ctx.cwd; // a follow-up can't write in the project
-        const options: ThreadOptions = {
-            model: ctx.model,
-            workingDirectory: cwd,
-            // Workspaces needn't be git repos; the sandbox below is what keeps them safe
-            skipGitRepoCheck: true,
-            sandboxMode: ctx.mode === "plan" ? "read-only" : "workspace-write",
-            approvalPolicy: "never",
-            ...(ctx.memoryDir && !ctx.notesOnly && { additionalDirectories: [ctx.memoryDir, ...(ctx.notesDir ? [ctx.notesDir] : [])] }),
-        };
         const thread = ctx.resume
             ? codex.resumeThread(ctx.resume, options)
             : codex.startThread(options);
@@ -414,6 +414,9 @@ export const codexAdapter: AgentAdapter = {
         let wrote = false;
         let usage: CodexUsage | null = null;
         let failure: string | undefined;
+        let proof: string | undefined; // the app server's own signal that the command ran
+        let served = false; // the app server ran it: there is nothing for the SDK to run
+        let fallback = false; // it couldn't: the SDK gets the fallback prompt
         const warnings: string[] = [];
         const memoryDir = ctx.memoryDir && (await realPath(ctx.memoryDir));
         const notesDir = ctx.notesDir && (await realPath(ctx.notesDir));
@@ -543,13 +546,40 @@ export const codexAdapter: AgentAdapter = {
         try {
             // Stopped before it began (the listener below never fires on an aborted signal)
             if (ctx.signal.aborted) return { type: "stopped", message: "" };
+            // The provider's own command runs through the app server; if it can't, the prompt route takes over
+            if (ctx.command) {
+                const out = await runServer({
+                    bin: CODEX_BIN!,
+                    env: { ...(prep.env ?? codexEnv({})), ...(prep.apiKey && { CODEX_API_KEY: prep.apiKey }) },
+                    flags: [
+                        ...(prep.pluginOverride ? ["-c", prep.pluginOverride] : []),
+                        ...(process.env.OPENAI_BASE_URL ? ["-c", `openai_base_url=${JSON.stringify(process.env.OPENAI_BASE_URL)}`] : []),
+                    ],
+                    cwd,
+                    thread: ctx.resume,
+                    model: ctx.model,
+                    sandbox: options.sandboxMode === "read-only" ? "read-only" : "workspace-write",
+                    config: { ...prep.config, ...(options.additionalDirectories && { sandbox_workspace_write: { writable_roots: options.additionalDirectories } }) },
+                    command: ctx.command,
+                    signal: ctx.signal,
+                    onThread: ctx.onSession,
+                    onItem,
+                    onWarning: (w) => warnings.push(w),
+                });
+                if (out.kind === "stopped") return { type: "stopped", message: "" };
+                if (out.kind === "failed") return { type: "error", message: out.message, proof };
+                if (out.kind === "unsupported") {
+                    console.warn(`Codex's own /${ctx.command.name} isn't available: ${out.reason}`);
+                    fallback = true;
+                } else (served = true), (proof = out.proof);
+                if (failure) return { type: "error", message: failure };
+            }
             ctx.signal.addEventListener("abort", onAbort, { once: true });
+            const text = fallback ? ctx.command!.fallback : ctx.prompt;
             const prompt = ctx.context
-                ? `<context>\n${ctx.context.replace(/<\/context/gi, "<\\/context")}\n</context>\n\n${ctx.prompt}`
-                : ctx.prompt;
-            const { events } = await thread.runStreamed(prompt, {
-                signal: sdkAbort.signal,
-            });
+                ? `<context>\n${ctx.context.replace(/<\/context/gi, "<\\/context")}\n</context>\n\n${text}`
+                : text;
+            const events = served ? (async function* () {})() : (await thread.runStreamed(prompt, { signal: sdkAbort.signal })).events;
             for await (const event of events as AsyncGenerator<ThreadEvent>) {
                 if (event.type === "thread.started") {
                     if (!ctx.resume) ctx.onSession(event.thread_id);
@@ -597,12 +627,14 @@ export const codexAdapter: AgentAdapter = {
             const extra = warnings.length ? `\n\n${warnings.at(-1)}` : "";
             return { type: "error", message: `${failure}${extra}`, usage: u };
         }
-        if (!reply.value())
+        const route = fallback ? ({ route: "prompt" } as const) : {};
+        if (!reply.value() && !(served && proof))
             return {
                 type: "error",
                 message: warnings.at(-1) ?? "Codex finished without a reply.",
                 usage: u,
+                ...route,
             };
-        return { type: "result", message: notes + reply.value(), usage: u };
+        return { type: "result", message: notes + (reply.value() || `Codex ran /${ctx.command?.name}.`), usage: u, proof, ...route };
     },
 };
