@@ -6,8 +6,10 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-function Select({ ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) {
-  return <SelectPrimitive.Root data-slot="select" {...props} />;
+// Inside a form Radix keeps a hidden native <select>. When the value and the options change together (another
+// provider's models), it reports "" although nobody chose anything. No item here has an empty value, so "" is dropped.
+function Select({ onValueChange, ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) {
+  return <SelectPrimitive.Root data-slot="select" onValueChange={(v) => v && onValueChange?.(v)} {...props} />;
 }
 
 function SelectGroup({ ...props }: React.ComponentProps<typeof SelectPrimitive.Group>) {
