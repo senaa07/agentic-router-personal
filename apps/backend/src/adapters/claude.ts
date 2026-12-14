@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+    forkSession,
     query,
     type McpServerConfig,
     type Options,
@@ -240,10 +241,14 @@ export function localOutput(content: string) {
 // worked: there is a sign that it did something (its proof, a plan, a tool call), so silence is no error
 export function noTextReply(local: { stdout: string[]; stderr: string[] }, worked = false): { type: "result" | "error"; message: string } {
     const stdout = local.stdout.join("\n\n");
+    if (refusedByClaude(stdout)) return { type: "error", message: stdout };
     if (stdout) return { type: "result", message: stdout };
     const stderr = local.stderr.join("\n\n");
     return { type: worked && !stderr ? "result" : "error", message: stderr || "Claude Code finished without any text." };
 }
+
+// Claude lists commands it then refuses: the whole reply is "/x isn't available ..." and it ran nothing
+export const refusedByClaude = (text: string) => /^\/[\w:.-]+ isn't available\b[^\n]*$/.test(text.trim());
 
 // total_cost_usd is the running total of a resumed thread; a total below the earlier one means the count started again
 export const runCost = (total: number, before = 0) => (total >= before ? total - before : total);
@@ -296,7 +301,7 @@ export const claudeAdapter: AgentAdapter = {
         modes: ["default", "acceptEdits", "plan"],
     },
     // The rest of the commands Claude lists (skills, plugin commands) are run as typed
-    commands: { "code-review": "command", compact: "command", plan: "mode" },
+    commands: { "code-review": "command", compact: "command", plan: "mode", side: "command", goal: "command", usage: "command" },
     // Its plan mode writes the plan here; a plansDirectory outside the project is ignored
     planDir: join(homedir(), ".claude", "plans"),
     skillDir: (cwd, name) => join(cwd, ".claude", "skills", name),
@@ -333,6 +338,10 @@ export const claudeAdapter: AgentAdapter = {
         return commands
             .map(commandInfo)
             .sort((a, b) => a.name.localeCompare(b.name));
+    },
+
+    async fork({ cwd, thread }) {
+        return (await forkSession(thread, { dir: cwd })).sessionId;
     },
 
     async test(integration, cwd) {
@@ -397,6 +406,8 @@ export const claudeAdapter: AgentAdapter = {
     async run(ctx) {
         const found: { proof?: string } = {};
         const result = await runClaude(ctx, found);
+        // A side question ran in a copy: its cost total and what it was told are not the session's thread's
+        if (ctx.command?.name === "side") return { ...result, totalCostUsd: undefined, delivered: false, ...(found.proof && { proof: found.proof }) };
         return found.proof ? { ...result, proof: found.proof } : result;
     },
 };
@@ -410,6 +421,7 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
         let usedTools = false;
         const local = { stdout: [] as string[], stderr: [] as string[] }; // what a local command printed
         const reply = replyText([ctx.memoryDir, ctx.sessionDir]);
+        const side = ctx.command?.name === "side" && !!ctx.resume;
         const { mcpServers, plugins } = toSdkOptions(ctx.integrations);
 
         // ctx.signal is the user's Stop. It isn't passed to the SDK: the SDK's own abort
@@ -467,9 +479,12 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
         };
 
         const q = query({
-            prompt: ctx.prompt,
+            // /side asks the question in a copy of the thread: nothing is saved, the session's thread stays as it was
+            prompt: side ? ctx.command!.args : ctx.prompt,
             options: {
                 cwd: ctx.cwd,
+                ...(side && { forkSession: true, persistSession: false }),
+                ...(ctx.effort && { effort: ctx.effort }),
                 // Run without asking. Read-only only: anything listed here skips the
                 // permission flow, so Edit/Write/Bash must not be, or they'd never ask
                 allowedTools: ["Read", "Glob", "Grep"],
@@ -640,6 +655,7 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
             for await (const event of q) {
                 if (event.type === "system" && event.subtype === "init") {
                     if (!ctx.resume) ctx.onSession(event.session_id);
+                    if (side && event.session_id !== ctx.resume) found.proof = "forked thread";
                     if (ctx.command?.route === "mode" && event.permissionMode === "plan") found.proof = "permissionMode plan";
                 } else if (event.type === "system" && event.subtype === "compact_boundary") {
                     // An automatic compact in another command's run proves nothing
@@ -701,6 +717,11 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                         const none = noTextReply(local, !!found.proof || usedTools);
                         if (none.type === "error") found.proof = undefined; // it didn't run
                         return { ...none, usage, totalCostUsd };
+                    }
+                    // Not a success: it ran nothing, so it can't be confirmed
+                    if (event.subtype === "success" && !event.is_error && refusedByClaude(reply.value() || event.result)) {
+                        found.proof = undefined;
+                        return { type: "error", message: (reply.value() || event.result).trim(), usage, totalCostUsd };
                     }
                     if (event.subtype === "success") {
                         // is_error: the turn ended on an API error (e.g. bad key); result holds its text

@@ -265,6 +265,7 @@ async function prepare(ctx: RunContext) {
         skipGitRepoCheck: true,
         sandboxMode: ctx.mode === "plan" ? "read-only" : "workspace-write",
         approvalPolicy: "never",
+        ...(ctx.effort && { modelReasoningEffort: ctx.effort }),
         ...(ctx.memoryDir && !ctx.notesOnly && { additionalDirectories: [ctx.memoryDir, ...(ctx.notesDir ? [ctx.notesDir] : [])] }),
     };
     return { skipped, lost, pluginOverride, apiKey, config, env, cwd, options };
@@ -280,7 +281,7 @@ export const codexAdapter: AgentAdapter = {
         modes: MODES,
     },
     // Its own review, plan mode and compact run through the app server (codexServer.ts); skills are in the live list
-    commands: { "code-review": "command", compact: "command", plan: "mode" },
+    commands: { "code-review": "command", compact: "command", plan: "mode", side: "command", goal: "command", usage: "command", ps: "command", skills: "command", hooks: "command", plugins: "command", apps: "command", memories: "command" },
     // Codex reads skills from <repo>/.agents/skills (also .codex/skills and $CODEX_HOME/skills)
     skillDir: (cwd, name) => join(cwd, ".agents", "skills", name),
 
@@ -383,6 +384,29 @@ export const codexAdapter: AgentAdapter = {
 
     readOnlyPaths: () => [],
 
+    // The app server's own thread/fork; the new thread's id comes back through onThread
+    async fork({ cwd, thread, signal }) {
+        const apiKey = await getApiKey("openai");
+        let forked: string | undefined;
+        const out = await runServer({
+            bin: CODEX_BIN!,
+            env: codexEnv({}),
+            apiKey,
+            flags: [...(apiKey ? ["-c", 'cli_auth_credentials_store="ephemeral"'] : []), ...(process.env.OPENAI_BASE_URL ? ["-c", `openai_base_url=${JSON.stringify(process.env.OPENAI_BASE_URL)}`] : [])],
+            cwd,
+            thread,
+            sandbox: "read-only",
+            config: {},
+            command: { name: "fork", args: "", route: "command" },
+            signal,
+            onThread: (id) => (forked = id),
+            onItem() {},
+            onWarning() {},
+        });
+        if (out.kind === "done" && forked) return forked;
+        throw new Error(out.kind === "failed" ? out.message : out.kind === "unsupported" ? `Codex can't fork: ${out.reason}` : "Codex didn't fork the thread.");
+    },
+
     async run(ctx): Promise<RunResult> {
         const started = Date.now();
         if (!MODES.includes(ctx.mode)) {
@@ -417,6 +441,7 @@ export const codexAdapter: AgentAdapter = {
         let proof: string | undefined; // the app server's own signal that the command ran
         let carried = true; // false: the app server's review or compact had no place for ctx.context
         let serverUsage: Extract<Awaited<ReturnType<typeof runServer>>, { kind: "done" }>["usage"];
+        let ended: string | undefined; // what the app server says at the end: the answer of a view command, how a goal ended
         let served = false; // the app server ran it: there is nothing for the SDK to run
         let fallback = false; // it couldn't: the SDK gets the fallback prompt
         const warnings: string[] = [];
@@ -563,6 +588,7 @@ export const codexAdapter: AgentAdapter = {
                     cwd,
                     thread: ctx.resume,
                     model: ctx.model,
+                    effort: ctx.effort,
                     sandbox: options.sandboxMode === "read-only" ? "read-only" : "workspace-write",
                     config: { ...prep.config, ...(options.additionalDirectories && { sandbox_workspace_write: { writable_roots: options.additionalDirectories } }) },
                     command: ctx.command,
@@ -579,7 +605,7 @@ export const codexAdapter: AgentAdapter = {
                 if (out.kind === "unsupported") {
                     console.warn(`Codex's own /${ctx.command.name} isn't available: ${out.reason}`);
                     fallback = true;
-                } else (served = true), (proof = out.proof), (carried = out.carried), (serverUsage = out.usage);
+                } else (served = true), (proof = out.proof), (ended = out.text), (carried = out.carried), (serverUsage = out.usage);
                 // This run's share of the tokens, in the SDK's shape
                 if (serverUsage) usage = { input_tokens: serverUsage.input, cached_input_tokens: serverUsage.cachedInput, cache_write_input_tokens: serverUsage.cacheWrite, output_tokens: serverUsage.output, reasoning_output_tokens: serverUsage.reasoningOutput };
                 if (failure) return { type: "error", message: failure };
@@ -638,13 +664,14 @@ export const codexAdapter: AgentAdapter = {
             return { type: "error", message: `${failure}${extra}`, usage: u };
         }
         const route = { ...(fallback && { route: "prompt" as const }), ...(!carried && { delivered: false }) };
-        if (!reply.value() && !(served && proof))
+        const said = [reply.value(), ended].filter(Boolean).join("\n\n");
+        if (!said && !(served && proof))
             return {
                 type: "error",
                 message: warnings.at(-1) ?? "Codex finished without a reply.",
                 usage: u,
                 ...route,
             };
-        return { type: "result", message: notes + (reply.value() || `Codex ran /${ctx.command?.name}.`), usage: u, proof, ...route };
+        return { type: "result", message: notes + (said || `Codex ran /${ctx.command?.name}.`), usage: u, proof, ...route };
     },
 };

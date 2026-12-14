@@ -61,12 +61,26 @@ export async function gitReadPaths(command: string, root: string): Promise<strin
 // Programs git starts on its own, from the repository's own settings: nothing is allowed without asking if any is set,
 // if there is a nested repository (its settings are another's), or if git can't be asked in time. Checked each time.
 const RISKY = /^(?:core\.(?:fsmonitor|hookspath|pager|worktree)|diff\.external|diff\..+\.(?:textconv|command)|filter\..+|gpg\..+|pager\..+|alias\..+|include.*|remote\..+\.(?:uploadpack|receivepack|promisor|partialclonefilter|vcs)|extensions\.partialclone)$/i;
-const git = async (root: string, args: string[]) => {
-    const p = Bun.spawn(["git", ...args], { cwd: root, stdout: "pipe", stderr: "ignore", signal: AbortSignal.timeout(3000) });
-    const out = await new Response(p.stdout).text();
-    if ((await p.exited) !== 0) throw new Error(`git ${args[0]} failed`);
+const git = async (root: string, args: string[], ms = 3000) => {
+    const p = Bun.spawn(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(ms) });
+    const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+    if ((await p.exited) !== 0) throw new Error(`git ${args.find((a) => !a.startsWith("-") && !a.includes("=")) ?? args[0]} failed${err.trim() ? `: ${err.trim().split("\n")[0]}` : ""}`);
     return out;
 };
+
+// /diff: the uncommitted changes and the names of untracked files, as text. Our own git call, so the repository's settings must not start a program;
+// the options turn off the ones a setting could name. `cut` characters at most.
+export async function projectDiff(root: string, cut = 100_000): Promise<string> {
+    if (!(await git(root, ["rev-parse", "--show-toplevel"]).then(() => true, () => false))) return "This project is not a git repository.";
+    if (await gitRunsPrograms(root)) return "Not shown: this repository's settings can start a program, or git couldn't be read. Look at it in a terminal.";
+    const safe = ["-c", "core.fsmonitor=false", "--no-pager"];
+    const head = await git(root, [...safe, "rev-parse", "--verify", "-q", "HEAD"]).then(() => true, () => false);
+    const diff = await git(root, [...safe, "diff", "--no-ext-diff", "--no-textconv", "--no-color", head ? "HEAD" : "--cached"], 20_000);
+    const untracked = (await git(root, [...safe, "ls-files", "--others", "--exclude-standard"])).trim();
+    const text = [diff.trim(), untracked && `Untracked files:\n${untracked}`].filter(Boolean).join("\n\n");
+    if (!text) return "No uncommitted changes.";
+    return text.length > cut ? `${text.slice(0, cut)}\n\n(cut here: ${text.length - cut} more characters)` : text;
+}
 export async function gitRunsPrograms(root: string, touched: string[] = []): Promise<boolean> {
     try {
         // The settings first: any later git call could already start what they name

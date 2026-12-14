@@ -129,6 +129,10 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
         }
         const mode: EditMode = readOnly ? "plan" : (data.mode ?? "default");
         if (command === "plan" && !args) throw new Error("Give the plan a task: /plan <task>");
+        if (command === "side") {
+            if (!args) throw new Error("Ask something: /side <question>");
+            if (!session.threads?.[agent]) return refuse(`There is nothing to ask about yet: ${adapter.name} has no thread in this session.`);
+        }
         // What the user added to a continuation, besides the default "Continue": it goes with the command on every route
         const extra = continued ? [...original!.added, data.message === "Continue" ? "" : data.message].filter(Boolean).map((text) => `\n\nThe user added: ${text}`).join("") : "";
         const commandPrompt = resolved && resolved.send + extra;
@@ -238,6 +242,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                     resume: session.threads?.[agent] ?? undefined,
                     model: data.model,
                     mode,
+                    effort: session.effort ?? undefined,
                     // empty = every discovered skill (the agent's default)
                     skills: session.skills.length
                         ? session.skills
@@ -286,7 +291,8 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                 }
             }
             // The session still counts as running: the follow-up may take a while, and Stop ends it
-            if (rules) await verifyRules(adapter, run, reply, { agent, prompt: data.message, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before: rules.before, memoryDir, notesDir: rules.notesDir, readOnly: mode === "plan", costBefore: adapterStarted.total ?? costBefore, onTotal: saveTotal, maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined }, controller.signal);
+            // Not after a side question or a read-only answer: no task of the session's own ran
+            if (rules && command !== "side" && adapterStarted.proof !== "answered") await verifyRules(adapter, run, reply, { agent, prompt: data.message, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before: rules.before, memoryDir, notesDir: rules.notesDir, readOnly: mode === "plan", costBefore: adapterStarted.total ?? costBefore, onTotal: saveTotal, maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined }, controller.signal);
         } catch (e) {
             // runAgent shouldn't throw; the task must still be closed if it does
             console.error(`runAgent failed: ${errorKind(e)}`);

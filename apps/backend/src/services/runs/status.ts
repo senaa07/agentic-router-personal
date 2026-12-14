@@ -2,6 +2,7 @@ import type { AgentId, OutgoingMessageType, Task } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter } from "../../adapters/index";
 import { rulesStatus } from "../memory/rules";
+import { projectDiff } from "../../adapters/gitRead";
 import { dirsFor, readMemoryFiles, readSteps } from "../memory/store";
 import { sessionState } from "./tasks";
 import type { Client } from "../../lib/client";
@@ -28,6 +29,9 @@ export async function sessionStatus(data: { sessionId: string; what: string }): 
     if (!session || !workspace) throw new Error("Session not found. It may have been deleted.");
     const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, data.sessionId);
     const sessionId = data.sessionId;
+    if (data.what === "diff") return { type: "notice", payload: { sessionId, title: "Changes", text: `~~~diff
+${await projectDiff(workspace.path)}
+~~~` } };
     if (data.what === "memory") {
         const files = await readMemoryFiles(dirs.memory);
         const text = files.map((f) => `## ${f.name}\n\n${f.text}${f.cut ? "\n\n(cut here)" : ""}`).join("\n\n");

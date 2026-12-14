@@ -1,4 +1,4 @@
-import { CompactSessionSchema, CreateSessionSchema, DeleteSessionSchema, RenameSessionSchema, SessionInfoSchema, SwitchAgentSchema, UpdateSessionToolsSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
+import { CompactSessionSchema, ForkSessionSchema, SetEffortSchema, CreateSessionSchema, DeleteSessionSchema, RenameSessionSchema, SessionInfoSchema, SwitchAgentSchema, UpdateSessionToolsSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { busyWorkspaces, runningSessions } from "../lib/running";
 import { errorKind } from "../lib/errors";
@@ -8,6 +8,7 @@ import { requireAvailable } from "../adapters/index";
 import { dirsFor } from "../services/memory/store";
 import { dropSession } from "../services/history/history";
 import { compactThread } from "../services/runs/compact";
+import { forkSession } from "../services/runs/fork";
 import { sessionState } from "../services/runs/tasks";
 import { sessionStatus } from "../services/runs/status";
 import { removeDir } from "./workspaces";
@@ -188,6 +189,45 @@ export async function compactSession(msg: Extract<IncomingMessgageType, { type: 
         return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
     } finally {
         if (claimed) runningSessions.delete(claimed);
+    }
+}
+
+// Like compactSession: the source session is held while the provider copies its thread
+export async function forkSessionMessage(msg: Extract<IncomingMessgageType, { type: "fork-session" }>): Promise<OutgoingMessageType> {
+    let claimed: string | undefined;
+    try {
+        const { success, data, error } = ForkSessionSchema.safeParse(msg.payload);
+        if (!success) throw invalid(msg.type, error);
+        if (runningSessions.has(data.sessionId)) throw new Error("Stop the running task before forking.");
+        const controller = new AbortController();
+        runningSessions.set(data.sessionId, controller);
+        claimed = data.sessionId;
+        const session = await SessionModel.findById(data.sessionId).select("workspace");
+        if (!session) throw new Error("Session not found. It may have been deleted.");
+        if (busyWorkspaces.has(String(session.workspace))) throw new Error("This project is busy (an undo or an integration change is in progress). Try again in a moment.");
+        return await forkSession(data.sessionId, controller.signal);
+    } catch (e) {
+        console.error(`fork-session failed: ${errorKind(e)}`);
+        return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
+    } finally {
+        if (claimed) runningSessions.delete(claimed);
+    }
+}
+
+// /effort: sets the session's level ("auto" clears it); none shows it. Read by every run after.
+export async function setEffort(msg: Extract<IncomingMessgageType, { type: "set-effort" }>): Promise<OutgoingMessageType> {
+    try {
+        const { success, data, error } = SetEffortSchema.safeParse(msg.payload);
+        if (!success) throw invalid(msg.type, error);
+        const session = data.effort
+            ? await SessionModel.findByIdAndUpdate(data.sessionId, data.effort === "auto" ? { $unset: { effort: "" } } : { $set: { effort: data.effort } }, { returnDocument: "before" }).select("effort")
+            : await SessionModel.findById(data.sessionId).select("effort");
+        if (!session) throw new Error("Session not found. It may have been deleted.");
+        const text = !data.effort ? `Effort is ${session.effort ?? "the provider's default"}. Use /effort low, medium, high, xhigh, max or auto.` : data.effort === "auto" ? "Effort is back to the provider's default." : `Effort is ${data.effort} from the next message on.`;
+        return { type: "notice", payload: { sessionId: data.sessionId, title: "Effort", text } };
+    } catch (e) {
+        console.error(`set-effort failed: ${errorKind(e)}`);
+        return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
     }
 }
 

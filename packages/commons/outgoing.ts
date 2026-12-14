@@ -21,6 +21,9 @@ export const SessionCreatedSchema = z.object({
     agent: z.enum(AGENT_IDS),
     // Set on the copy sent to the other tabs: they add the session but keep what they show
     fromOtherTab: z.boolean().optional(),
+    // A copy (/fork) comes with its name and chat
+    name: z.string().optional(),
+    messages: z.custom<Message[]>().optional(),
 });
 
 export type SessionCreatedSchemaType = z.infer<typeof SessionCreatedSchema>;

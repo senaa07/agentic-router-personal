@@ -2,7 +2,7 @@ import type { IncomingMessgageType, OutgoingMessageType } from "commons/types";
 import { handleIntegration } from "./marketplace";
 import type { Client } from "../lib/client";
 import { createWorkspace, deleteWorkspace } from "./workspaces";
-import { compactSession, createSession, deleteSession, renameSession, sessionInfo, switchAgent, updateSessionTools } from "./sessions";
+import { compactSession, createSession, forkSessionMessage, deleteSession, renameSession, sessionInfo, setEffort, switchAgent, updateSessionTools } from "./sessions";
 import { addMessage, stopRun } from "./chat";
 import { permissionResponse } from "./approvals";
 import { undoMessage } from "./undo";
@@ -28,6 +28,8 @@ function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMess
         case "switch-agent": return switchAgent(msg);
         case "compact-session": return compactSession(msg);
         case "session-info": return sessionInfo(msg);
+        case "set-effort": return setEffort(msg);
+        case "fork-session": return forkSessionMessage(msg);
         case "delete-workspace": return deleteWorkspace(client, msg);
         case "delete-session": return deleteSession(msg);
         case "rename-session": return renameSession(msg);

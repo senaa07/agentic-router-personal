@@ -48,9 +48,17 @@ export type AddMessageSchemaType = z.infer<typeof AddMessageSchema>;
 export const CompactSessionSchema = z.object({ sessionId: objectId });
 export type CompactSessionSchemaType = z.infer<typeof CompactSessionSchema>;
 
-// What /status and /memory show
-export const SessionInfoSchema = z.object({ sessionId: objectId, what: z.enum(["status", "memory"]) });
+// What /status, /memory and /diff show
+export const SessionInfoSchema = z.object({ sessionId: objectId, what: z.enum(["status", "memory", "diff"]) });
 export type SessionInfoSchemaType = z.infer<typeof SessionInfoSchema>;
+
+// /effort: a level, "auto" clears it, none shows the current one
+export const SetEffortSchema = z.object({ sessionId: objectId, effort: z.enum(["low", "medium", "high", "xhigh", "max", "auto"]).optional() });
+export type SetEffortSchemaType = z.infer<typeof SetEffortSchema>;
+
+// /fork: a copy of the session
+export const ForkSessionSchema = z.object({ sessionId: objectId });
+export type ForkSessionSchemaType = z.infer<typeof ForkSessionSchema>;
 
 export const SwitchAgentSchema = z.object({
     sessionId: objectId,
@@ -447,4 +455,6 @@ type IncomingBody =
     | { type: "redo"; payload: RedoSchemaType }
     | { type: "switch-agent"; payload: SwitchAgentSchemaType }
     | { type: "compact-session"; payload: CompactSessionSchemaType }
-    | { type: "session-info"; payload: SessionInfoSchemaType };
+    | { type: "session-info"; payload: SessionInfoSchemaType }
+    | { type: "set-effort"; payload: SetEffortSchemaType }
+    | { type: "fork-session"; payload: ForkSessionSchemaType };

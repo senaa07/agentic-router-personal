@@ -1,4 +1,5 @@
 import type { ThreadItem } from "@openai/codex-sdk";
+import { VIEWS } from "commons/types";
 
 // A small client for `codex app-server` (JSON lines over stdio), for what `codex exec` can't do:
 // its own /review, plan mode, compact and skills. One process per command run, ended afterwards.
@@ -81,6 +82,8 @@ export type ServerOptions = {
     cwd: string;
     thread?: string; // none: a new thread is started
     model?: string;
+    goalIdleMs?: number; // a goal still active this long after a turn without a new one is stuck
+    effort?: string; // the session's /effort: model_reasoning_effort
     sandbox: "read-only" | "workspace-write";
     config: Record<string, unknown>; // mcp_servers, writable roots...
     command: { name: string; args: string; route: "command" | "mode"; extra?: string };
@@ -93,13 +96,59 @@ export type ServerOptions = {
     onWarning(message: string): void;
 };
 // unsupported: the method is missing or the server doesn't start, so the prompt route takes over
-export type ServerOutcome = { kind: "done"; proof?: string; carried: boolean; usage?: { input: number; cachedInput: number; cacheWrite: number; output: number; reasoningOutput: number } } | { kind: "unsupported"; reason: string } | { kind: "failed"; message: string } | { kind: "stopped" };
+export type ServerOutcome = { kind: "done"; proof?: string; text?: string; carried: boolean; usage?: { input: number; cachedInput: number; cacheWrite: number; output: number; reasoningOutput: number } } | { kind: "unsupported"; reason: string } | { kind: "failed"; message: string } | { kind: "stopped" };
 
 // A wait that gives up: a process that got away may hold the pipes for ever
 const within = (p: Promise<unknown>, ms = 3000) => Promise.race([p, Bun.sleep(ms)]);
 
 // A review and a compact have no place for the context
-export const carriesContext = (c: { name: string; route: string }) => c.route === "mode" || !["code-review", "compact"].includes(c.name);
+// (a goal, a side question and the view commands have none either)
+export const carriesContext = (c: { name: string; route: string }) => c.route === "mode" || !["code-review", "compact", "goal", "side", ...VIEWS].includes(c.name);
+
+// "/goal" text: an objective sets the goal; one of these words acts on it
+const GOAL_WORDS = ["pause", "resume", "clear"];
+const GOAL_END: Record<string, string> = { complete: "The goal is complete.", paused: "The goal is paused.", blocked: "The goal is blocked: Codex can't go on without you.", usageLimited: "The goal stopped: the usage limit was reached.", budgetLimited: "The goal stopped: its token budget was reached." };
+const GOAL_IDLE_MS = 30_000; // an active goal whose next turn doesn't start within this is stuck
+
+const mins = (m: number) => (m % 1440 === 0 ? `${m / 1440}-day` : m % 60 === 0 ? `${m / 60}-hour` : `${m}-minute`);
+const bullets = (items: string[], none: string) => (items.length ? items.map((i) => `- ${i}`).join("\n") : none);
+
+// The read-only commands: what the server says, as short text. No account id is ever printed.
+async function viewText(name: string, call: (method: string, params: Raw) => Promise<Raw>, cwd: string, thread?: string): Promise<string> {
+    if (name === "usage") {
+        const limits = await call("account/rateLimits/read", {});
+        const lines: string[] = [];
+        for (const snap of Object.values<Raw>(limits.rateLimitsByLimitId ?? { codex: limits.rateLimits })) {
+            for (const w of [snap.primary, snap.secondary]) {
+                if (w) lines.push(`${snap.limitName ?? snap.limitId ?? "Codex"}: ${Math.round(w.usedPercent)}% used of the ${w.windowDurationMins ? mins(w.windowDurationMins) : "current"} window${w.resetsAt ? `, resets ${new Date(w.resetsAt * 1000).toLocaleString()}` : ""}`);
+            }
+        }
+        const tokens = await call("account/usage/read", {}).then((u) => (u.summary?.lifetimeTokens != null ? `Tokens used so far: ${Number(u.summary.lifetimeTokens).toLocaleString("en-US")}` : "Token totals aren't available."), (e: Error) => `Token totals: ${e.message}`);
+        return `${bullets(lines, "No rate limits reported.")}\n\n${tokens}`;
+    }
+    if (name === "ps") {
+        const terminals: Raw[] = (await call("thread/backgroundTerminals/list", { threadId: thread })).data ?? [];
+        return bullets(terminals.map((t) => `\`${String(t.command).replace(/\s+/g, " ").slice(0, 200)}\`${t.osPid != null ? ` (pid ${t.osPid})` : ""}`), "No background terminals are running.");
+    }
+    if (name === "skills") {
+        const skills: Raw[] = ((await call("skills/list", { cwds: [cwd] })).data ?? []).flatMap((e: Raw) => e.skills ?? []);
+        return bullets(skills.map((k) => `${k.name}: ${String(k.description ?? "").slice(0, 120)}${k.enabled === false ? " (off)" : ""}`), "No skills.");
+    }
+    if (name === "hooks") {
+        const hooks: Raw[] = ((await call("hooks/list", { cwds: [cwd] })).data ?? []).flatMap((e: Raw) => e.hooks ?? []);
+        return bullets(hooks.map((h) => `${h.eventName}${h.matcher ? ` (${h.matcher})` : ""}: ${h.handlerType === "command" ? String(h.command).slice(0, 120) : h.handlerType}${h.enabled ? "" : " (off)"}`), "No hooks.");
+    }
+    if (name === "plugins") {
+        const plugins: Raw[] = ((await call("plugin/installed", { cwds: [cwd] })).marketplaces ?? []).flatMap((m: Raw) => m.plugins ?? []).filter((p: Raw) => p.installed);
+        return bullets(plugins.map((p) => `${p.name}${p.enabled ? "" : " (off)"}`), "No plugins installed.");
+    }
+    if (name === "apps") {
+        const apps: Raw[] = (await call("app/list", {})).data ?? [];
+        return bullets(apps.map((a) => `${a.name}${a.isAccessible ? "" : " (not connected)"}${a.isEnabled ? "" : " (off)"}`), "No apps.");
+    }
+    const m = await call("memory/status", {});
+    return `Memories are ${m.v2Ready ? "ready" : "not ready yet"}: ${m.v2ConsolidatedThreads} consolidated threads.`;
+}
 
 // Ends with an outcome on every path, and the process (with everything it started) is gone afterwards
 export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
@@ -117,7 +166,11 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     let stderr = "";
     const waiting = new Map<number, { ok(v: Raw): void; fail(e: Error): void }>();
     let next = 1;
-    const seen = { entered: false, exited: false, compacted: false, plan: false, review: undefined as string | undefined };
+    const seen = { entered: false, exited: false, compacted: false, plan: false, goal: false, forked: false, review: undefined as string | undefined };
+    const goalMode = o.command.name === "goal";
+    let goal: string | undefined; // the goal's status, from thread/goal/updated
+    let turnOpen = false;
+    let idle: ReturnType<typeof setTimeout> | undefined;
     let lastError: string | undefined;
     let threadId: string | undefined; // only this thread's events count
     let usage: { first?: Raw; last?: Raw } = {}; // thread/tokenUsage/updated: the first and the latest of our turn
@@ -152,11 +205,19 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         if (route === "mode") return seen.plan ? "plan item" : undefined;
         if (name === "code-review") return seen.entered && seen.exited ? "exitedReviewMode" : undefined;
         if (name === "compact") return seen.compacted ? "contextCompaction" : undefined;
+        if (name === "goal") return seen.goal ? "thread/goal/updated" : undefined;
+        if (name === "side") return seen.forked ? "forked thread" : undefined;
         return "accepted"; // a skill: the server took the turn
     };
     const onNote = (m: Raw) => {
         const p = m.params ?? {};
         if (!threadId || p.threadId !== threadId) return; // another thread's event (or one before ours exists)
+        if (m.method === "turn/started") (turnOpen = true), clearTimeout(idle);
+        if (m.method === "thread/goal/updated") {
+            seen.goal = true;
+            goal = p.goal?.status;
+            if (goalMode && !turnOpen && goal !== "active") finish({ kind: "done", proof: proofOf(), text: GOAL_END[goal ?? ""], carried: false, usage: usageShare() });
+        }
         if (m.method === "thread/tokenUsage/updated" && p.tokenUsage && counting) usage = { first: usage.first ?? p.tokenUsage, last: p.tokenUsage };
         if (m.method === "item/started" || m.method === "item/completed") {
             const phase = m.method === "item/started" ? "started" : "completed";
@@ -181,7 +242,10 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         } else if (m.method === "turn/completed") {
             queue.then(() => {
                 const turn = p.turn ?? {};
-                if (turn.status === "completed") finish({ kind: "done", proof: proofOf(), carried: carriesContext(o.command), usage: usageShare() });
+                turnOpen = false;
+                // A goal goes on by itself: the next turn is awaited, for a while
+                if (turn.status === "completed" && goalMode && goal === "active") idle = setTimeout(() => finish({ kind: "failed", message: "The goal is stuck: no new turn started in time. It was paused." }), o.goalIdleMs ?? GOAL_IDLE_MS);
+                else if (turn.status === "completed") finish({ kind: "done", proof: proofOf(), text: goalMode ? GOAL_END[goal ?? ""] : undefined, carried: carriesContext(o.command), usage: usageShare() });
                 else if (turn.status === "interrupted") finish({ kind: "stopped" });
                 else finish({ kind: "failed", message: turn.error?.message ?? lastError ?? "Codex's turn failed." });
             });
@@ -234,14 +298,42 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         ready = true;
         // The key from Settings: the server ignores the environment's, so it is logged in for this process only (kept in memory)
         if (o.apiKey) await call("account/login/start", { type: "apiKey", apiKey: o.apiKey }).catch(() => Promise.reject(new RpcError("The Codex app server didn't take the API key from Settings.", -1)));
-        const params = { cwd: o.cwd, sandbox: o.sandbox, approvalPolicy: "never", ...(o.model && { model: o.model }), config: o.config };
+        const config = { ...o.config, ...(o.effort && { model_reasoning_effort: o.effort }) };
+        const params = { cwd: o.cwd, sandbox: o.sandbox, approvalPolicy: "never", ...(o.model && { model: o.model }), config };
+        const answer = (text: string) => finish({ kind: "done", proof: "answered", text, carried: false });
+        const act = GOAL_WORDS.includes(command.args.trim().toLowerCase()) ? command.args.trim().toLowerCase() : command.args.trim() ? "set" : "get";
+        if (command.name === "fork") {
+            if (!o.thread) throw new Error("There is nothing to copy: this session has no Codex thread yet.");
+            const fork = await call("thread/fork", { threadId: o.thread, excludeTurns: true, ...params });
+            o.onThread(fork.thread.id);
+            return answer("forked");
+        }
+        if (VIEWS.includes(command.name) && command.name !== "ps") return answer(await viewText(command.name, call, o.cwd));
+        if (!o.thread && (command.name === "ps" || (goalMode && act !== "set"))) return answer(command.name === "ps" ? "No background terminals: this session has no Codex thread yet." : "There is no goal: this session has no Codex thread yet.");
+        if (command.name === "side") {
+            if (!o.thread) throw new Error("There is nothing to ask about: this session has no Codex thread yet.");
+            // A copy that is never saved: the session's thread stays as it was
+            const fork = await call("thread/fork", { threadId: o.thread, ephemeral: true, excludeTurns: true, ...params });
+            threadId = fork.thread?.id;
+            seen.forked = !!threadId && threadId !== o.thread;
+            return begin("turn/start", { threadId, input: [{ type: "text", text: withContext(o.context, command.args), text_elements: [] }] });
+        }
         const opened = o.thread ? await call("thread/resume", { threadId: o.thread, ...params }) : await call("thread/start", params);
         threadId = opened.thread?.id ?? o.thread;
         if (!o.thread) o.onThread(threadId!);
         const id = threadId!;
-        if (command.route === "mode") {
+        if (command.name === "ps") return answer(await viewText("ps", call, o.cwd, id));
+        if (goalMode && act === "get") {
+            const g = (await call("thread/goal/get", { threadId: id })).goal;
+            return answer(g ? `Goal: ${g.objective}\nStatus: ${g.status}${GOAL_END[g.status] ? `. ${GOAL_END[g.status]}` : ""}` : "There is no goal.");
+        }
+        if (goalMode && act === "clear") return call("thread/goal/clear", { threadId: id }).then(() => answer("The goal is cleared."));
+        if (goalMode && act === "pause") return call("thread/goal/set", { threadId: id, status: "paused" }).then(() => answer("The goal is paused."));
+        // A new objective, or resume: the server starts the turns by itself; they are followed until the goal leaves "active"
+        if (goalMode) await begin("thread/goal/set", { threadId: id, ...(act === "set" ? { objective: command.args.trim() } : {}), status: "active" });
+        else if (command.route === "mode") {
             // Plan mode is experimental; the model is the thread's own
-            await begin("turn/start", { threadId: id, input: [{ type: "text", text: withContext(o.context, command.args + (command.extra ?? "")), text_elements: [] }], collaborationMode: { mode: "plan", settings: { model: opened.model, reasoning_effort: null, developer_instructions: null } } });
+            await begin("turn/start", { threadId: id, input: [{ type: "text", text: withContext(o.context, command.args + (command.extra ?? "")), text_elements: [] }], collaborationMode: { mode: "plan", settings: { model: opened.model, reasoning_effort: o.effort ?? null, developer_instructions: null } } });
         } else if (command.name === "code-review") await begin("review/start", { threadId: id, target: reviewTarget(command.args, command.extra) });
         else if (command.name === "compact") await begin("thread/compact/start", { threadId: id });
         else {
@@ -267,7 +359,10 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         return await ended;
     } finally {
         o.signal.removeEventListener("abort", onAbort);
+        // A goal left active would start working by itself on a later resume: paused first, bounded, before the server is killed
+        if (goalMode && threadId && goal === "active") await within(call("thread/goal/set", { threadId, status: "paused" }).catch(() => {}), 2000);
         for (const w of waiting.values()) w.fail(new Error("closed"));
+        clearTimeout(idle);
         // The tree first (found by parent), then the whole group; the waits are bounded, since a child that got away may hold the pipes
         await killTree([proc.pid]).catch((e) => console.error(`Couldn't end the Codex app server: ${e instanceof Error ? e.message : String(e)}`));
         try {

@@ -1,5 +1,5 @@
 import { SessionModel } from "db/client";
-import type { Message, ToolUse } from "commons/types";
+import type { Effort, Message, ToolUse } from "commons/types";
 import { createPolicy, isInside, realPath, type AgentAdapter, type EditMode, type RunContext, type RunIntegration, type RunResult } from "../../adapters/index";
 import { errorKind } from "../../lib/errors";
 import { ROOT } from "../../lib/paths";
@@ -43,6 +43,7 @@ export async function runAgent(
         resume?: string;
         model?: string;
         mode: EditMode;
+        effort?: Effort;
         skills?: string[];
         integrations: RunIntegration[];
         note?: string; // servers left out for lack of a sign-in; shown at the start of the reply

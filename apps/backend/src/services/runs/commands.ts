@@ -36,7 +36,7 @@ export const argOf = (message: string, command: string) => {
 export async function resolveFor(adapter: AgentAdapter, cwd: string, integrations: RunIntegration[], name: string, args: string): Promise<Resolved | null> {
     const listed = (a: AgentAdapter) => a.listCommands(cwd, integrations).catch((e) => (console.error(`Couldn't list ${a.name}'s commands: ${errorKind(e)}`), []));
     // The live list is read only for a name the map and the refused list don't settle
-    const live = Object.hasOwn(adapter.commands, name.toLowerCase()) || refusedHint(name) || APP_COMMANDS.includes(name.toLowerCase()) ? [] : await listed(adapter);
+    const live = Object.hasOwn(adapter.commands, name.toLowerCase()) || refusedHint(name, adapter.id) || APP_COMMANDS.includes(name.toLowerCase()) ? [] : await listed(adapter);
     const own = { id: adapter.id, map: adapter.commands, live };
     const found = resolveCommand(own, name, args);
     if (found) return found;

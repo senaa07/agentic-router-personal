@@ -1,5 +1,6 @@
 import type {
     AgentId,
+    Effort,
     IntegrationConfig,
     ModelOption,
     PermissionRequest,
@@ -53,6 +54,7 @@ export type RunContext = {
     resume?: string; // agentSessionId from a previous run
     model?: string; // a value from listModels(); undefined = the agent's default
     mode: EditMode;
+    effort?: Effort; // the session's /effort; undefined = the provider's default
     skills?: string[]; // undefined = all
     integrations: RunIntegration[];
     // From Settings > Limits; undefined = no limit
@@ -116,6 +118,8 @@ export interface AgentAdapter {
         cwd: string,
         integrations: RunIntegration[],
     ): Promise<SkillInfo[]>;
+    // /fork: a copy of this thread, saved under a new id. Optional: a provider without one can't be forked.
+    fork?(a: { cwd: string; thread: string; signal: AbortSignal }): Promise<string>;
     // Can this MCP server / plugin start? Used by Integrations > Test. `cwd`: the folder a run would use.
     test(integration: RunIntegration, cwd?: string): Promise<{
         ok: boolean;
