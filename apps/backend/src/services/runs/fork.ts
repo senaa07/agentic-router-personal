@@ -34,5 +34,5 @@ export async function forkSession(sessionId: string, signal: AbortSignal): Promi
     if (await stat(from).then(() => true, () => false)) {
         await cp(from, rulesDir(dirsFor({ id: String(workspace._id), name: workspace.name }, String(made._id)).session), { recursive: true });
     }
-    return { type: "session-created", payload: { id: String(made._id), workspaceId: String(workspace._id), agent, name, messages: made.conversation as never } };
+    return { type: "session-created", payload: { id: String(made._id), workspaceId: String(workspace._id), agent, name, messages: made.toObject().conversation as never } };
 }

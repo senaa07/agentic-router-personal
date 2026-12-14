@@ -7,7 +7,7 @@ const log = (m: unknown) => process.env.FAKE_LOG && appendFileSync(process.env.F
 const out = (m: object) => process.stdout.write(JSON.stringify(m) + "\n");
 const note = (method: string, params: object, threadId = "t1") => out({ method, params: { threadId, ...params } });
 const item = (type: string, extra: object = {}) => ({ id: type + "1", type, ...extra });
-const done = (status = "completed") => note("turn/completed", { threadId: "t1", turn: { id: "u1", status, items: [], error: status === "failed" ? { message: "the model failed" } : null } });
+const done = (status = "completed", threadId = "t1") => note("turn/completed", { threadId, turn: { id: "u1", status, items: [], error: status === "failed" ? { message: "the model failed" } : null } });
 
 log({ argv: process.argv.slice(2) });
 if (scenario === "nostart") process.exit(1);
@@ -75,11 +75,43 @@ for await (const chunk of process.stdin) {
                 if (scenario !== "noexit") note("item/completed", { item: item("agentMessage", { text: "Found 1 problem in a.ts" }) }); // as the real server does
                 done();
                 break;
-            case "turn/start":
+            case "turn/start": {
+                const tid = m.params.threadId; // a side question runs in the fork
                 reply({ turn: { id: "u1" } });
-                if (m.params.collaborationMode?.mode === "plan") note("item/completed", { item: item("plan", { text: "1. do it" }) });
-                else note("item/completed", { item: item("agentMessage", { text: "skill ran" }) });
-                done(scenario === "failed" ? "failed" : "completed");
+                if (m.params.collaborationMode?.mode === "plan") note("item/completed", { item: item("plan", { text: "1. do it" }) }, tid);
+                else note("item/completed", { item: item("agentMessage", { text: tid === "t1" ? "skill ran" : "side answer" }) }, tid);
+                done(scenario === "failed" ? "failed" : "completed", tid);
+                break;
+            }
+            case "thread/fork":
+                reply({ thread: { id: "t2" } });
+                break;
+            case "thread/goal/set": {
+                const goal = (status: string) => ({ threadId: "t1", objective: m.params.objective ?? "x", status });
+                if (m.params.status === "paused") {
+                    reply({ goal: goal("paused") });
+                    break;
+                }
+                // active: the server starts the turns by itself; the goal ends with the second one
+                reply({ goal: goal("active") });
+                note("thread/goal/updated", { turnId: null, goal: goal("active") });
+                note("turn/started", { turn: { id: "g1" } });
+                note("item/completed", { item: item("agentMessage", { id: "m1", text: "step 1" }) });
+                if (scenario === "goalhang") break; // the turn never ends
+                done();
+                if (scenario === "goalstuck") break; // active, and no new turn
+                await Bun.sleep(100);
+                note("turn/started", { turn: { id: "g2" } });
+                note("item/completed", { item: item("agentMessage", { id: "m2", text: "step 2" }) });
+                note("thread/goal/updated", { turnId: "g2", goal: goal("complete") });
+                done();
+                break;
+            }
+            case "account/rateLimits/read":
+                reply({ rateLimits: {}, rateLimitsByLimitId: { codex: { limitId: "codex", limitName: "Codex", primary: { usedPercent: 12.4, windowDurationMins: 300, resetsAt: 1900000000 }, secondary: null } }, accountId: "acct-secret" });
+                break;
+            case "account/usage/read":
+                reply({ summary: { lifetimeTokens: 1234567 }, dailyUsageBuckets: null });
                 break;
             case "thread/compact/start":
                 reply({});

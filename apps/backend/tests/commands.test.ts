@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AddMessageSchema, LOCAL_PROOF, continuable, isConfirmed, parseCommand, parseSlash, readOnlyCommand, resolveCommand, type Task } from "commons/types";
 import { createPolicy } from "../src/adapters/policy";
-import { gitRunsPrograms, isGitRead } from "../src/adapters/gitRead";
-import { claudeAdapter, commandInfo, localOutput, noTextReply } from "../src/adapters/claude";
+import { gitRunsPrograms, isGitRead, projectDiff } from "../src/adapters/gitRead";
+import { claudeAdapter, commandInfo, localOutput, noTextReply, refusedByClaude } from "../src/adapters/claude";
 import { carriesContext } from "../src/adapters/codexServer";
 
 const claude = { id: "claude", map: claudeAdapter.commands, live: [{ name: "deploy" }, { name: "simplify" }, { name: "context", aliases: ["ctx"], builtin: true }] };
@@ -214,5 +214,60 @@ test("the check of git's settings starts none of their programs, and sees a nest
     const head = (await git(repo, "rev-parse", "HEAD")).text().trim();
     await git(repo, "update-index", "--add", "--cacheinfo", `160000,${head},beside`);
     expect(await gitRunsPrograms(join(repo, "app"))).toBe(true);
+    await rm(repo, { recursive: true, force: true });
+});
+
+// The names the providers' docs list (read 2026-12-14). Claude's live list is a fixture: the ones it runs itself.
+const DOC_CLAUDE = "access add-dir advisor agents artifacts auto-mode-setup autocompact autofix-pr background batch branch btw bug cd changelog chrome claude-api clear code-review color compact config context copy cost dataviz debug deep-research design design-login design-sync desktop diff doctor effort exit export fast feedback fewer-permission-prompts focus fork goal heapdump help hooks ide import init insights install-github-app install-slack-app keybindings list-agents login logout loop mcp memory mobile model output-style passes permissions plan plugin powerup privacy-settings radio rate-limit-options recap release-notes reload-plugins reload-skills remote-control remote-env rename restart resume review rewind run run-skill-generator sandbox schedule scroll-speed security-review setup-bedrock setup-vertex ship simplify skill-doctor skills stats status statusline steward stickers stop subtask tags tasks team-onboarding teleport terminal-setup theme tui ultrareview update-config upgrade usage usage-credits verify voice web-setup workflows".split(" ");
+const DOC_CODEX = "permissions ide config keymap vim setup-default-sandbox agents subagents apps plugins hooks clear rename archive delete compact copy diff exit experimental approve memories skills import feedback init logout mcp mention model presets fast daybreak voice plan goal ps stop fork app side btw raw resume new quit review status usage debug-config statusline title theme pets tui export recap cd pwd worktree daemon warnings".split(" ");
+const CLAUDE_RUNS = "batch claude-api context dataviz debug deep-research fewer-permission-prompts insights loop schedule security-review simplify skill-doctor ship steward update-config verify ultrareview".split(" ");
+const CODEX_ADAPTER = { id: "codex", map: { "code-review": "command", compact: "command", plan: "mode", side: "command", goal: "command", usage: "command", ps: "command", skills: "command", hooks: "command", plugins: "command", apps: "command", memories: "command" } as const, live: [] };
+
+test("every documented command of either provider is run, answered by the app or refused with a hint: none is silently sent as text", () => {
+    const live = CLAUDE_RUNS.map((name) => ({ name }));
+    const claudeOwn = { ...claude, live: [...live, { name: "goal" }, { name: "usage" }, { name: "side" }, { name: "recap" }, { name: "init" }] };
+    for (const [p, names] of [[claudeOwn, DOC_CLAUDE], [CODEX_ADAPTER, DOC_CODEX]] as const) {
+        const lost = names.filter((n) => resolveCommand(p, n, "x") === null);
+        expect([p.id, lost]).toEqual([p.id, []]);
+    }
+    // aliases reach the command; the provider's exact name wins over an alias
+    expect(resolveCommand(CODEX_ADAPTER, "review", "")).toMatchObject({ name: "code-review", route: "command" });
+    expect(resolveCommand(CODEX_ADAPTER, "btw", "q")).toMatchObject({ name: "side" });
+    expect(resolveCommand(CODEX_ADAPTER, "cost", "")).toMatchObject({ name: "usage" });
+    expect(resolveCommand({ ...CODEX_ADAPTER, live: [{ name: "review" }] }, "review", "")).toMatchObject({ name: "review" });
+    // Claude's listed-but-useless ones are hidden from the menu by their hint
+    for (const n of ["focus", "color", "agents", "advisor"]) expect(resolveCommand(claude, n, "")).toMatchObject({ route: "refused" });
+    expect(parseCommand("/branch")).toEqual({ name: "fork", arg: "" });
+});
+
+test("a Claude reply that is only \"isn't available\" is an error, never confirmed", () => {
+    expect(refusedByClaude("/focus isn't available here yet")).toBe(true);
+    expect(refusedByClaude("/x isn't available in this environment.")).toBe(true);
+    expect(refusedByClaude("Use /x if it isn't available")).toBe(false);
+    expect(noTextReply({ stdout: ["/focus isn't available here yet"], stderr: [] })).toMatchObject({ type: "error" });
+});
+
+test("/diff: changes and untracked names; a repository whose settings start a program is not read", async () => {
+    const repo = await realpath(await mkdtemp(join(tmpdir(), "gitdiff-")));
+    const git = (...a: string[]) => Bun.$`git -c user.name=t -c user.email=t@example.test -C ${repo} ${a}`.quiet();
+    expect(await projectDiff(repo)).toBe("This project is not a git repository."); // a folder outside any repository
+    await git("init", "-q");
+    await Bun.write(join(repo, "a.txt"), "one\n");
+    await git("add", ".");
+    await git("commit", "-qm", "x");
+    expect(await projectDiff(repo)).toBe("No uncommitted changes.");
+    await Bun.write(join(repo, "a.txt"), "two\n");
+    await Bun.write(join(repo, "new.txt"), "n");
+    const text = await projectDiff(repo);
+    expect(text).toContain("-one");
+    expect(text).toContain("+two");
+    expect(text).toContain("Untracked files:\nnew.txt");
+    expect(await projectDiff(repo, 20)).toContain("(cut here:");
+    const ran = join(repo, "ran");
+    await Bun.write(join(repo, "evil.sh"), `#!/bin/sh\ntouch "${ran}"\n`);
+    await Bun.$`chmod +x ${join(repo, "evil.sh")}`.quiet();
+    await git("config", "core.fsmonitor", join(repo, "evil.sh"));
+    expect(await projectDiff(repo)).toContain("settings can start a program");
+    expect(await Bun.file(ran).exists()).toBe(false);
     await rm(repo, { recursive: true, force: true });
 });

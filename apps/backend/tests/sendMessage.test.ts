@@ -114,3 +114,54 @@ test("a refused command is logged and sends nothing; a prompt has no confirmatio
     expect("confirmed" in run).toBe(false);
     expect(codex[0]!.command).toBeUndefined(); // a prompt route runs as an ordinary message
 });
+
+test("B1: /side is read-only, keeps the session's thread, and needs one", async () => {
+    const calls = fake(claudeAdapter, () => ({ type: "result", message: "side answer", proof: "forked thread", delivered: false }));
+    const none = await newSession("claude");
+    expect(await send(none._id, "/side why?", { command: "side" })).toMatchObject({ type: "error", payload: { message: expect.stringContaining("nothing to ask about") } });
+    expect(calls).toHaveLength(0);
+    const s = await newSession("claude", { threads: { claude: "main-thread" } });
+    await send(s._id, "/btw why?", { command: "btw" }); // an alias
+    expect(calls[0]).toMatchObject({ mode: "plan", resume: "main-thread", command: { name: "side", args: "why?" } });
+    const after = await reload(s._id);
+    expect(after.threads.claude).toBe("main-thread");
+    expect(after.tasks[0].commandRun).toMatchObject({ name: "side", confirmed: true, proof: "forked thread" });
+    expect(after.seen?.claude).toBeUndefined(); // the fork was told the context, not the thread
+});
+
+test("B2: /effort set on the session reaches both adapters; auto clears it", async () => {
+    const { setEffort } = await import("../src/api/sessions");
+    const claudeCalls = fake(claudeAdapter, () => ({ type: "result", message: "ok" }));
+    const codexCalls = fake(codexAdapter, () => ({ type: "result", message: "ok" }));
+    const s = await newSession("claude");
+    const set = (effort?: string) => setEffort({ type: "set-effort", payload: { sessionId: String(s._id), effort } } as never);
+    expect(await set("max")).toMatchObject({ type: "notice" });
+    await send(s._id, "hi");
+    expect(claudeCalls[0]!.effort).toBe("max");
+    await SessionModel.updateOne({ _id: s._id }, { agent: "codex" });
+    await send(s._id, "hi", { mode: "acceptEdits" });
+    expect(codexCalls[0]!.effort).toBe("max");
+    expect(await set()).toMatchObject({ payload: { text: expect.stringContaining("Effort is max") } });
+    await set("auto");
+    expect((await reload(s._id)).effort).toBeUndefined();
+});
+
+test("B3: /fork copies the chat, the thread and the cost, not the tasks; it takes the session's lock", async () => {
+    const { forkSessionMessage } = await import("../src/api/sessions");
+    const { runningSessions } = await import("../src/lib/running");
+    claudeAdapter.fork = async ({ thread }) => `${thread}-copy`;
+    const chat = [{ id: "m1", role: "user", payload: { message: "hello" } }];
+    const s = await newSession("claude", { name: "Work", conversation: chat, threads: { claude: "t" }, costTotals: { claude: 1.5 }, tasks: [{ n: 1 }] });
+    const fork = (id: unknown) => forkSessionMessage({ type: "fork-session", payload: { sessionId: String(id) } } as never);
+    runningSessions.set(String(s._id), new AbortController());
+    expect(await fork(s._id)).toMatchObject({ type: "error", payload: { message: expect.stringContaining("Stop the running task") } });
+    runningSessions.delete(String(s._id));
+    const made: any = await fork(s._id);
+    expect(made).toMatchObject({ type: "session-created", payload: { name: "Work (fork)", messages: chat } });
+    expect(runningSessions.has(String(s._id))).toBe(false); // released
+    const copy = await reload(made.payload.id);
+    expect(copy).toMatchObject({ threads: { claude: "t-copy" }, costTotals: { claude: 1.5 }, tasks: [], name: "Work (fork)" });
+    expect(String(copy.workspace)).toBe(String(workspaceId));
+    const bare = await newSession("claude");
+    expect(await fork(bare._id)).toMatchObject({ type: "error", payload: { message: expect.stringContaining("nothing to copy") } });
+});

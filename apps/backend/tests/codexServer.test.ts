@@ -175,3 +175,46 @@ test("toSdkItem leaves out what the adapter has no use for", () => {
     expect(toSdkItem({ id: "a", type: "reasoning" })).toBeUndefined();
     expect(toSdkItem({ id: "a", type: "fileChange", status: "completed", changes: [{ path: "a.ts", kind: { type: "update", move_path: null } }] })).toMatchObject({ type: "file_change", changes: [{ path: "a.ts", kind: "update" }] });
 });
+
+const goal = (args = "ship it") => ({ name: "goal", args, route: "command" as const });
+const pausedAfter = (sent: any[]) => sent.some((m) => m.method === "thread/goal/set" && m.params.status === "paused");
+
+test("a goal is followed over two turns until it is complete; nothing is left active", async () => {
+    const r = await run("", goal());
+    expect(r.outcome).toMatchObject({ kind: "done", proof: "thread/goal/updated", text: "The goal is complete." });
+    expect(r.items.filter(([, i]) => i.type === "agent_message").map(([, i]) => i.text)).toEqual(["step 1", "step 2"]);
+    expect(r.sent.find((m) => m.method === "thread/goal/set").params).toMatchObject({ objective: "ship it", status: "active" });
+    expect(pausedAfter(r.sent)).toBe(false);
+});
+
+test("a goal that is stopped, or stuck with no new turn, is paused before the server goes", async () => {
+    const stop = new AbortController();
+    const log = join(dir, `log${runs + 1}`);
+    const pending = run("goalhang", goal(), { signal: stop.signal });
+    for (let i = 0; i < 100 && !(await Bun.file(log).text().catch(() => "")).includes("thread/goal/set"); i++) await Bun.sleep(50);
+    stop.abort();
+    const stopped = await pending;
+    expect(stopped.outcome).toEqual({ kind: "stopped" });
+    expect(pausedAfter(stopped.sent)).toBe(true);
+    const stuck = await run("goalstuck", goal(), { goalIdleMs: 300 });
+    expect(stuck.outcome).toMatchObject({ kind: "failed", message: expect.stringContaining("stuck") });
+    expect(pausedAfter(stuck.sent)).toBe(true);
+});
+
+test("a side question runs in a fork; the session's thread is never reported, and the fork is the proof", async () => {
+    const r = await run("", { name: "side", args: "why?", route: "command" });
+    expect(r.outcome).toMatchObject({ kind: "done", proof: "forked thread", carried: false });
+    expect(r.sent.find((m) => m.method === "thread/fork").params).toMatchObject({ threadId: "t1", ephemeral: true, excludeTurns: true, sandbox: "read-only" });
+    expect(r.sent.find((m) => m.method === "turn/start").params.threadId).toBe("t2");
+    expect(r.items[0][1]).toMatchObject({ text: "side answer" });
+    expect(r.threads).toEqual([]);
+});
+
+test("view commands answer without a turn; the account id is never printed; effort goes in the config", async () => {
+    const usage = await run("", { name: "usage", args: "", route: "command" }, { effort: "max" });
+    expect(usage.outcome).toMatchObject({ kind: "done", proof: "answered", text: expect.stringContaining("12% used of the 5-hour window") });
+    expect(JSON.stringify(usage.outcome)).not.toContain("acct-secret");
+    expect(usage.sent.some((m) => m.method === "turn/start")).toBe(false);
+    const review = await run("", { name: "code-review", args: "", route: "command" }, { effort: "max" });
+    expect(review.sent.find((m) => m.method === "thread/resume").params.config).toEqual({ model_reasoning_effort: "max" });
+});
