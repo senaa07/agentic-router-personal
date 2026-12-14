@@ -23,10 +23,20 @@ export const npxPrefix = () => {
     return dir;
 };
 
+// Whether the user gave npx a prefix. After the package's name the options are the server's own.
+const VALUE_OPTIONS = /^(-p|--package|-c|--call|-w|--workspace|--registry|--cache|--userconfig)$/;
+function hasPrefix(args: string[]) {
+    for (let i = 0; args[i]?.startsWith("-") && args[i] !== "--"; i++) {
+        if (/^(--prefix(=.*)?|-C)$/s.test(args[i]!)) return true;
+        if (VALUE_OPTIONS.test(args[i]!)) i++;
+    }
+    return false;
+}
+
 export function pinned(run: RunIntegration, fromCatalog: boolean): RunIntegration {
     const c = run.config;
     if (!fromCatalog || c.kind !== "stdio" || basename(c.command) !== "npx") return run;
-    if ((c.args ?? []).some((a) => a === "--prefix" || a.startsWith("--prefix="))) return run;
+    if (hasPrefix(c.args ?? [])) return run;
     return { ...run, config: { ...c, args: ["--prefix", npxPrefix(), ...(c.args ?? [])] } };
 }
 

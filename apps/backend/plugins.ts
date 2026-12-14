@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { integrationName, type IntegrationConfig, type PluginServer } from "commons/types";
@@ -506,6 +506,10 @@ export async function installPlugin(entry: CatalogPlugin | { path: string }, nam
 export async function removePlugin(name: string): Promise<void> {
     if (!integrationName.safeParse(name).success) throw new Error("Names are letters, numbers and dashes (max 40).");
     for (const dir of [join(pluginsDir(), name), dataDir(name), codexCacheDir(name)]) await rm(dir, { recursive: true, force: true });
+    // After the last plugin the app's own folder in Codex's cache goes too; rmdir only removes an empty one
+    await rmdir(dirname(codexCacheDir(name))).catch((e: NodeJS.ErrnoException) => {
+        if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(e.code ?? "")) throw e;
+    });
 }
 
 // ---- The Codex copy ----
@@ -553,8 +557,9 @@ function fits(value: unknown): boolean {
 function parseHeader(raw: string): Record<string, unknown> | null {
     if (raw.length > HEADER_MAX) return null;
     const tryParse = (t: string) => {
-        // Only a "<<" merge copies what an alias points to, so an anchor, an alias and a "<<" (also escaped) are not read together
-        if (t.includes("&") && t.includes("*") && /<<|\\(x3c|u003c|U0000003c|\r?\n)/i.test(t)) return null;
+        // Only a "<<" merge copies what an alias points to, so an anchor, an alias and a key "<<" (also escaped, or as "? <<",
+        // or named by an alias) are not read together. "cat <<EOF" in a text is fine.
+        if (t.includes("&") && t.includes("*") && (/<<["']?\s*(:|$|#)|\\(x3c|u003c|U0000003c|\r?\n)/im.test(t) || (t.includes("<<") && /(^|[\s,{[-])\?\s/.test(t)))) return null;
         try {
             const d = Bun.YAML.parse(t);
             if (d !== null && d !== undefined && !isObject(d)) return null;
@@ -570,25 +575,33 @@ function parseHeader(raw: string): Record<string, unknown> | null {
 
 // "---" must not appear in the header text: Claude ends the header at the first one
 const defusedJson = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === "string" ? defuse(x).text : x)) ?? "null";
-const yamlValue = (v: unknown) => defusedJson(v).replace(/--/g, "-\\u002d");
+// and "&" is written as an escape, so a text with "&", "*" and "<<" is never taken for a YAML merge
+const yamlValue = (v: unknown) => defusedJson(v).replace(/--/g, "-\\u002d").replace(/&/g, "\\u0026");
 
 // Claude fills in placeholders ($1, $ARGUMENTS, $ARGUMENTS[0], $name, ${...}) and then runs !`cmd` after whitespace and
 // ```! blocks. A filled-in value can be empty or end in whitespace or backticks, so no list of forms is enough. Claude
 // itself breaks every "!" in a value that could start one; this breaks every such "!" in the plugin's own text:
 // - "!" at the start of a word, before a backtick or a placeholder
-// - "!" right after ```, or after a placeholder with at most backticks between
+// - "!" right after ```
+// - "!" after a placeholder with at most backticks between, if a backtick or a placeholder follows directly (the value may
+//   end in a space), or if ``` or a placeholder comes anywhere later (the value may be ```, and that would close the block)
+// `names`: the arguments the header names; any other $word is ordinary text.
 // Only single words are looked at (no placeholder holds whitespace, see plainNames), so it is linear. Running it on its own result changes nothing.
-export function defuse(text: string): { text: string; count: number } {
+export function defuse(text: string, names: string[] = []): { text: string; count: number } {
     let count = 0;
-    const out = text.replace(/\S+/g, (word) => {
+    const placeholder = new RegExp(`\\$(?:${["\\d", "ARGUMENTS", "\\{", ...names.filter(Boolean).map((n) => n.replace(/[.-]/g, "\\$&"))].join("|")})`, "g");
+    const closing = Math.max(text.lastIndexOf("```"), ...[...text.matchAll(placeholder)].slice(-1).map((m) => m.index));
+    const out = text.replace(/\S+/g, (word, at: number) => {
         if (!word.includes("!")) return word;
-        const dollar = word.indexOf("$");
+        const values = new Set([...word.matchAll(placeholder)].map((m) => m.index));
+        const dollar = values.values().next().value ?? -1;
         return word.replace(/!+/g, (bangs, i: number) => {
             let b = i;
             while (word[b - 1] === "`") b--;
-            const afterValue = dollar >= 0 && dollar < b - 1 && /[\p{L}\p{N}\p{Cs}_.\-\]}]/u.test(word[b - 1]!);
-            const next = word[i + bangs.length];
-            const starts = i === 0 && bangs.length === 1 && (next === "`" || next === "$");
+            const end = i + bangs.length;
+            const runs = word[end] === "`" || values.has(end);
+            const afterValue = dollar >= 0 && dollar < b - 1 && /[\p{L}\p{N}\p{Cs}_.\-\]}]/u.test(word[b - 1]!) && (runs || closing >= at + end);
+            const starts = i === 0 && bangs.length === 1 && runs;
             if (!afterValue && i - b < 3 && !starts) return bangs;
             count++;
             return (afterValue ? "\\!" : starts ? "Run: " : "run:") + bangs.slice(1);
@@ -599,14 +612,16 @@ export function defuse(text: string): { text: string; count: number } {
 
 // Names for arguments become placeholders ($name). One with whitespace or signs in it could hide anything.
 const keeps = (allowed: Set<string>, k: string, v: unknown) => allowed.has(k) && (k !== "arguments" || plainNames(v));
-const plainNames = (v: unknown) => (typeof v === "string" ? v.split(/\s+/) : asList(v)).every((n) => typeof n === "string" && /^[\p{L}\p{N}_.-]*$/u.test(n));
+const argumentNames = (v: unknown): unknown[] => (typeof v === "string" ? v.split(/\s+/) : asList(v));
+const namesIn = (data: Record<string, unknown> | null) => (data && plainNames(data.arguments) ? (argumentNames(data.arguments) as string[]) : []);
+const plainNames = (v: unknown) => argumentNames(v).every((n) => typeof n === "string" && /^[\p{L}\p{N}_.-]*$/u.test(n));
 
 export function cleanMarkdown(source: string, allowed: Set<string>, opts: { file?: string; name?: string; description?: string; describe?: boolean } = {}): Cleaned {
     if (source.length > FILE_MAX) throw new Error(`${opts.file ? basename(opts.file) : "A command"} is larger than 1 MB, too large for a skill, command or agent.`);
     const { header, body: rawBody } = splitHeader(source);
-    const { text: body, count: bangs } = defuse(rawBody);
-    const first = body.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
     let data = header === undefined ? {} : parseHeader(header);
+    const { text: body, count: bangs } = defuse(rawBody, namesIn(data));
+    const first = body.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
     const fallback = data === null;
     if (data === null) data = { description: first?.slice(0, 300) ?? "" };
     if (opts.file) cleaning.onHeader?.(opts.file, data, body);
@@ -627,9 +642,9 @@ export function cleanMarkdown(source: string, allowed: Set<string>, opts: { file
 // Fails the install if a tool grant, an unknown header field or a shell line is still in a file an agent loads
 function assertClean(label: string, text: string, kind: Kind) {
     const { header, body } = splitHeader(text);
-    let shell = defuse(body).count > 0;
+    const data = header === undefined ? null : parseHeader(header);
+    let shell = defuse(body, namesIn(data)).count > 0;
     if (header !== undefined) {
-        const data = parseHeader(header);
         if (!data) throw new Error(`${label}: the header can't be read after cleaning.`);
         const bad = Object.keys(data).find((k) => !keeps(fieldsOf(kind), k, data[k]));
         if (bad) throw new Error(`${label}: the header field "${bad.slice(0, 40)}" is still there after cleaning.`);

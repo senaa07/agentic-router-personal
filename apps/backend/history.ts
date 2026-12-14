@@ -86,7 +86,10 @@ async function openRepoNow(dir: string, workTree: string, sessionId: string): Pr
 }
 
 // Excluded on `add` as pathspecs too: a project .gitignore can re-include things (!.env.local) that info/exclude hides.
-const ALWAYS_EXCLUDED = EXCLUDE.flatMap((n) => [`:(exclude,glob)**/${n}`, `:(exclude,glob)**/${n}/**`]);
+// The app writes its own entries into the project's Cursor file, also between a step and its undo, so that one file is
+// left out of every snapshot, list and undo (also of the ones made when it was still recorded).
+export const CURSOR_FILE = ".cursor/mcp.json";
+const ALWAYS_EXCLUDED = [`:(exclude,literal)${CURSOR_FILE}`, ...EXCLUDE.flatMap((n) => [`:(exclude,glob)**/${n}`, `:(exclude,glob)**/${n}/**`])];
 
 // extra: paths to save even though a .gitignore hides them (an undo is about to overwrite them). The built-in excludes still apply.
 export async function snapshot(repo: Repo, extra: string[] = []): Promise<string> {
@@ -128,7 +131,7 @@ export async function diff(repo: Repo, from: string, to: string): Promise<FileCh
     return out.split("\0").filter(Boolean).map((rec) => {
         const [a, r, ...rest] = rec.split("\t");
         return { path: rest.join("\t"), added: Number(a) || 0, removed: Number(r) || 0 };
-    });
+    }).filter((f) => f.path !== CURSOR_FILE);
 }
 
 const stat = (p: string) => lstat(p).catch(() => null);
@@ -198,7 +201,8 @@ export async function ignoredRemovals(repo: Repo, items: { path: string; from: s
 }
 
 // Returns the paths left alone because something we didn't record is in the way, or a .gitignore hides it.
-export async function restore(repo: Repo, items: { path: string; from: string }[]): Promise<string[]> {
+export async function restore(repo: Repo, all: { path: string; from: string }[]): Promise<string[]> {
+    const items = all.filter((i) => i.path !== CURSOR_FILE);
     // .gitignore files first, so the ignore check below sees the rules as they were
     const ignoreItems = items.filter((i) => isIgnoreFile(i.path));
     // A recorded file that now stands where such a file's folder must be would block it: clear it first
@@ -376,7 +380,7 @@ export async function workingDiff(path: string): Promise<{ diff: string; files: 
 export async function snapshotDiff(repo: Repo, from: string, to: string): Promise<{ diff: string; files: string[] }> {
     const files = (await diff(repo, from, to)).map((f) => f.path).filter((f) => !isEnvPath(f));
     const env = { ...gitEnv(repo, false), GIT_OPTIONAL_LOCKS: "0" };
-    const args = ["git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", from, to, "--", ".", ...ENV_EXCLUDE];
+    const args = ["git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", from, to, "--", ".", `:(exclude,literal)${CURSOR_FILE}`, ...ENV_EXCLUDE];
     const { out } = await capped(args, repo.workTree, env, DIFF_LIMIT);
     return { diff: out.length > DIFF_LIMIT ? out.slice(0, DIFF_LIMIT + 1) : out, files };
 }

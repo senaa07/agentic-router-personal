@@ -516,7 +516,12 @@ test("fix round 2: commands/c/SKILL.md, shared skill files, monitors, root SKILL
     expect(readdirSync(copy).sort()).toEqual(["c", "m", "my-skill", "shared"]);
     expect(c.unsupported?.join(" ")).toMatch(/Dropped header fields: .*allowed-tools/);
     expect(c.unsupported?.join(" ")).toContain('"My_Skill" is called "my-skill"');
+    const cache = join(codexHome, "plugins", "cache", "agenticrouter");
+    mkdirSync(join(cache, "other"), { recursive: true });
     await removePlugin("r2");
+    expect(readdirSync(cache)).toContain("other"); // not empty: it stays
+    for (const n of readdirSync(cache)) await removePlugin(n);
+    expect(existsSync(cache)).toBe(false);
 });
 
 // ---- Cursor's file ----
@@ -617,15 +622,19 @@ const SHELL: [string, string?][] = [
     ["!$x`id` $x!`id`", "Run: $x`id` $x\\!`id`"],
     ["``$x`!\nid\n```", "``$x`\\!\nid\n```"],
     ["$x!\nid\n```", "$x\\!\nid\n```"], // the value may be ```
+    ["$x!=$x", "$x\\!=$x"], // both may be ```
+    ["Save $5! And $a!=$b, $HOME!"],
     ["${CLAUDE_SESSION_ID}!`id`", "${CLAUDE_SESSION_ID}\\!`id`"],
 ];
 test("fix rounds 3 and 4: no argument can make a shell line, and other text stays", () => {
     for (const [src, want = src] of SHELL) {
-        expect(defuse(src).text, src).toBe(want);
-        expect(defuse(want).count, want).toBe(0); // the final check accepts what the cleaner makes
+        expect(defuse(src, ["x"]).text, src).toBe(want);
+        expect(defuse(want, ["x"]).count, want).toBe(0); // the final check accepts what the cleaner makes
     }
     const hint = cleanMarkdown("---\nargument-hint: [system] [--x <y>]\narguments: system\nallowed-tools: [\n  Bash]\n---\nb", SKILL_FIELDS);
     expect(hint.text).toBe('---\nargument-hint: "[system] [-\\u002dx <y>]"\narguments: "system"\n---\nb');
+    const merge = cleanMarkdown('---\ndescription: "R&D, *.sh, cat <<EOF"\n---\nb', SKILL_FIELDS);
+    expect(merge.fallback || cleanMarkdown(merge.text, SKILL_FIELDS).fallback).toBe(false);
     for (const names of ["['`id`', x]", "[a b]"]) expect(cleanMarkdown(`---\narguments: ${names}\n---\nb`, SKILL_FIELDS).dropped).toEqual(["arguments"]);
     expect(cleanMarkdown("---\narguments: a b\n---\nb", SKILL_FIELDS).dropped).toEqual([]);
 });

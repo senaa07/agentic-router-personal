@@ -206,10 +206,9 @@ export async function resolveRun(workspaceId: unknown, tokens = true): Promise<{
 
 export const resolveIntegrations = async (workspaceId: unknown) => (await resolveRun(workspaceId)).integrations;
 
-// A URL with a secret in it shows its origin only, or nothing if the secret is in the host part
+// A URL with a secret in it shows its origin only
 function remoteSummary(c: Extract<IntegrationConfig, { kind: "http" | "sse" }>) {
     if (!c.secretUrl) return show(c.url);
-    if (c.secretUrl === "host") return "(hidden: the address holds a secret)";
     try {
         return `${new URL(c.url).origin}/ (the rest of the address is hidden)`;
     } catch {
@@ -465,9 +464,6 @@ export function syncCursorFor(workspaceId: unknown, announce: Announce, leaving 
     })();
     return job.done;
 }
-export const cursorIdle = async () => {
-    while (cursorJobs.size) await Promise.all([...cursorJobs.values()].map((j) => j.done));
-};
 
 // Before a project is deleted: its entries and env files go too (what can't be removed is reported)
 const deletedProjects = new Set<string>();

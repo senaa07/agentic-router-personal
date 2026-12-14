@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Task, TaskStep, Todo } from "commons/types";
 import { realPath, type RunResult, type Step } from "./adapters";
-import { diff, ignoredRemovals, openRepo, restore, snapshot } from "./history";
+import { CURSOR_FILE, diff, ignoredRemovals, openRepo, restore, snapshot } from "./history";
 import { appendStep, dirsFor, ensureMemory, planUndo, readSteps, ROOT, writeCheckpoint, writeSessionFile, type Dirs, type StepLine } from "./store";
 
 export type StoredTask = Task & { base: string }; // base: snapshot before step 1, never sent to the browser
@@ -281,6 +281,7 @@ async function plan(tasks: StoredTask[], dirs: Dirs, from: { n: number; step?: n
     const steps = new Map<number, StepLine[]>();
     for (const t of tasks) steps.set(t.n, await readSteps(dirs.session, t));
     const p = planUndo(tasks, steps, from);
+    p.items = p.items.filter((i) => i.path !== CURSOR_FILE);
     if (!p.items.length) throw new Error("There are no file changes to undo.");
     return p;
 }

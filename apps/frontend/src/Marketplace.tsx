@@ -400,15 +400,11 @@ export function Marketplace({ workspace }: { workspace?: Workspace }) {
                         </button>
                     ))}
                 </div>
+                {/* Always there and always two lines high: a message covers nothing, and nothing moves when it comes or goes */}
+                <p role="status" title={notice || undefined} className="-my-2 line-clamp-2 h-10 shrink-0 text-sm break-words text-green-700 dark:text-green-400">
+                    {notice}
+                </p>
                 <div ref={body} id="mp-panel" role="tabpanel" aria-labelledby={`mp-tab-${tab}`} className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-                    {notice && (
-                        // Laid over the list, not in it: when it goes, nothing under the mouse moves
-                        <div className="sticky top-0 z-10 h-0">
-                            <p role="status" className="rounded-md border border-green-600/50 bg-green-50 p-2 text-sm break-words shadow dark:bg-green-950">
-                                {notice}
-                            </p>
-                        </div>
-                    )}
                     {tab === "mcp" &&
                         (detail?.kind === "mcp" ? (
                             <McpDetail

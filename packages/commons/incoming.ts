@@ -168,8 +168,8 @@ const remoteConfig = z.object({
     kind: z.enum(["http", "sse"]),
     url: z.url("Enter a valid URL"),
     headers: stringRecord,
-    // The URL holds a secret: "path" -> the browser gets the origin only, "host" -> nothing
-    secretUrl: z.enum(["path", "host"]).optional(),
+    // The URL holds a secret after its host: the browser gets the origin only
+    secretUrl: z.literal("path").optional(),
 });
 
 export type PluginServer = {

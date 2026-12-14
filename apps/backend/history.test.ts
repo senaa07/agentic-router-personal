@@ -173,6 +173,25 @@ test("built-in excludes survive a project gitignore that re-includes them", asyn
     expect(files.filter((f) => f.includes(".env") || f.includes("node_modules"))).toEqual([]);
 }, 10000);
 
+test("undo and redo neither delete nor restore .cursor/mcp.json, but do restore its neighbours", async () => {
+    const before = await snapshot(repo);
+    await write(".cursor/mcp.json", "v1");
+    await write(".cursor/rules.md", "r");
+    await write("sub/.cursor/mcp.json", "s");
+    const after = await snapshot(repo, [".cursor/mcp.json"]);
+    const paths = (await diff(repo, before, after)).map((f) => f.path).sort();
+    expect(paths).toEqual([".cursor/rules.md", "sub/.cursor/mcp.json"]);
+    const all = [...paths, ".cursor/mcp.json"]; // a step recorded by an older version may still name it
+    await write(".cursor/mcp.json", "v2");
+    await restore(repo, all.map((path) => ({ path, from: before })));
+    expect(await read(".cursor/mcp.json")).toBe("v2");
+    expect(await exists(".cursor/rules.md")).toBe(false);
+    await rm(join(project, ".cursor/mcp.json"));
+    await restore(repo, all.map((path) => ({ path, from: after })));
+    expect(await exists(".cursor/mcp.json")).toBe(false);
+    expect(await read(".cursor/rules.md")).toBe("r");
+});
+
 test("restore leaves alone a folder that holds files we never recorded", async () => {
     await write("x", "file");
     await write("other.txt", "o1");
