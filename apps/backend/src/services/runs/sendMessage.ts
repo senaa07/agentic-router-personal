@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { continuable, type AgentId, type Message, type OutgoingMessageType, type Task } from "commons/types";
+import { APP_COMMANDS, continuable, isConfirmed, parseSlash, readOnlyCommand, type AgentId, type CommandRecord, type Message, type OutgoingMessageType, type Task } from "commons/types";
 import type { AddMessageSchemaType } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { resolveRun, skippedNote } from "../marketplace/resolve";
@@ -9,7 +9,7 @@ import { getAdapter, realPath, requireAvailable, unsafeWorkspace, type EditMode 
 import { getSettings } from "../settings/settings";
 import type { Client } from "../../lib/client";
 import { startTask } from "./tasks";
-import { argOf, chainOf, firstLine, originalPrompt, planPrompt, reviewDiff, reviewPrompt, savePlan } from "./commands";
+import { argOf, chainOf, firstLine, logCommand, originalPrompt, resolveFor, savePlan } from "./commands";
 import { contextFor, markDelivered, threadCost } from "./context";
 import { runAgent } from "./runAgent";
 import { sendSessionState } from "./status";
@@ -87,12 +87,9 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
         if (continued && data.command && data.command !== continued.command) {
             return refuse("That task can't be continued with a different command.");
         }
-        const command = continued ? continued.command : data.command;
-        if (command && !adapter.capabilities.modes.includes("plan")) {
-            return refuse(`${adapter.name} can't run /${command}: it has no read-only mode.`);
-        }
-        // The server decides: whatever mode the browser sent, a command never edits
-        const mode: EditMode = command ? "plan" : (data.mode ?? "default");
+        // A slash command typed without `command` (an older tab) is resolved here too: one place decides
+        const typed = parseSlash(data.message);
+        const asked = continued ? continued.command : (data.command ?? (typed && !APP_COMMANDS.includes(typed.name) ? typed.name : undefined));
         // Without this agents fail with misleading errors (Claude: "binary failed to launch (ENOENT)")
         const folder = await stat(workspace.path).catch(() => null);
         if (!folder?.isDirectory()) {
@@ -110,22 +107,25 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
         // What the agent is asked, before a task starts: "no changes" must not leave a task behind
         const chain = continued && chainOf(tasks, continued);
         const original = chain && originalPrompt(chain, session.conversation as Message[]);
-        let commandPrompt: string | undefined;
-        if (command === "plan") {
-            const task = argOf(original?.prompt ?? data.message, "plan");
-            if (!task) throw new Error("Give the plan a task: /plan <task>");
-            commandPrompt = planPrompt(task);
-        } else if (command === "code-review") {
-            const found = await reviewDiff(session, workspace);
-            if (!found) throw new Error("There are no uncommitted changes to review.");
-            commandPrompt = reviewPrompt(argOf(original?.prompt ?? data.message, "code-review"), found);
+        const { integrations, skipped } = await resolveRun(workspace._id);
+        const args = asked ? argOf(original?.prompt ?? data.message, asked) : "";
+        // Known nowhere: no command, the text goes as typed
+        const resolved = asked ? await resolveFor(adapter, workspace.path, integrations, asked, args) : null;
+        if (resolved?.route === "refused") return refuse(`/${resolved.name} isn't run here. ${resolved.hint}`);
+        const command = resolved?.name;
+        // The server decides: whatever mode the browser sent, a plan or a review never edits
+        const readOnly = !!resolved && readOnlyCommand(resolved.name, resolved.args);
+        if (readOnly && !adapter.capabilities.modes.includes("plan")) {
+            return refuse(`${adapter.name} can't run /${command}: it has no read-only mode.`);
         }
+        const mode: EditMode = readOnly ? "plan" : (data.mode ?? "default");
+        if (command === "plan" && !args) throw new Error("Give the plan a task: /plan <task>");
+        let commandPrompt = resolved?.send;
         if (commandPrompt && continued) {
             // what the user added to the continuation, besides the default "Continue"
             const added = [...original!.added, data.message === "Continue" ? "" : data.message].filter(Boolean);
             commandPrompt += added.map((text) => `\n\nThe user added: ${text}`).join("");
         }
-        const { integrations, skipped } = await resolveRun(workspace._id);
         const signInNote = adapter.capabilities.integrations ? skippedNote(skipped) : "";
         // The reply shows the note; the plan file and the task's reason and checkpoint don't hold it
         const bare = (text: string) => (signInNote && text.startsWith(signInNote) ? text.slice(signInNote.length) : text);
@@ -192,7 +192,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
 
         let reply: Message;
         let note: string | undefined;
-        const adapterStarted: { value: boolean; thread?: string; total?: number } = { value: false };
+        const adapterStarted: { value: boolean; thread?: string; total?: number; proof?: string } = { value: false };
         let planned: string | undefined;
         try {
             // Built from the session as it was before this message's task was added
@@ -248,12 +248,31 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                     costBefore,
                     started: adapterStarted,
                     // /plan records the plan and stops; a review has no plan to keep
-                    onPlan: command === "plan" ? (plan) => void (planned = plan.trim() || planned) : command ? () => {} : undefined,
+                    onPlan: command === "plan" ? (plan) => void (planned = plan.trim() || planned) : readOnly ? () => {} : undefined,
+                    command: resolved && (resolved.route === "command" || resolved.route === "mode") ? { name: resolved.name, args: resolved.args, route: resolved.route } : undefined,
+                    review: command === "code-review" && readOnly,
                 },
                 controller,
             );
             if (adapterStarted.total !== undefined) await saveTotal(adapterStarted.total);
             if (command === "plan") reply = await savePlan(client, reply, planned, run, agent, signInNote);
+            if (resolved && reply.role === "assistant") {
+                // The proof is the provider's own signal; a prompt only proves it was sent
+                const ok = reply.payload.type === "result";
+                const proof = resolved.route === "prompt" ? (adapterStarted.value && ok ? "prompt" : undefined) : adapterStarted.proof;
+                const route = resolved.route as CommandRecord["route"];
+                const confirmed = isConfirmed(agent, resolved.name, route, proof);
+                // A plan or review that changed files says so
+                const files = readOnly ? await run.changed().catch((e) => (console.error(`Couldn't compare the project's files: ${errorKind(e)}`), [] as string[])) : [];
+                if (files.length) reply = { ...reply, payload: { ...reply.payload, message: `${reply.payload.message}\n\nFiles changed while this ran: ${files.slice(0, 20).join(", ")}${files.length > 20 ? ` and ${files.length - 20} more` : ""}` } };
+                const record: CommandRecord = { name: resolved.name, provider: agent, route, sent: resolved.send.slice(0, 200), confirmed, ...(proof && { proof }) };
+                await SessionModel.updateOne({ _id: data.sessionId, "tasks.n": run.n }, { $set: { "tasks.$.commandRun": record } }).catch((e) => console.error(`Couldn't save the command record: ${errorKind(e)}`));
+                await logCommand(run.dirs.session, { provider: agent, name: resolved.name, route, sent: resolved.send, confirmed, files });
+                // Claude's review runs in a subagent: the main conversation doesn't know its result, so the next run is told (2,000 characters)
+                if (agent === "claude" && command === "code-review" && ok) {
+                    await SessionModel.updateOne({ _id: data.sessionId }, { $set: { pendingReview: { agent, text: reply.payload.message.slice(0, 2000) } } }).catch((e) => console.error(`Couldn't keep the review result: ${errorKind(e)}`));
+                }
+            }
             // The session still counts as running: the follow-up may take a while, and Stop ends it
             if (rules) await verifyRules(adapter, run, reply, { agent, prompt: data.message, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before: rules.before, memoryDir, notesDir: rules.notesDir, readOnly: mode === "plan", costBefore: adapterStarted.total ?? costBefore, onTotal: saveTotal, maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined }, controller.signal);
         } catch (e) {

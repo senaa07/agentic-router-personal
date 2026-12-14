@@ -48,6 +48,32 @@ export async function unsafeWorkspace(
     return undefined;
 }
 
+// A /code-review reads the project with git. This says if a Bash command only does that: `cd` inside the project and
+// `git diff|status|log|show|merge-base|rev-parse|ls-files` with plain arguments, joined by ; or &&, each optionally
+// ending in 2>/dev/null. Anything else (pipes, $(), backticks, newlines, redirects, other options) is false and goes to the approval card.
+const GIT_READ = new Set(["diff", "status", "log", "show", "merge-base", "rev-parse", "ls-files"]);
+const PLAIN = /^[\w@%+=:,.\/^~-]+$/;
+// Options that write a file, run a program or leave the project; long ones may be shortened (--out), so any prefix counts
+const BAD_LONG = ["output", "ext-diff", "textconv", "open-files-in-pager", "no-index", "git-dir", "work-tree", "exec-path", "paginate"];
+const plainArg = (a: string) => PLAIN.test(a) && !a.startsWith("~") && !a.split("/").includes("..") && !a.startsWith("/");
+export function isGitRead(command: string, root: string): boolean {
+    const parts = command.trim().split(/&&|;/);
+    return parts.every((part) => {
+        const t = part.trim().split(" "); // single spaces only: an empty word, a tab or a newline is no plain argument
+        if (t.at(-1) === "2>/dev/null") t.pop();
+        if (t[0] === "cd") return t.length === 2 && PLAIN.test(t[1]!) && !t[1]!.startsWith("-") && !t[1]!.startsWith("~") && isInside(root, resolve(root, t[1]!));
+        if (t[0] !== "git" || !GIT_READ.has(t[1] ?? "")) return false;
+        return t.slice(2).every((a) => {
+            if (!plainArg(a)) return false;
+            if (a.startsWith("--")) {
+                const name = a.slice(2).split("=")[0]!;
+                return !name || !BAD_LONG.some((b) => b.startsWith(name));
+            }
+            return !/^-[A-Za-z]*[cO]/.test(a); // -c, -O and clusters holding them
+        });
+    });
+}
+
 // The checkTool() an adapter's RunContext gets. `ask` shows an approval card and
 // resolves to the user's answer.
 export function createPolicy(opts: {
@@ -59,6 +85,7 @@ export function createPolicy(opts: {
     trustedServers: Set<string>; // MCP servers whose tools run without asking
     ask(call: ToolCall, signal: AbortSignal): Promise<boolean>;
     onPlan?: (plan: string) => void; // set for /plan: record the plan and stop
+    review?: boolean; // a /code-review: commands that only read git run in plan mode
 }) {
     let mode = opts.mode; // a plan approved in "plan" mode switches to "default"
     const deny = (reason: string): ToolDecision => ({
@@ -121,6 +148,7 @@ export function createPolicy(opts: {
                     ? allow
                     : askUser(call, signal);
             case "command":
+                if (mode === "plan" && opts.review) return isGitRead(call.detail ?? "", opts.root) ? allow : askUser(call, signal);
                 if (mode === "plan")
                     return deny(
                         "Plan mode: no commands until the user approves a plan.",

@@ -248,6 +248,7 @@ export const codexAdapter: AgentAdapter = {
         integrations: true,
         modes: MODES,
     },
+    commands: {},
     // Codex reads skills from <repo>/.agents/skills (also .codex/skills and $CODEX_HOME/skills)
     skillDir: (cwd, name) => join(cwd, ".agents", "skills", name),
 

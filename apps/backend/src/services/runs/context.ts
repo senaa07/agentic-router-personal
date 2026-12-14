@@ -11,7 +11,8 @@ const plainRecord = (v: unknown): Record<string, unknown> => (v && typeof v === 
 // Records that this provider got the handoff (up to task n) and the undo note. Each write is one atomic update.
 // The note goes away once every provider with a thread has had it; the exact-text condition keeps a newer note.
 export async function markDelivered(sessionId: string, agent: AgentId, n: number, note?: string) {
-    await SessionModel.updateOne({ _id: sessionId }, { $set: { [`seen.${agent}`]: n } });
+    await SessionModel.updateOne({ _id: sessionId }, { $set: { [`seen.${agent}`]: n }, $pull: { compacted: agent } });
+    await SessionModel.updateOne({ _id: sessionId, "pendingReview.agent": agent }, { $unset: { pendingReview: "" } });
     if (!note) return;
     await SessionModel.updateOne({ _id: sessionId, pendingNote: note }, { $addToSet: { noteSeenBy: agent } });
     const session = await SessionModel.findById(sessionId).select("threads");
@@ -38,7 +39,7 @@ export function threadCost(session: { costTotals?: unknown; threads?: unknown; t
 
 // What the agent is told besides the user's message. Memory is information only: nothing read here reaches the policy.
 export async function contextFor(
-    session: { tasks: unknown[]; threads?: unknown; seen?: unknown; conversation: Message[] },
+    session: { tasks: unknown[]; threads?: unknown; seen?: unknown; conversation: Message[]; compacted?: unknown; pendingReview?: unknown },
     agent: AgentId,
     dirs: TaskRun["dirs"],
     memoryDir: string,
@@ -52,7 +53,9 @@ export async function contextFor(
     // seen: the last task of this agent's whose context was really delivered; other providers' later tasks are news to it
     const seen = Number(plainRecord(session.seen)[agent]) || 0;
     const unseen = threads[agent] ? tasks.filter((t) => t.agent !== agent && t.n > seen) : tasks; // no thread: its own tasks too
-    const fresh = !threads[agent] || unseen.length > 0;
+    // A compacted thread lost the memory and the rules, so it counts as new
+    const fresh = !threads[agent] || unseen.length > 0 || (Array.isArray(session.compacted) && session.compacted.includes(agent));
+    const review = plainRecord(session.pendingReview);
     let handoff: ((room: number) => string) | undefined;
     // Continuing always brings the continued task's handoff, even to a provider that is caught up
     if (chain || (fresh && unseen.length)) {
@@ -93,6 +96,7 @@ export async function contextFor(
     const next = tasks.reduce((max, t) => Math.max(max, t.n), 0) + 1;
     return buildContext({
         memoryDir, fresh, handoff, pendingNote, readOnly,
+        review: review.agent === agent && typeof review.text === "string" ? review.text.slice(0, 2000) : undefined,
         ...(rules !== undefined && {
             rules: (room: number) => rulesText(rules, rulesFile(dirs.session), room),
             rulesNote: rulesNote(dirs.session, next, unchecked, readOnly),

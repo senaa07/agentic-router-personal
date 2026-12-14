@@ -39,8 +39,8 @@ export const AddMessageSchema = z.object({
     agent: z.enum(AGENT_IDS).optional(),
     // Task number of an interrupted task this message continues; the server checks it against the stored session
     continues: z.number().int().positive().optional(),
-    // A read-only command: the server forces plan mode and its own prompt, whatever `mode` says
-    command: z.enum(["plan", "code-review"]).optional(),
+    // A provider command's name (an older tab sends "plan" or "code-review"); the server resolves it for the session's provider
+    command: z.string().trim().min(1).max(100).optional(),
 });
 
 export type AddMessageSchemaType = z.infer<typeof AddMessageSchema>;

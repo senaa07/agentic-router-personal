@@ -64,6 +64,9 @@ export type RunContext = {
     costBefore?: number; // the thread's running total cost before this run; an adapter whose cost is a running total subtracts it
     notesOnly?: boolean; // the rules follow-up: may write only in notesDir (an adapter that can, also runs there)
     notesDir?: string; // readable and writable: the session's rules/ folder
+    // Set when the provider's own command runs: prompt is its text as the provider takes it. A route "mode" has the provider's mode (mode: "plan") and the user's text.
+    command?: { name: string; args: string; route: "command" | "mode" };
+    review?: boolean; // a /code-review: read-only git commands may run
 
     // Persist the agent's session/thread id as soon as it's known, so even a run
     // stopped early can be resumed by the next message
@@ -83,6 +86,7 @@ export type RunResult = {
     message: string;
     usage?: Usage;
     totalCostUsd?: number; // the thread's running total after this run, for an adapter whose cost is one
+    proof?: string; // the provider's own signal that the command ran (see expectedProof in commons)
 };
 
 export type Availability = { ok: true } | { ok: false; reason: string };
@@ -96,6 +100,8 @@ export interface AgentAdapter {
         integrations: boolean; // MCP servers from RunContext.integrations are used
         modes: EditMode[]; // edit modes run() supports
     };
+    // Commands the provider runs itself, and how: a command (its own, or a call the adapter makes) or a mode
+    commands: Record<string, "command" | "mode">;
     // Where "New skill" writes <name>'s SKILL.md, so this agent picks it up
     skillDir(cwd: string, name: string): string;
     available(): Promise<Availability>;

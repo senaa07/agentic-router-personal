@@ -16,6 +16,7 @@ export type TaskRun = {
     dirs: Dirs;
     onStep(step: Step): Promise<void>;
     onTodos(todos: Todo[]): void;
+    changed(): Promise<string[]>; // files that differ now from before the task started
     finish(result: RunResult, lastMessage: string): Promise<void>;
 };
 
@@ -138,6 +139,9 @@ export async function startTask(opts: {
             const turn = chain.then(() => doStep(step)).catch((e) => warnOnce(e)); // never throws
             chain = turn;
             return turn as Promise<void>;
+        },
+        async changed() {
+            return (await diff(repo, base, await snapshot(repo))).map((f) => f.path);
         },
         onTodos(todos) {
             task.todos = todos;

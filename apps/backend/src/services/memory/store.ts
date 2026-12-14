@@ -276,10 +276,12 @@ export function buildHandoff(h: { tasks: Task[]; main: Task; steps: Map<number, 
 // readOnly: plan mode, where memory edits are denied, so the agent isn't asked to make any
 // handoff: builds the handoff for the room that is left once everything else is in; the whole context stays within CONTEXT_CAP
 // rulesNote: where the session rules are and which tasks were not checked (always); rules: the rules themselves for the room that is left (fresh only)
-export async function buildContext(c: { memoryDir: string; fresh: boolean; handoff?: (room: number) => string; rules?: (room: number) => string; rulesNote?: string; pendingNote?: string; readOnly?: boolean }): Promise<string> {
+export async function buildContext(c: { memoryDir: string; fresh: boolean; handoff?: (room: number) => string; rules?: (room: number) => string; rulesNote?: string; pendingNote?: string; review?: string; readOnly?: boolean }): Promise<string> {
     const head: string[] = [];
     const tail: string[] = [];
     if (c.pendingNote) head.push(c.pendingNote.slice(0, NOTE_CAP));
+    // Claude's review ran in a subagent, so the main conversation hasn't seen its result
+    if (c.review) head.push(`# Result of the last /code-review\n\n${c.review}`);
     const index = await Bun.file(join(c.memoryDir, "MEMORY.md")).text().catch(soft("", "ENOENT"));
     if (c.fresh && index) head.push("# Project memory\n\n" + index.slice(0, MEMORY_INDEX_CAP));
     const imported = await readdir(join(c.memoryDir, "imported")).catch(soft([] as string[], "ENOENT"));

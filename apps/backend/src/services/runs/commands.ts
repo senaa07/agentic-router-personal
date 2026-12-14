@@ -1,10 +1,9 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseCommand, type AgentId, type Message, type Task } from "commons/types";
-import { realPath } from "../../adapters/index";
-import { dirsFor } from "../memory/store";
-import { DIFF_LIMIT, openRepo, snapshot, snapshotDiff, workingDiff } from "../history/history";
-import type { StoredTask, TaskRun } from "./tasks";
+import { AGENT_IDS, parseSlash, refusedHint, resolveCommand, type AgentId, type Message, type Resolved, type Task } from "commons/types";
+import { getAdapter, type AgentAdapter, type RunIntegration } from "../../adapters/index";
+import { errorKind } from "../../lib/errors";
+import type { TaskRun } from "./tasks";
 import type { Client } from "../../lib/client";
 
 export const firstLine = (s: string) => s.split("\n")[0] ?? "";
@@ -26,42 +25,34 @@ export function originalPrompt(chain: Task[], conversation: Message[]): { prompt
     return { prompt: chain[chain.length - 1]!.prompt, added };
 }
 
-// What the user typed after the command; a message without the command word counts as the argument itself
+// What the typed text asks of the provider: the name's own words after it, else the whole text
 export const argOf = (message: string, command: string) => {
-    const p = parseCommand(message);
+    const p = parseSlash(message);
     return p?.name === command ? p.arg : message.trim();
 };
 
-export const planPrompt = (task: string) =>
-    `Make a plan for this task. Change no files and run no commands. Write the complete plan: the steps, the files involved and the risks. Then stop.\n\nTask: ${task}`;
-
-export const REVIEW_PROMPT =
-    "Review these uncommitted changes. Change no files. Report real problems only: bugs, security, data loss, broken behavior. For each: file and line, what goes wrong, and a fix, most serious first. Read surrounding files when you need context. If you find nothing, say so.";
-
-export function reviewPrompt(focus: string, found: { diff: string; files: string[]; leftOut?: string[]; unreadable?: string[] }): string {
-    const big = found.diff.length > DIFF_LIMIT;
-    // ponytail: 300 names at most; the agent can list the rest itself
-    const list = `${found.files.slice(0, 300).join("\n")}${found.files.length > 300 ? `\nand ${found.files.length - 300} more` : ""}`;
-    return (
-        REVIEW_PROMPT +
-        (focus ? `\n\nFocus on: ${focus}` : "") +
-        "\n\n" +
-        (big ? `The diff is too large to include. Read these files:\n${list}` : found.diff.trim() ? found.diff : `The changes have no text diff. Changed files:\n${list}`) +
-        (found.leftOut ?? []).map((f) => `\nLeft out because it was renamed from an environment file: ${f}`).join("") +
-        (found.unreadable ?? []).map((f) => `\nLeft out because it couldn't be read: ${f}`).join("")
-    );
+// The command for this provider, from its own map and live list. Known elsewhere: what the other providers list is asked for last.
+export async function resolveFor(adapter: AgentAdapter, cwd: string, integrations: RunIntegration[], name: string, args: string): Promise<Resolved | null> {
+    const listed = (a: AgentAdapter) => a.listCommands(cwd, integrations).catch((e) => (console.error(`Couldn't list ${a.name}'s commands: ${errorKind(e)}`), []));
+    // The live list is read only for a name the map and the refused list don't settle
+    const live = name in adapter.commands || refusedHint(name) ? [] : (await listed(adapter)).map((c) => c.name);
+    const own = { id: adapter.id, map: adapter.commands, live };
+    const found = resolveCommand(own, name, args);
+    if (found) return found;
+    const others = (await Promise.all(AGENT_IDS.filter((id) => id !== adapter.id).map(getAdapter).filter((a) => a.capabilities.skills).map(listed))).flat();
+    return resolveCommand({ ...own, others }, name, args);
 }
 
-// The diff for /code-review: the project's uncommitted changes, or without git this session's changes since its first task
-export async function reviewDiff(session: { tasks: unknown[]; _id: unknown }, workspace: { _id: unknown; name: string; path: string }) {
-    const found = await workingDiff(workspace.path);
-    if (found) return found.diff.trim() || found.files.length || found.leftOut.length || found.unreadable.length ? found : null;
-    const base = (session.tasks as StoredTask[])[0]?.base;
-    if (!base) return null;
-    const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, String(session._id));
-    const repo = await openRepo(dirs.history, await realPath(workspace.path), String(session._id));
-    const changes = await snapshotDiff(repo, base, await snapshot(repo));
-    return changes.diff.trim() || changes.files.length ? changes : null;
+// One row per command in the session folder's commands.log.md; a failure to write is logged, never fatal
+export async function logCommand(sessionDir: string, row: { provider: string; name: string; route: string; sent: string; confirmed: boolean; files: string[] }) {
+    const file = join(sessionDir, "commands.log.md");
+    const cell = (t: string) => t.replace(/\s+/g, " ").replace(/\|/g, "/").trim();
+    try {
+        const head = (await Bun.file(file).exists()) ? "" : "| date | provider | command | route | sent | confirmed | files changed |\n|---|---|---|---|---|---|---|\n";
+        await appendFile(file, `${head}| ${new Date().toISOString()} | ${row.provider} | /${cell(row.name)} | ${row.route} | ${cell(row.sent).slice(0, 200)} | ${row.confirmed ? "yes" : "no"} | ${cell(row.files.join(", ")) || "none"} |\n`, { mode: 0o600 });
+    } catch (e) {
+        console.error(`Couldn't write commands.log.md: ${errorKind(e)}`);
+    }
 }
 
 // /plan: the plan goes to <agent>/<n>.plan.md and is the chat reply. Claude may record no text (ExitPlanMode without a plan), then the reply is the plan.

@@ -22,6 +22,7 @@ export function unavailableAdapter(opts: {
             integrations: false,
             modes: [],
         },
+        commands: {},
         skillDir: () => {
             throw new Error(reason());
         },

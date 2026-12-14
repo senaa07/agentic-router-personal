@@ -389,6 +389,8 @@ export type ClientSettings = {
     }[];
 };
 
+// What a command really did: the route taken, what was sent (cut at 200 characters) and whether the provider's own signal was seen
+export type CommandRecord = { name: string; provider: AgentId; route: "command" | "mode" | "prompt"; sent: string; confirmed: boolean; proof?: string };
 export type Todo = { text: string; done: boolean };
 export type FileChange = { path: string; added: number; removed: number };
 export type Task = {
@@ -397,7 +399,8 @@ export type Task = {
     prompt: string;
     messageId: string;
     continues?: number;
-    command?: "plan" | "code-review"; // continuing the task runs it the same way
+    command?: string; // a provider command's name; continuing the task runs it the same way (older tasks: "plan", "code-review")
+    commandRun?: CommandRecord;
     status: "running" | "done" | "interrupted" | "undone";
     reason?: string;
     todos: Todo[];

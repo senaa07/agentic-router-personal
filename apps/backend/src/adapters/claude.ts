@@ -15,6 +15,7 @@ import { getApiKey } from "../services/settings/settings";
 import { errorKind } from "../lib/errors";
 import type {
     AgentAdapter,
+    RunContext,
     RunIntegration,
     RunResult,
     Step,
@@ -268,6 +269,8 @@ export const claudeAdapter: AgentAdapter = {
         integrations: true,
         modes: ["default", "acceptEdits", "plan"],
     },
+    // The rest of the commands Claude lists (skills, plugin commands) are run as typed
+    commands: { "code-review": "command", compact: "command", plan: "mode" },
     skillDir: (cwd, name) => join(cwd, ".claude", "skills", name),
 
     // The SDK ships its own CLI binary, so there's nothing to install
@@ -364,7 +367,16 @@ export const claudeAdapter: AgentAdapter = {
         ...toSdkOptions(integrations).plugins.map((p) => p.path),
     ],
 
-    async run(ctx): Promise<RunResult> {
+    async run(ctx) {
+        const found: { proof?: string } = {};
+        const result = await runClaude(ctx, found);
+        return found.proof ? { ...result, proof: found.proof } : result;
+    },
+};
+
+// found.proof: the provider's own signal that the command ran
+async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<RunResult> {
+    {
         // The latest API call; its usage is the context size, since result.usage sums all turns
         let lastCall: SDKAssistantMessage["message"] | undefined;
         let wroteText = false;
@@ -534,6 +546,22 @@ export const claudeAdapter: AgentAdapter = {
                             ],
                         },
                     ],
+                    // A different command than the one resolved is blocked; the right one is the proof
+                    ...(ctx.command?.route === "command" && {
+                        UserPromptExpansion: [
+                            {
+                                hooks: [
+                                    async (input) => {
+                                        if (input.hook_event_name !== "UserPromptExpansion") return {};
+                                        if (input.command_name !== ctx.command!.name)
+                                            return { decision: "block" as const, reason: `Expected /${ctx.command!.name}, not /${input.command_name}.` };
+                                        found.proof = "UserPromptExpansion";
+                                        return {};
+                                    },
+                                ],
+                            },
+                        ],
+                    }),
                     ...(ctx.context && {
                         UserPromptSubmit: [
                             {
@@ -578,6 +606,9 @@ export const claudeAdapter: AgentAdapter = {
             for await (const event of q) {
                 if (event.type === "system" && event.subtype === "init") {
                     if (!ctx.resume) ctx.onSession(event.session_id);
+                    if (ctx.command?.route === "mode" && event.permissionMode === "plan") found.proof = "permissionMode plan";
+                } else if (event.type === "system" && event.subtype === "compact_boundary") {
+                    found.proof = "compact_boundary";
                 } else if (
                     event.type === "stream_event" &&
                     !event.parent_tool_use_id // subagents' text isn't part of the reply
@@ -672,5 +703,5 @@ export const claudeAdapter: AgentAdapter = {
         } finally {
             clearTimeout(fallback);
         }
-    },
-};
+    }
+}

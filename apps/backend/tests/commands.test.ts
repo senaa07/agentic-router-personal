@@ -1,0 +1,70 @@
+import { test, expect } from "bun:test";
+import { AddMessageSchema, continuable, isConfirmed, parseSlash, readOnlyCommand, resolveCommand, type Task } from "commons/types";
+import { isGitRead } from "../src/adapters/policy";
+import { claudeAdapter } from "../src/adapters/claude";
+
+const claude = { id: "claude", map: claudeAdapter.commands, live: ["deploy"] };
+const codex = { id: "codex", map: {}, live: ["skill-a"] };
+
+test("resolveCommand: command, mode, prompt, refused, unknown", () => {
+    expect(resolveCommand(claude, "code-review", "auth")).toMatchObject({ route: "command", send: "/code-review auth" });
+    expect(resolveCommand(claude, "compact", "")).toMatchObject({ route: "command", send: "/compact" });
+    expect(resolveCommand(claude, "plan", "add median")).toMatchObject({ route: "mode", send: "add median" }); // the task as typed
+    expect(resolveCommand(claude, "deploy", "now")).toMatchObject({ route: "command", send: "/deploy now" }); // the live list
+    expect(resolveCommand(claude, "security-review", "")).toMatchObject({ route: "prompt" }); // not listed: the central text
+    expect(resolveCommand({ ...claude, live: ["security-review"] }, "security-review", "")).toMatchObject({ route: "command" }); // listed: the provider's own
+    expect(resolveCommand(codex, "code-review", "")).toMatchObject({ route: "prompt" });
+    expect(resolveCommand(codex, "code-review", "")!.send).toContain("git");
+    expect(resolveCommand(codex, "plan", "x")!.send).toContain("Task: x");
+    expect(resolveCommand(codex, "skill-a", "x")).toMatchObject({ route: "command" });
+    for (const n of ["clear", "model", "mcp", "__internal", "workflow-launch-exec"]) expect(resolveCommand(claude, n, "")).toMatchObject({ route: "refused" });
+    expect(resolveCommand(claude, "nope", "x")).toBeNull();
+    // known on another provider: its description and the user's text
+    expect(resolveCommand({ ...codex, others: [{ name: "deploy", description: "Ship it" }] }, "deploy", "now")).toMatchObject({ route: "prompt", send: "Ship it\n\nnow" });
+});
+
+test("parseSlash and which commands never edit", () => {
+    expect(parseSlash("/deploy a\nb")).toEqual({ name: "deploy", arg: "a\nb" });
+    expect(parseSlash("hello /x")).toBeNull();
+    expect(readOnlyCommand("plan", "")).toBe(true);
+    expect(readOnlyCommand("code-review", "auth")).toBe(true);
+    expect(readOnlyCommand("code-review", "--fix")).toBe(false);
+    expect(readOnlyCommand("code-review", "a --comment")).toBe(false);
+    expect(readOnlyCommand("deploy", "")).toBe(false);
+});
+
+test("confirmed only with the provider's own signal", () => {
+    expect(isConfirmed("claude", "code-review", "command", "UserPromptExpansion")).toBe(true);
+    expect(isConfirmed("claude", "code-review", "command")).toBe(false);
+    expect(isConfirmed("claude", "code-review", "command", "compact_boundary")).toBe(false);
+    expect(isConfirmed("claude", "compact", "command", "compact_boundary")).toBe(true);
+    expect(isConfirmed("claude", "plan", "mode", "permissionMode plan")).toBe(true);
+    expect(isConfirmed("codex", "plan", "mode", "permissionMode plan")).toBe(false);
+    expect(isConfirmed("codex", "code-review", "command", "exitedReviewMode")).toBe(true);
+    expect(isConfirmed("claude", "init", "prompt", "prompt")).toBe(true);
+    expect(isConfirmed("claude", "init", "prompt")).toBe(false);
+});
+
+test("tasks and messages from before still work", () => {
+    expect(AddMessageSchema.safeParse({ sessionId: "a".repeat(24), message: "/plan x", command: "plan" }).success).toBe(true);
+    expect(AddMessageSchema.safeParse({ sessionId: "a".repeat(24), message: "/x", command: "code-review" }).success).toBe(true);
+    // an old interrupted plan has no record; it is continuable and resolves again
+    const old = { n: 1, agent: "claude", prompt: "/plan x", messageId: "m", command: "plan", status: "interrupted", todos: [], startedAt: "" } as Task;
+    expect(continuable([old])?.n).toBe(1);
+    expect(resolveCommand(claude, old.command!, "x")).toMatchObject({ route: "mode" });
+});
+
+const ROOT = "/p/proj";
+test("isGitRead allows plain git reads", () => {
+    for (const c of ["git diff", "git diff HEAD~1 -- src/a.ts", "git status --short", "git log --oneline -n5 main..HEAD", "git show abc123", "git merge-base main HEAD", "git rev-parse HEAD", "git ls-files",
+        "cd /p/proj/sub && git diff 2>/dev/null", "cd sub; git status", "git diff 2>/dev/null; git status 2>/dev/null"])
+        expect(isGitRead(c, ROOT)).toBe(true);
+});
+
+test("isGitRead refuses everything else", () => {
+    for (const c of ["git diff $(id)", "git diff `id`", "git diff | sh", "git diff\nrm -rf x", "git diff || id", "git diff & id", "git diff > x", "git diff <(id)", "git diff $HOME",
+        "git diff --output=x", "git diff --output x", "git diff --out=x", "git log --ext-diff", "git show --textconv HEAD", "git diff --no-index a b", "git diff -c", "git diff -cp", "git -c core.pager=sh diff", "git --git-dir=/x diff", "git diff -O/x",
+        "git push", "git checkout x", "git config x y", "git diff 'a b'", 'git diff "x"', "git diff ../../etc/passwd", "git diff /etc/passwd", "git diff ~/x", "git  diff", "git diff;", "git\tdiff", "git diff ; ", "ls", "rm -rf x", "",
+        "cd /etc && git diff", "cd .. && git diff", "cd /p/proj/../x && git diff", "cd -", "cd", "cd a b", "git diff 2>/dev/null HEAD", "git diff 2>&1", "git diff;;git status"])
+        expect(isGitRead(c, ROOT)).toBe(false);
+});

@@ -42,6 +42,8 @@ export async function sessionStatus(data: { sessionId: string; what: string }): 
         const done = last.todos.filter((t) => t.done).length;
         if (last.todos.length) lines.push(`**Progress:** ${done} of ${last.todos.length} todos`, ...last.todos.slice(0, 20).map((t) => `- [${t.done ? "x" : " "}] ${inline(t.text, 120)}`));
     }
+    const ran = tasks.findLast((t) => t.commandRun)?.commandRun;
+    if (ran) lines.push(`**Last command:** /${ran.name} on ${getAdapter(ran.provider).name}, route ${ran.route}, ${ran.confirmed ? "confirmed" : "not confirmed"}${ran.proof ? ` (${ran.proof})` : ""}`);
     const changed = new Map<string, { added: number; removed: number }>();
     let incomplete = false;
     for (const t of tasks.filter((t) => t.status !== "undone")) {

@@ -20,3 +20,76 @@ export function parseCommand(text: string): { name: CommandName; arg: string } |
     const name = COMMANDS.find((c) => c.name === m?.[1])?.name;
     return name ? { name, arg: (m![2] ?? "").trim() } : null;
 }
+
+// ---- Provider commands: resolved on the server, per message, for the session's provider ----
+
+// The app's own: they work across providers and are never sent to an agent (/compact has a message of its own)
+export const APP_COMMANDS = ["stop", "continue", "undo", "redo", "switch", "status", "memory", "compact"];
+
+// Not run: the app has its own control, or they would change the provider's setup past the approval cards
+const REFUSED_HINTS: Record<string, string> = {
+    clear: "Start a new session instead.",
+    model: "Pick the model next to the message box.",
+    config: "Use Settings.",
+    mcp: "Use Integrations.",
+    resume: "Pick the session in the sidebar.",
+    login: "Use Settings > Providers.",
+    logout: "Use Settings > Providers.",
+    permissions: "Use the edit mode next to the message box.",
+    hooks: "Hooks are not changed from here.",
+    "auto-mode-setup": "This changes the provider's setup, so it isn't run here.",
+    import: "This changes the provider's setup, so it isn't run here.",
+    "reload-plugins": "Use Integrations.",
+    heapdump: "This isn't run from here.",
+    "workflow-launch-exec": "This isn't run from here.",
+};
+export const refusedHint = (name: string): string | undefined => (name.startsWith("__") ? "Names starting with __ are internal." : REFUSED_HINTS[name]);
+
+// What the agent is told when the provider has neither the command nor a mode for it
+export const FALLBACKS: Record<string, (args: string) => string> = {
+    plan: (a) => `Make a plan for this task. Change no files and run no commands. Write the complete plan: the steps, the files involved and the risks. Then stop.\n\nTask: ${a}`,
+    "code-review": (a) =>
+        `Review the uncommitted changes in this project: look at them yourself (git status, git diff). Change no files. Report real problems only: bugs, security, data loss, broken behavior. For each: file and line, what goes wrong, and a fix, most serious first. If you find nothing, say so.${a ? `\n\nFocus on: ${a}` : ""}`,
+    "security-review": (a) => `Review the uncommitted changes in this project for security problems (look at them yourself with git). Change no files. For each: file and line, the risk, and a fix.${a ? `\n\nFocus on: ${a}` : ""}`,
+    init: (a) => `Look at this project and write a short CLAUDE.md or AGENTS.md for it: what it is, how to build and test it, and its conventions.${a ? `\n\n${a}` : ""}`,
+};
+
+// A typed "/name args" of any name; null: not a slash command
+export function parseSlash(text: string): { name: string; arg: string } | null {
+    const m = /^\/([A-Za-z0-9_:.-]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+    return m ? { name: m[1]!, arg: (m[2] ?? "").trim() } : null;
+}
+
+export type CommandRoute = "command" | "mode" | "prompt" | "refused";
+export type ProviderCommands = {
+    id: string;
+    live: string[]; // the names the provider lists right now
+    map: Record<string, "command" | "mode">; // the adapter's own map: command -> how it runs it
+    others?: { name: string; description: string }[]; // what another provider lists
+};
+// send: the text for the agent (route "prompt" and "mode": what it is told; "command": the command as typed)
+export type Resolved = { name: string; args: string; route: CommandRoute; send: string; hint?: string };
+
+// null: known nowhere, so the text goes as typed
+export function resolveCommand(p: ProviderCommands, name: string, args: string): Resolved | null {
+    const hint = refusedHint(name);
+    if (hint) return { name, args, route: "refused", send: "", hint };
+    const how = p.map[name] ?? (p.live.includes(name) ? "command" : undefined);
+    if (how === "command") return { name, args, route: "command", send: `/${name}${args ? " " + args : ""}` };
+    if (how === "mode") return { name, args, route: "mode", send: args };
+    if (FALLBACKS[name]) return { name, args, route: "prompt", send: FALLBACKS[name](args) };
+    const other = p.others?.find((o) => o.name === name);
+    return other ? { name, args, route: "prompt", send: `${other.description}${args ? `\n\n${args}` : ""}` } : null;
+}
+
+// The signal that proves the route ran. An adapter reports exactly this text; `confirmed` is true only with it.
+export function expectedProof(provider: string, name: string, route: CommandRoute): string | undefined {
+    if (route === "prompt") return "prompt"; // nothing to prove but that it was sent
+    if (route === "mode") return provider === "codex" ? "plan item" : "permissionMode plan";
+    if (provider === "codex") return name === "code-review" ? "exitedReviewMode" : name === "compact" ? "contextCompaction" : "accepted";
+    return name === "compact" ? "compact_boundary" : "UserPromptExpansion";
+}
+export const isConfirmed = (provider: string, name: string, route: CommandRoute, proof?: string) => !!proof && proof === expectedProof(provider, name, route);
+
+// Reviews and plans change no files; --fix and --comment ask for changes, so a review with them runs in the session's mode
+export const readOnlyCommand = (name: string, args: string) => name === "plan" || (name === "code-review" && !/(^|\s)--(fix|comment)(\s|$)/.test(args));

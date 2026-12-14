@@ -8,7 +8,7 @@ import { askUser } from "./approvals";
 import type { TaskRun } from "./tasks";
 
 // The checkTool() of a run: the workspace, the project memory and the session's rules/ are the places it may write
-export async function runPolicy(adapter: AgentAdapter, run: TaskRun, a: { cwd: string; integrations: RunIntegration[]; memoryDir?: string; notesDir?: string; mode: EditMode; onPlan?: (plan: string) => void; ask: Parameters<typeof createPolicy>[0]["ask"] }) {
+export async function runPolicy(adapter: AgentAdapter, run: TaskRun, a: { cwd: string; integrations: RunIntegration[]; memoryDir?: string; notesDir?: string; mode: EditMode; onPlan?: (plan: string) => void; review?: boolean; ask: Parameters<typeof createPolicy>[0]["ask"] }) {
     const root = await realPath(a.cwd);
     return {
         root,
@@ -20,6 +20,7 @@ export async function runPolicy(adapter: AgentAdapter, run: TaskRun, a: { cwd: s
             protectedRoots: isInside(root, await realPath(ROOT)) ? [await realPath(ROOT)] : [],
             mode: a.mode,
             onPlan: a.onPlan,
+            review: a.review,
             trustedServers: new Set(a.integrations.filter((i) => i.trusted).map((i) => i.name)),
             ask: a.ask,
         }),
@@ -49,8 +50,10 @@ export async function runAgent(
         memoryDir: string; // canonical
         notesDir?: string; // canonical: the session's rules/; missing if the rules can't be used
         onPlan?: (plan: string) => void;
+        command?: { name: string; args: string; route: "command" | "mode" };
+        review?: boolean; // a /code-review: git reads run in plan mode
         costBefore?: number; // the thread's running total cost before this run
-        started: { value: boolean; thread?: string; total?: number }; // value: set when adapter.run was really called; thread: the id the adapter reported for a new thread; total: the thread's running total cost after the run
+        started: { value: boolean; thread?: string; total?: number; proof?: string }; // value: set when adapter.run was really called; thread: the id the adapter reported for a new thread; total: the thread's running total cost after the run
     },
     controller: AbortController,
 ): Promise<Message> {
@@ -107,6 +110,7 @@ export async function runAgent(
             onTodos: run.onTodos,
         });
         opts.started.total = result.totalCostUsd;
+        opts.started.proof = result.proof;
     } catch (e) {
         // Adapters shouldn't throw; this keeps a buggy one from hanging the UI
         console.error(`${adapter.name} adapter threw: ${errorKind(e)}`);

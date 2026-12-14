@@ -7,6 +7,7 @@ import { holdWorkspace } from "../middleware/hold";
 import { requireAvailable } from "../adapters/index";
 import { dirsFor } from "../services/memory/store";
 import { dropSession } from "../services/history/history";
+import { compactThread } from "../services/runs/compact";
 import { sessionState } from "../services/runs/tasks";
 import { sessionStatus } from "../services/runs/status";
 import { removeDir } from "./workspaces";
@@ -168,25 +169,20 @@ export async function switchAgent(msg: Extract<IncomingMessgageType, { type: "sw
     }
 }
 
-// Same checks as switch-agent. The next run has no thread, so contextFor gives it the memory and the full handoff.
+// Same checks as switch-agent. The provider's own compact keeps the thread; one without starts a fresh thread, and contextFor gives it the memory and the full handoff.
 export async function compactSession(msg: Extract<IncomingMessgageType, { type: "compact-session" }>): Promise<OutgoingMessageType> {
     let claimed: string | undefined;
     try {
         const { success, data, error } = CompactSessionSchema.safeParse(msg.payload);
         if (!success) throw invalid(msg.type, error);
         if (runningSessions.has(data.sessionId)) throw new Error("Stop the running task before compacting.");
-        runningSessions.set(data.sessionId, new AbortController());
+        const controller = new AbortController(); // stop-run ends the compact
+        runningSessions.set(data.sessionId, controller);
         claimed = data.sessionId;
-        const session = await SessionModel.findById(data.sessionId).select("workspace agent");
+        const session = await SessionModel.findById(data.sessionId).select("workspace");
         if (!session) throw new Error("Session not found. It may have been deleted.");
         if (busyWorkspaces.has(String(session.workspace))) throw new Error("This project is busy (an undo or an integration change is in progress). Try again in a moment.");
-        // The undo note goes to the new thread too: it has not seen it
-        const r = await SessionModel.updateOne({ _id: data.sessionId }, { $unset: { [`threads.${session.agent}`]: "", [`costTotals.${session.agent}`]: "" }, $pull: { noteSeenBy: session.agent } });
-        if (r.matchedCount === 0) throw new Error("Session not found. It may have been deleted.");
-        return {
-            type: "notice",
-            payload: { sessionId: data.sessionId, title: "Compact", text: "Started a fresh thread. The next message carries the project memory and a summary." },
-        };
+        return { type: "notice", payload: { sessionId: data.sessionId, title: "Compact", text: await compactThread(data.sessionId, controller.signal) } };
     } catch (e) {
         console.error(`compact-session failed: ${errorKind(e)}`);
         return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };
