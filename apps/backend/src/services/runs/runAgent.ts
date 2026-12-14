@@ -7,6 +7,25 @@ import type { Client } from "../../lib/client";
 import { askUser } from "./approvals";
 import type { TaskRun } from "./tasks";
 
+// The checkTool() of a run: the workspace, the project memory and the session's rules/ are the places it may write
+export async function runPolicy(adapter: AgentAdapter, run: TaskRun, a: { cwd: string; integrations: RunIntegration[]; memoryDir: string; notesDir: string; mode: EditMode; onPlan?: (plan: string) => void; ask: Parameters<typeof createPolicy>[0]["ask"] }) {
+    const root = await realPath(a.cwd);
+    return {
+        root,
+        checkTool: createPolicy({
+            root,
+            readOnlyRoots: await Promise.all([...adapter.readOnlyPaths(a.integrations), run.dirs.session].map(realPath)),
+            writableRoots: [a.memoryDir, a.notesDir],
+            // When AgenticRouter itself is the workspace, its history and checkpoints are inside it; rules/ and the memory stay writable
+            protectedRoots: isInside(root, await realPath(ROOT)) ? [await realPath(ROOT)] : [],
+            mode: a.mode,
+            onPlan: a.onPlan,
+            trustedServers: new Set(a.integrations.filter((i) => i.trusted).map((i) => i.name)),
+            ask: a.ask,
+        }),
+    };
+}
+
 // Runs any agent through its adapter and always resolves to a message: the reply, or
 // an error saying why the run failed. Never throws, so the UI never hangs on "Working...".
 // Agent-neutral: the adapter reports text / tool use / its session id through the
@@ -28,34 +47,18 @@ export async function runAgent(
         limits: { maxTurns?: number; maxBudgetUsd?: number };
         context?: string;
         memoryDir: string; // canonical
+        notesDir: string; // canonical: the session's rules/
         onPlan?: (plan: string) => void;
-        started: { value: boolean }; // set when adapter.run was really called
+        started: { value: boolean; thread?: string }; // value: set when adapter.run was really called; thread: the id the adapter reported for a new thread
     },
     controller: AbortController,
 ): Promise<Message> {
     const tools: ToolUse[] = [];
     // Everything streamed to the client; kept as the reply if the user stops the run
     let streamed = "";
-    const root = await realPath(opts.cwd);
-    const readOnlyRoots = await Promise.all(
-        [
-            ...adapter.readOnlyPaths(opts.integrations),
-            run.dirs.session,
-        ].map(realPath),
-    );
-    const checkTool = createPolicy({
-        root,
-        readOnlyRoots,
-        writableRoots: [opts.memoryDir],
-        // When AgenticRouter itself is the workspace, its history and checkpoints are inside it
-        protectedRoots: isInside(root, await realPath(ROOT)) ? [await realPath(ROOT)] : [],
-        mode: opts.mode,
-        onPlan: opts.onPlan,
-        trustedServers: new Set(
-            opts.integrations.filter((i) => i.trusted).map((i) => i.name),
-        ),
-        ask: (call, signal) =>
-            askUser(client, sessionId, call, signal, controller.signal),
+    const { root, checkTool } = await runPolicy(adapter, run, {
+        ...opts,
+        ask: (call, signal) => askUser(client, sessionId, call, signal, controller.signal),
     });
 
     const { note, ...ctxOpts } = opts;
@@ -81,6 +84,7 @@ export async function runAgent(
             signal: controller.signal,
             sessionDir: run.dirs.session,
             onSession: (agentSessionId) => {
+                opts.started.thread = agentSessionId;
                 // updateOne, not session.save(): save() throws if the session was deleted mid-run
                 SessionModel.updateOne(
                     { _id: sessionId },

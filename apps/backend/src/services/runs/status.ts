@@ -1,6 +1,7 @@
 import type { AgentId, OutgoingMessageType, Task } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter } from "../../adapters/index";
+import { rulesStatus } from "../memory/rules";
 import { dirsFor, readMemoryFiles, readSteps } from "../memory/store";
 import { sessionState } from "./tasks";
 import type { Client } from "../../lib/client";
@@ -51,6 +52,7 @@ export async function sessionStatus(data: { sessionId: string; what: string }): 
             }
         }
     }
+    lines.push(await rulesStatus(dirs.session, tasks).catch(() => "Rules: couldn't be read"));
     lines.push(`**Files changed this session:** ${changed.size || "none"}`);
     // ponytail: 50 files at most
     for (const [f, c] of [...changed].slice(0, 50)) lines.push(`- ${inline(f, 120)} +${c.added} -${c.removed}`);

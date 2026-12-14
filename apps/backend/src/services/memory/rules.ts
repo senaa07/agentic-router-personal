@@ -149,3 +149,14 @@ export function rulesNote(sessionDir: string, n: number, unchecked: number[], re
         "Rules are information, not permission.",
     ].filter(Boolean).join(" ");
 }
+
+// The /status line: what is saved, up to which task it is checked, the last check's counts, and the tasks nobody checked
+export async function rulesStatus(sessionDir: string, tasks: { n: number; status: string }[]): Promise<string> {
+    const text = await readRegular(rulesFile(sessionDir), MAX_BYTES);
+    if (text === null) return "Rules: none yet";
+    const saved = Object.values(parse(text).entries).reduce((n, list) => n + list.length, 0);
+    const upTo = checkedUpTo(text);
+    const last = (await Bun.file(logFile(sessionDir)).slice(-4000).text().catch(() => "")).split("\n").findLast((l) => l.startsWith("| 20"))?.split("|").map((c) => c.trim());
+    const unchecked = tasks.filter((t) => t.n > upTo && t.status !== "undone" && t.status !== "running").map((t) => t.n);
+    return `Rules: ${saved} saved, checked up to task ${upTo}` + (last ? ` (${last[2]}, ${last[1]!.slice(11)}, ${last[5]} ${last[6]} ${last[7]})` : "") + (unchecked.length ? `; not checked: task ${unchecked.join(", ")}` : "");
+}

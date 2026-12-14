@@ -13,6 +13,19 @@ import { argOf, chainOf, firstLine, originalPrompt, planPrompt, reviewDiff, revi
 import { contextFor, markDelivered } from "./context";
 import { runAgent } from "./runAgent";
 import { sendSessionState } from "./status";
+import { verifyRules } from "./rulesRun";
+import { ensureRules, rulesDir } from "../memory/rules";
+import { writeConversation } from "../memory/conversation";
+
+// conversation.md, rebuilt from the database; a failure only means a stale file
+async function saveConversation(sessionId: string, sessionDir: string) {
+    try {
+        const session = await SessionModel.findById(sessionId).select("conversation tasks");
+        if (session) await writeConversation(sessionDir, session.conversation as Message[], session.tasks as Task[]);
+    } catch (e) {
+        console.error(`Couldn't write conversation.md: ${errorKind(e)}`);
+    }
+}
 
 // The add-message flow; the caller has validated `data`. Everything up to the claim of runningSessions
 // is synchronous: two quick sends can't both pass the check.
@@ -175,10 +188,11 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             payload: { sessionId: data.sessionId, message },
         });
         await sendSessionState(client, data.sessionId);
+        await saveConversation(data.sessionId, run.dirs.session);
 
         let reply: Message;
         let note: string | undefined;
-        const adapterStarted = { value: false };
+        const adapterStarted: { value: boolean; thread?: string } = { value: false };
         let planned: string | undefined;
         try {
             // Built from the session as it was before this message's task was added
@@ -186,7 +200,9 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             // Each provider is told once; see markDelivered
             const told = Array.isArray(session.noteSeenBy) ? session.noteSeenBy : [];
             note = session.pendingNote && !told.includes(agent) ? session.pendingNote : undefined;
-            const context = await contextFor(session, agent, run.dirs, memoryDir, note, mode === "plan", chain);
+            const before = await ensureRules(run.dirs.session, tasks.reduce((max, t) => Math.max(max, t.n), 0));
+            const notesDir = await realPath(rulesDir(run.dirs.session));
+            const context = await contextFor(session, agent, run.dirs, memoryDir, note, mode === "plan", before, chain);
             reply = await runAgent(
                 client,
                 adapter,
@@ -218,6 +234,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                     },
                     context,
                     memoryDir,
+                    notesDir,
                     started: adapterStarted,
                     // /plan records the plan and stops; a review has no plan to keep
                     onPlan: command === "plan" ? (plan) => void (planned = plan.trim() || planned) : command ? () => {} : undefined,
@@ -225,6 +242,8 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                 controller,
             );
             if (command === "plan") reply = await savePlan(client, reply, planned, run, agent, signInNote);
+            // The session still counts as running: the follow-up may take a while, and Stop ends it
+            await verifyRules(adapter, run, reply, { agent, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before, memoryDir, notesDir, mode, limits: { maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined } }, controller.signal);
         } catch (e) {
             // runAgent shouldn't throw; the task must still be closed if it does
             console.error(`runAgent failed: ${errorKind(e)}`);
@@ -263,6 +282,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             { _id: data.sessionId },
             { $push: { conversation: reply } },
         );
+        await saveConversation(data.sessionId, run.dirs.session);
         await sendSessionState(client, data.sessionId);
 
         // Returned to this tab; every other tab gets it here

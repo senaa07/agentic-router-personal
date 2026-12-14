@@ -550,7 +550,7 @@ export const claudeAdapter: AgentAdapter = {
                           ...SANDBOX,
                           filesystem: {
                               ...SANDBOX.filesystem,
-                              allowWrite: [ctx.memoryDir],
+                              allowWrite: [ctx.memoryDir, ...(ctx.notesDir ? [ctx.notesDir] : [])],
                           },
                       }
                     : SANDBOX,

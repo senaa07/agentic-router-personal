@@ -397,7 +397,7 @@ export const codexAdapter: AgentAdapter = {
             skipGitRepoCheck: true,
             sandboxMode: ctx.mode === "plan" ? "read-only" : "workspace-write",
             approvalPolicy: "never",
-            ...(ctx.memoryDir && { additionalDirectories: [ctx.memoryDir] }),
+            ...(ctx.memoryDir && { additionalDirectories: [ctx.memoryDir, ...(ctx.notesDir ? [ctx.notesDir] : [])] }),
         };
         const thread = ctx.resume
             ? codex.resumeThread(ctx.resume, options)
@@ -413,6 +413,7 @@ export const codexAdapter: AgentAdapter = {
         let failure: string | undefined;
         const warnings: string[] = [];
         const memoryDir = ctx.memoryDir && (await realPath(ctx.memoryDir));
+        const notesDir = ctx.notesDir && (await realPath(ctx.notesDir));
         const notes = skipped.length
             ? `_Skipped MCP servers not marked trusted (Codex can't ask before using them): ${skipped.join(", ")}._\n\n`
             : "";
@@ -473,7 +474,8 @@ export const codexAdapter: AgentAdapter = {
                             );
                             if (
                                 !isInside(ctx.cwd, real) &&
-                                !(memoryDir && isInside(memoryDir, real))
+                                !(memoryDir && isInside(memoryDir, real)) &&
+                                !(notesDir && isInside(notesDir, real))
                             )
                                 failure = `Codex changed a file outside the workspace (${real}); the run was stopped.`;
                         }

@@ -61,6 +61,7 @@ export type RunContext = {
     context?: string; // extra context for this run; never shown in the chat
     sessionDir?: string; // readable: this session's checkpoints
     memoryDir?: string; // readable and writable: the project memory
+    notesDir?: string; // readable and writable: the session's rules/ folder
 
     // Persist the agent's session/thread id as soon as it's known, so even a run
     // stopped early can be resumed by the next message

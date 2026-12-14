@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { AgentId, Message, Task } from "commons/types";
 import { SessionModel } from "db/client";
+import { rulesFile, rulesNote, rulesText, checkedUpTo } from "../memory/rules";
 import { buildContext, buildHandoff, readSteps } from "../memory/store";
 import type { TaskRun } from "./tasks";
 
@@ -29,6 +30,7 @@ export async function contextFor(
     memoryDir: string,
     pendingNote: string | undefined,
     readOnly: boolean,
+    rules: string, // the session rules file as it was before this run
     chain?: Task[], // the continued task and those it continued
 ): Promise<string> {
     const tasks = session.tasks as Task[];
@@ -72,5 +74,12 @@ export async function contextFor(
         const assistant = last("assistant");
         handoff = () => [user && `The user's last message: "${user.slice(0, 800)}"`, assistant && `The assistant's last message: "${assistant.slice(-800)}"`].filter(Boolean).join("\n");
     }
-    return buildContext({ memoryDir, fresh, handoff, pendingNote, readOnly });
+    // Tasks after the rules' "checked up to" line that nobody has checked (the task about to start is not one of them)
+    const unchecked = tasks.filter((t) => t.n > checkedUpTo(rules) && t.status !== "undone").map((t) => t.n);
+    const next = tasks.reduce((max, t) => Math.max(max, t.n), 0) + 1;
+    return buildContext({
+        memoryDir, fresh, handoff, pendingNote, readOnly,
+        rules: (room) => rulesText(rules, rulesFile(dirs.session), room),
+        rulesNote: rulesNote(dirs.session, next, unchecked, readOnly),
+    });
 }
