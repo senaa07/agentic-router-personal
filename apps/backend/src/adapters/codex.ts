@@ -286,6 +286,26 @@ async function prepare(ctx: RunContext) {
     return { skipped, lost, pluginOverride, apiKey, config, env, cwd, options };
 }
 
+// A short app-server run with no turn: the same environment and key as a normal one, read-only
+async function bare({ cwd, thread, signal }: { cwd: string; thread: string; signal: AbortSignal }, command: Parameters<typeof runServer>[0]["command"], onThread: (id: string) => void = () => {}) {
+    const apiKey = await getApiKey("openai");
+    return runServer({
+        bin: CODEX_BIN!,
+        env: codexEnv({}),
+        apiKey,
+        flags: [...(apiKey ? ["-c", 'cli_auth_credentials_store="ephemeral"'] : []), ...(process.env.OPENAI_BASE_URL ? ["-c", `openai_base_url=${JSON.stringify(process.env.OPENAI_BASE_URL)}`] : [])],
+        cwd,
+        thread,
+        sandbox: "read-only",
+        config: {},
+        command,
+        signal,
+        onThread,
+        onItem() {},
+        onWarning() {},
+    });
+}
+
 export const codexAdapter: AgentAdapter = {
     id: "codex",
     name: "Codex",
@@ -401,26 +421,16 @@ export const codexAdapter: AgentAdapter = {
     readOnlyPaths: () => [],
 
     // The app server's own thread/fork; the new thread's id comes back through onThread
-    async fork({ cwd, thread, signal }) {
-        const apiKey = await getApiKey("openai");
+    async fork(a) {
         let forked: string | undefined;
-        const out = await runServer({
-            bin: CODEX_BIN!,
-            env: codexEnv({}),
-            apiKey,
-            flags: [...(apiKey ? ["-c", 'cli_auth_credentials_store="ephemeral"'] : []), ...(process.env.OPENAI_BASE_URL ? ["-c", `openai_base_url=${JSON.stringify(process.env.OPENAI_BASE_URL)}`] : [])],
-            cwd,
-            thread,
-            sandbox: "read-only",
-            config: {},
-            command: { name: "fork", args: "", route: "command" },
-            signal,
-            onThread: (id) => (forked = id),
-            onItem() {},
-            onWarning() {},
-        });
+        const out = await bare(a, { name: "fork", args: "", route: "command" }, (id) => (forked = id));
         if (out.kind === "done" && forked) return forked;
         throw new Error(out.kind === "failed" ? out.message : out.kind === "unsupported" ? `Codex can't fork: ${out.reason}` : "Codex didn't fork the thread.");
+    },
+
+    async pauseGoal(a) {
+        const out = await bare(a, { name: "goal", args: "pause", route: "command" });
+        if (out.kind !== "done") throw new Error(out.kind === "failed" ? out.message : out.kind === "unsupported" ? out.reason : "stopped");
     },
 
     async run(ctx): Promise<RunResult> {
@@ -605,6 +615,7 @@ export const codexAdapter: AgentAdapter = {
                     thread: ctx.resume,
                     model: ctx.model,
                     effort: ctx.effort,
+                    onGoal: ctx.onGoal,
                     sandbox: options.sandboxMode === "read-only" ? "read-only" : "workspace-write",
                     config: { ...prep.config, ...(options.additionalDirectories && { sandbox_workspace_write: { writable_roots: options.additionalDirectories } }) },
                     command: ctx.command,

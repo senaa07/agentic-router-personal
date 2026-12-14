@@ -82,6 +82,7 @@ export type ServerOptions = {
     cwd: string;
     thread?: string; // none: a new thread is started
     model?: string;
+    onGoal?(open: boolean): Promise<void> | void; // a goal is about to be active (true), or is known not to be (false): the session keeps the flag
     goalIdleMs?: number; // a goal still active this long after a turn without a new one is stuck
     effort?: string; // the session's /effort: model_reasoning_effort
     sandbox: "read-only" | "workspace-write";
@@ -170,6 +171,8 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     const goalMode = o.command.name === "goal";
     let goal: string | undefined; // the goal's status, from thread/goal/updated
     let turnOpen = false;
+    let goalArmed = false; // from the moment "set active" is sent: every way out of the run must leave the goal not active
+    let goalLive = false; // the set request's answer came: a status before that (a replay after the resume) isn't ours
     let idle: ReturnType<typeof setTimeout> | undefined;
     let lastError: string | undefined;
     let threadId: string | undefined; // only this thread's events count
@@ -185,11 +188,11 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
             finish({ kind: "failed", message: `Couldn't write to the Codex app server: ${e instanceof Error ? e.message : String(e)}` });
         }
     };
-    const call = (method: string, params: Raw) =>
+    const call = (method: string, params: Raw, onAnswer?: (r: Raw) => void) =>
         new Promise<Raw>((ok, fail) => {
             const id = next++;
             const timer = setTimeout(() => (waiting.delete(id), fail(new Error(`${method} got no answer`))), WAIT_MS);
-            waiting.set(id, { ok: (v) => (clearTimeout(timer), ok(v)), fail: (e) => (clearTimeout(timer), fail(e)) });
+            waiting.set(id, { ok: (v) => (clearTimeout(timer), onAnswer?.(v), ok(v)), fail: (e) => (clearTimeout(timer), fail(e)) });
             send({ id, method, params });
         });
 
@@ -213,7 +216,7 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         const p = m.params ?? {};
         if (!threadId || p.threadId !== threadId) return; // another thread's event (or one before ours exists)
         if (m.method === "turn/started") (turnOpen = true), clearTimeout(idle);
-        if (m.method === "thread/goal/updated") {
+        if (m.method === "thread/goal/updated" && goalLive) {
             seen.goal = true;
             goal = p.goal?.status;
             if (goalMode && !turnOpen && goal !== "active") finish({ kind: "done", proof: proofOf(), text: GOAL_END[goal ?? ""], carried: false, usage: usageShare() });
@@ -240,11 +243,11 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
             if (p.willRetry) o.onWarning(String(p.error?.message ?? "Codex is retrying."));
             else if (p.error?.message) lastError = p.error.message;
         } else if (m.method === "turn/completed") {
+            turnOpen = false; // when the message arrives, as turn/started is: the queued work below may run after the next turn began
             queue.then(() => {
                 const turn = p.turn ?? {};
-                turnOpen = false;
                 // A goal goes on by itself: the next turn is awaited, for a while
-                if (turn.status === "completed" && goalMode && goal === "active") idle = setTimeout(() => finish({ kind: "failed", message: "The goal is stuck: no new turn started in time. It was paused." }), o.goalIdleMs ?? GOAL_IDLE_MS);
+                if (turn.status === "completed" && goalMode && goal === "active") turnOpen || (idle = setTimeout(() => finish({ kind: "failed", message: "The goal is stuck: no new turn started in time. It was paused." }), o.goalIdleMs ?? GOAL_IDLE_MS));
                 else if (turn.status === "completed") finish({ kind: "done", proof: proofOf(), text: goalMode ? GOAL_END[goal ?? ""] : undefined, carried: carriesContext(o.command), usage: usageShare() });
                 else if (turn.status === "interrupted") finish({ kind: "stopped" });
                 else finish({ kind: "failed", message: turn.error?.message ?? lastError ?? "Codex's turn failed." });
@@ -287,9 +290,10 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     });
 
     // The request that starts our turn: its answer comes after the resume's replayed usage, so counting starts then
-    const begin = async (method: string, params: Raw) => {
-        await call(method, params);
+    const begin = async (method: string, params: Raw, onAnswer?: (r: Raw) => void) => {
+        const answer = await call(method, params, onAnswer);
         counting = true;
+        return answer;
     };
     const start = async () => {
         const { command } = o;
@@ -327,10 +331,15 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
             const g = (await call("thread/goal/get", { threadId: id })).goal;
             return answer(g ? `Goal: ${g.objective}\nStatus: ${g.status}${GOAL_END[g.status] ? `. ${GOAL_END[g.status]}` : ""}` : "There is no goal.");
         }
-        if (goalMode && act === "clear") return call("thread/goal/clear", { threadId: id }).then(() => answer("The goal is cleared."));
-        if (goalMode && act === "pause") return call("thread/goal/set", { threadId: id, status: "paused" }).then(() => answer("The goal is paused."));
+        if (goalMode && act === "clear") return call("thread/goal/clear", { threadId: id }).then(async () => (await o.onGoal?.(false), answer("The goal is cleared.")));
+        if (goalMode && act === "pause") return call("thread/goal/set", { threadId: id, status: "paused" }).then(async () => (await o.onGoal?.(false), answer("The goal is paused.")));
         // A new objective, or resume: the server starts the turns by itself; they are followed until the goal leaves "active"
-        if (goalMode) await begin("thread/goal/set", { threadId: id, ...(act === "set" ? { objective: command.args.trim() } : {}), status: "active" });
+        if (goalMode) {
+            await o.onGoal?.(true); // kept before the goal can run, so a crash still leaves a mark to pause by
+            goalArmed = true; // sent from here on: every way out must pause it
+            // Its answer makes the goal's updates ours (a status before it is a replay); set in the line handler, so later lines of the same read count
+            await begin("thread/goal/set", { threadId: id, ...(act === "set" ? { objective: command.args.trim() + (command.extra ?? "") } : {}), status: "active" }, (r) => ((goalLive = true), (goal = r.goal?.status), (seen.goal = true)));
+        }
         else if (command.route === "mode") {
             // Plan mode is experimental; the model is the thread's own
             await begin("turn/start", { threadId: id, input: [{ type: "text", text: withContext(o.context, command.args + (command.extra ?? "")), text_elements: [] }], collaborationMode: { mode: "plan", settings: { model: opened.model, reasoning_effort: o.effort ?? null, developer_instructions: null } } });
@@ -360,7 +369,10 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     } finally {
         o.signal.removeEventListener("abort", onAbort);
         // A goal left active would start working by itself on a later resume: paused first, bounded, before the server is killed
-        if (goalMode && threadId && goal === "active") await within(call("thread/goal/set", { threadId, status: "paused" }).catch(() => {}), 2000);
+        if (goalArmed && threadId && (!goal || goal === "active")) {
+            const paused = await within(call("thread/goal/set", { threadId, status: "paused" }).then(() => true, () => false), 2000);
+            if (paused === true) await Promise.resolve(o.onGoal?.(false)).catch((e) => console.error(`Couldn't clear the goal's mark: ${e instanceof Error ? e.message : String(e)}`));
+        } else if (goalArmed) await Promise.resolve(o.onGoal?.(false)).catch(() => {}); // it ended on its own: nothing to pause
         for (const w of waiting.values()) w.fail(new Error("closed"));
         clearTimeout(idle);
         // The tree first (found by parent), then the whole group; the waits are bounded, since a child that got away may hold the pipes

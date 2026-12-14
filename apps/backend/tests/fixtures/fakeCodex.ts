@@ -36,6 +36,8 @@ for await (const chunk of process.stdin) {
                     break;
                 }
                 reply({ thread: { id: "t1" }, model: "fake-model" });
+                // a goal paused earlier is replayed after the resume
+                if (scenario === "goalreplay") note("thread/goal/updated", { turnId: null, goal: { threadId: "t1", objective: "old", status: "paused" } });
                 break;
             case "review/start":
                 if (scenario === "missing") {
@@ -93,6 +95,7 @@ for await (const chunk of process.stdin) {
                     break;
                 }
                 // active: the server starts the turns by itself; the goal ends with the second one
+                if (scenario === "goalslow") await Bun.sleep(600); // Stop comes before the answer
                 reply({ goal: goal("active") });
                 note("thread/goal/updated", { turnId: null, goal: goal("active") });
                 note("turn/started", { turn: { id: "g1" } });
@@ -100,8 +103,10 @@ for await (const chunk of process.stdin) {
                 if (scenario === "goalhang") break; // the turn never ends
                 done();
                 if (scenario === "goalstuck") break; // active, and no new turn
-                await Bun.sleep(100);
+                if (scenario === "goalcrash") process.exit(3);
+                await Bun.sleep(scenario === "goalquick" ? 0 : 100);
                 note("turn/started", { turn: { id: "g2" } });
+                if (scenario === "goalquick") await Bun.sleep(800); // the next turn runs longer than the idle limit
                 note("item/completed", { item: item("agentMessage", { id: "m2", text: "step 2" }) });
                 note("thread/goal/updated", { turnId: "g2", goal: goal("complete") });
                 done();

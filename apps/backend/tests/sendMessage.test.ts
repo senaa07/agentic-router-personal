@@ -165,3 +165,18 @@ test("B3: /fork copies the chat, the thread and the cost, not the tasks; it take
     const bare = await newSession("claude");
     expect(await fork(bare._id)).toMatchObject({ type: "error", payload: { message: expect.stringContaining("nothing to copy") } });
 });
+
+test("C1: a goal the last run left open is paused first; if that fails nothing resumes", async () => {
+    const calls = fake(codexAdapter, () => ({ type: "result", message: "ok" }));
+    const s = await newSession("codex", { goalOpen: true, threads: { codex: "t1" } });
+    let tries = 0;
+    codexAdapter.pauseGoal = async () => {
+        if (!tries++) throw new Error("no server");
+    };
+    expect(await send(s._id, "hello", { mode: "acceptEdits", command: "x" })).toMatchObject({ type: "error", payload: { message: expect.stringContaining("couldn't be paused") } });
+    expect(calls).toHaveLength(0);
+    expect((await reload(s._id)).goalOpen).toBe(true);
+    await send(s._id, "hello", { mode: "acceptEdits" });
+    expect(calls[0]!.prompt).toBe("hello"); // (a rules follow-up may come after it)
+    expect((await reload(s._id)).goalOpen).toBeUndefined();
+});

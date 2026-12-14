@@ -10,6 +10,7 @@ import { getSettings } from "../settings/settings";
 import type { Client } from "../../lib/client";
 import { startTask } from "./tasks";
 import { compactThread } from "./compact";
+import { pauseOpenGoal } from "./goal";
 import { dirsFor } from "../memory/store";
 import { argOf, chainOf, firstLine, logCommand, originalPrompt, resolveFor, savePlan } from "./commands";
 import { contextFor, markDelivered, threadCost } from "./context";
@@ -78,6 +79,11 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
         // Held by an undo or redo (which refuse while we are in runningSessions)
         if (busyWorkspaces.has(String(workspace._id))) {
             return refuse("This project is busy (an undo or an integration change is in progress). Try again in a moment.");
+        }
+        try {
+            await pauseOpenGoal(data.sessionId, controller.signal);
+        } catch (e) {
+            return refuse(e instanceof Error ? e.message : String(e));
         }
         // A typed /compact has a flow of its own (it is no task)
         const typed = parseSlash(data.message);
@@ -243,6 +249,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                     model: data.model,
                     mode,
                     effort: session.effort ?? undefined,
+                    onGoal: (open) => SessionModel.updateOne({ _id: data.sessionId }, open ? { $set: { goalOpen: true } } : { $unset: { goalOpen: "" } }).then(() => {}),
                     // empty = every discovered skill (the agent's default)
                     skills: session.skills.length
                         ? session.skills

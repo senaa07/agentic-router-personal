@@ -218,3 +218,27 @@ test("view commands answer without a turn; the account id is never printed; effo
     const review = await run("", { name: "code-review", args: "", route: "command" }, { effort: "max" });
     expect(review.sent.find((m) => m.method === "thread/resume").params.config).toEqual({ model_reasoning_effort: "max" });
 });
+
+test("goal: no way out leaves it active without a pause or a mark (Stop before the answer, a crash)", async () => {
+    // Stop after the request went out, before the server answered it
+    const marks: boolean[] = [];
+    const stop = new AbortController();
+    const log = join(dir, `log${runs + 1}`);
+    const pending = run("goalslow", goal(), { signal: stop.signal, onGoal: (open) => void marks.push(open) });
+    for (let i = 0; i < 100 && !(await Bun.file(log).text().catch(() => "")).includes("thread/goal/set"); i++) await Bun.sleep(20);
+    stop.abort();
+    const early = await pending;
+    expect(early.outcome).toEqual({ kind: "stopped" });
+    expect(pausedAfter(early.sent)).toBe(true);
+    expect(marks).toEqual([true, false]); // marked before it was sent, cleared once the pause was answered
+    // The server dies with the goal running: the pause can't be sent, so the mark stays for the next run to find
+    const crashMarks: boolean[] = [];
+    const crashed = await run("goalcrash", goal(), { onGoal: (open) => void crashMarks.push(open) });
+    expect(crashed.outcome.kind).toBe("failed");
+    expect(crashMarks).toEqual([true]);
+}, 20_000);
+
+test("goal: a paused status replayed after the resume doesn't end the run; a turn that starts as the last one ends doesn't make it stuck", async () => {
+    expect((await run("goalreplay", goal())).outcome).toMatchObject({ kind: "done", text: "The goal is complete." });
+    expect((await run("goalquick", goal(), { goalIdleMs: 300 })).outcome).toMatchObject({ kind: "done", text: "The goal is complete." });
+});

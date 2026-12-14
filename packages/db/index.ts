@@ -43,6 +43,8 @@ export const Session = new mongoose.Schema(
         // Providers whose thread was compacted: the next message carries the memory and the rules again
         compacted: { type: [String], required: false },
         name: { type: String, required: false },
+        // A Codex /goal was set active and not known to be paused since: paused before the next run on that thread
+        goalOpen: { type: Boolean, required: false },
         // /effort: how hard the model thinks; unset = the provider's own default
         effort: { type: String, enum: ["low", "medium", "high", "xhigh", "max"], required: false },
         // Skill names to load; empty = all discovered skills

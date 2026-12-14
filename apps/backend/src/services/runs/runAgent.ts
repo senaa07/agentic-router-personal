@@ -44,6 +44,7 @@ export async function runAgent(
         model?: string;
         mode: EditMode;
         effort?: Effort;
+        onGoal?: RunContext["onGoal"];
         skills?: string[];
         integrations: RunIntegration[];
         note?: string; // servers left out for lack of a sign-in; shown at the start of the reply

@@ -68,6 +68,7 @@ export type RunContext = {
     notesDir?: string; // readable and writable: the session's rules/ folder
     // Set when the provider's own command runs: prompt is its text as the provider takes it. A route "mode" has the provider's mode (mode: "plan") and the user's text.
     command?: { name: string; args: string; route: "command" | "mode"; extra: string; builtin?: boolean; fallback: string }; // fallback: the prompt for a provider that can't run it itself
+    onGoal?(open: boolean): Promise<void> | void; // Codex /goal: the goal is about to be active (true), or known not to be (false)
     review?: boolean; // a /code-review: read-only git commands may run
 
     // Persist the agent's session/thread id as soon as it's known, so even a run
@@ -120,6 +121,8 @@ export interface AgentAdapter {
     ): Promise<SkillInfo[]>;
     // /fork: a copy of this thread, saved under a new id. Optional: a provider without one can't be forked.
     fork?(a: { cwd: string; thread: string; signal: AbortSignal }): Promise<string>;
+    // Pauses the thread's goal through a fresh process, for one a run left active (a crash). Throws if it can't.
+    pauseGoal?(a: { cwd: string; thread: string; signal: AbortSignal }): Promise<void>;
     // Can this MCP server / plugin start? Used by Integrations > Test. `cwd`: the folder a run would use.
     test(integration: RunIntegration, cwd?: string): Promise<{
         ok: boolean;

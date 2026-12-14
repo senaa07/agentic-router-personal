@@ -3,6 +3,7 @@ import { SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter, realPath, requireAvailable } from "../../adapters/index";
 import { dirsFor } from "../memory/store";
 import { logCommand } from "./commands";
+import { pauseOpenGoal } from "./goal";
 
 // /compact: the provider's own compact on the same thread. Returns the notice text.
 // A provider without one starts a fresh thread, as before. The caller holds the session (runningSessions).
@@ -20,6 +21,7 @@ export async function compactThread(sessionId: string, signal: AbortSignal, args
     }
     if (!thread) return `There is nothing to compact: ${adapter.name} has no thread in this session yet.`;
     await requireAvailable(agent);
+    await pauseOpenGoal(sessionId, signal);
     const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, sessionId);
     const result = await adapter.run({
         prompt: `/compact${args ? " " + args : ""}`,
