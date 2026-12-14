@@ -1,7 +1,7 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 import { TriangleAlert } from "lucide-react";
-import { COMMANDS, continuable, parseCommand, refusedHint } from "commons/types";
+import { COMMANDS, EFFORTS, continuable, parseCommand, refusedHint } from "commons/types";
 import type { AgentId, AgentInfo, CommandRecord, OutgoingMessageType, Session, SkillInfo } from "commons/types";
 import { cn } from "@/lib/utils";
 import { continueTask, lastComposerText, previewUndo, redoSession, send, type RunOptions } from "./TaskPanel";
@@ -12,12 +12,12 @@ export const COMMAND_LIST_ID = "command-list";
 
 // The filtered list shown above the input while a "/word" is typed. Returns what the input and list need.
 // `listed`: what the current provider lists (null while it loads); `provider`: its name. The server decides how each is run.
-export function useCommandMenu(text: string, setText: (text: string) => void, running: boolean, listed: SkillInfo[] | null, provider: string) {
+export function useCommandMenu(text: string, setText: (text: string) => void, running: boolean, listed: SkillInfo[] | null, provider: string, providerId: string) {
     const [active, setActive] = useState(0);
     const [dismissed, setDismissed] = useState<string | null>(null); // the text Escape closed the list for
     const word = /^\/([\w:.-]*)$/.exec(text)?.[1];
     // The app's own first, then the provider's (refused ones left out). While a task runs only /stop can be sent
-    const all: Command[] = [...COMMANDS, ...(listed ?? []).filter((c) => !COMMANDS.some((a) => a.name === c.name) && !refusedHint(c.name)).map((c) => ({ name: c.name, description: c.description, args: c.argumentHint || undefined, provider }))];
+    const all: Command[] = [...COMMANDS, ...(listed ?? []).filter((c) => !COMMANDS.some((a) => a.name === c.name) && !refusedHint(c.name, providerId)).map((c) => ({ name: c.name, description: c.description, args: c.argumentHint || undefined, provider }))];
     // By the start of the name first, then by a part of it
     const w = word?.toLowerCase();
     const matches = w === undefined ? [] : running ? all.filter((c) => c.name === "stop" && c.name.startsWith(w)) : [...all.filter((c) => c.name.toLowerCase().startsWith(w)), ...all.filter((c) => !c.name.toLowerCase().startsWith(w) && c.name.toLowerCase().includes(w))];
@@ -183,6 +183,17 @@ export function runCommand(
             return send(socket, { type: "session-info", payload: { sessionId, what: cmd.name } });
         case "compact":
             return send(socket, { type: "compact-session", payload: { sessionId } });
+        case "effort": {
+            const effort = cmd.arg.toLowerCase();
+            if (effort && effort !== "auto" && !(EFFORTS as readonly string[]).includes(effort)) return fail(`Use /effort with one of: ${EFFORTS.join(", ")}, auto`);
+            return send(socket, { type: "set-effort", payload: { sessionId, ...(effort && { effort: effort as (typeof EFFORTS)[number] | "auto" }) } });
+        }
+        case "diff":
+            return send(socket, { type: "session-info", payload: { sessionId, what: "diff" } });
+        case "rename":
+            return cmd.arg ? send(socket, { type: "rename-session", payload: { sessionId, name: cmd.arg } }) : fail("Give the session a name: /rename <name>");
+        case "fork":
+            return send(socket, { type: "fork-session", payload: { sessionId } });
         case "plan":
         case "code-review":
             if (cmd.name === "plan" && !cmd.arg) return fail("Give the plan a task: /plan <task>");

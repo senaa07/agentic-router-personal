@@ -225,6 +225,21 @@ function toUsage(
     };
 }
 
+// Codex's own commands the app runs through the app server (the app's own are in commons); listed with its skills, marked builtin
+const OWN: SkillInfo[] = [
+    { name: "side", description: "Ask a side question without changing the thread", argumentHint: "<question>" },
+    { name: "goal", description: "Set a goal Codex works on until it is done: /goal <objective>, pause, resume, clear", argumentHint: "[objective]" },
+    { name: "usage", description: "Rate limits and token use" },
+    { name: "ps", description: "Background terminals of this thread" },
+    { name: "skills", description: "List the skills" },
+    { name: "hooks", description: "List the hooks" },
+    { name: "plugins", description: "List the installed plugins" },
+    { name: "apps", description: "List the apps" },
+    { name: "memories", description: "Show the memory status" },
+    { name: "recap", description: "A short recap of the conversation" },
+    { name: "init", description: "Write a short AGENTS.md for this project" },
+].map((c) => ({ ...c, builtin: true }));
+
 const MODES: AgentAdapter["capabilities"]["modes"] = ["acceptEdits", "plan"];
 const byPriority = (a: CatalogModel, b: CatalogModel) =>
     (a.priority ?? 99) - (b.priority ?? 99);
@@ -329,13 +344,13 @@ export const codexAdapter: AgentAdapter = {
         };
         walk(JSON.parse(out));
         const text = texts.find((t) => t.includes("<skills_instructions>"));
-        if (!text) return [];
+        if (!text) return OWN;
         const block = text.slice(
             text.indexOf("<skills_instructions>"),
             text.indexOf("</skills_instructions>"),
         );
         // Lines like: "- name: description (file: r0/name/SKILL.md)"; a plugin's skills are "plugin:name"
-        return block
+        const skills = block
             .split("\n")
             .map((l) =>
                 /^- (\S+?): (.*?)(?: \(file: [^)]*\))?$/.exec(l.trim()),
@@ -343,6 +358,7 @@ export const codexAdapter: AgentAdapter = {
             .filter((m): m is RegExpExecArray => !!m)
             .map((m) => ({ name: m[1]!.trim(), description: m[2]!.trim() }))
             .sort((a, b) => a.name.localeCompare(b.name));
+        return [...OWN, ...skills];
     },
 
     // Codex has no "test this server" API. A stdio server needs its command; URLs are probed.
