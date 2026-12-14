@@ -1,6 +1,6 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { AGENT_IDS, APP_COMMANDS, parseSlash, refusedHint, resolveCommand, type AgentId, type Message, type Resolved, type Task } from "commons/types";
+import { AGENT_IDS, ALIASES, APP_COMMANDS, parseSlash, refusedHint, resolveCommand, type AgentId, type Message, type Resolved, type Task } from "commons/types";
 import { getAdapter, type AgentAdapter, type RunIntegration } from "../../adapters/index";
 import { errorKind } from "../../lib/errors";
 import { stamp } from "../memory/rules";
@@ -29,14 +29,16 @@ export function originalPrompt(chain: Task[], conversation: Message[]): { prompt
 // What the typed text asks of the provider: the name's own words after it, else the whole text
 export const argOf = (message: string, command: string) => {
     const p = parseSlash(message);
-    return p?.name === command ? p.arg : message.trim();
+    const typed = p?.name.toLowerCase();
+    // The stored command is the resolved name: what was typed may be an alias of it
+    return p && (typed === command.toLowerCase() || ALIASES[typed!] === command.toLowerCase()) ? p.arg : message.trim();
 };
 
 // The command for this provider, from its own map and live list. Known elsewhere: what the other providers list is asked for last.
 export async function resolveFor(adapter: AgentAdapter, cwd: string, integrations: RunIntegration[], name: string, args: string): Promise<Resolved | null> {
     const listed = (a: AgentAdapter) => a.listCommands(cwd, integrations).catch((e) => (console.error(`Couldn't list ${a.name}'s commands: ${errorKind(e)}`), []));
     // The live list is read only for a name the map and the refused list don't settle
-    const live = Object.hasOwn(adapter.commands, name.toLowerCase()) || refusedHint(name, adapter.id) || APP_COMMANDS.includes(name.toLowerCase()) ? [] : await listed(adapter);
+    const live = Object.hasOwn(adapter.commands, name.toLowerCase()) || refusedHint(name) || APP_COMMANDS.includes(name.toLowerCase()) ? [] : await listed(adapter);
     const own = { id: adapter.id, map: adapter.commands, live };
     const found = resolveCommand(own, name, args);
     if (found) return found;

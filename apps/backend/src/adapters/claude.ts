@@ -480,7 +480,7 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
 
         const q = query({
             // /side asks the question in a copy of the thread: nothing is saved, the session's thread stays as it was
-            prompt: side ? ctx.command!.args : ctx.prompt,
+            prompt: side ? ctx.command!.args + ctx.command!.extra : ctx.prompt,
             options: {
                 cwd: ctx.cwd,
                 ...(side && { forkSession: true, persistSession: false }),

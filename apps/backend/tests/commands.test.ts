@@ -6,6 +6,7 @@ import { AddMessageSchema, LOCAL_PROOF, continuable, isConfirmed, parseCommand, 
 import { createPolicy } from "../src/adapters/policy";
 import { gitRunsPrograms, isGitRead, projectDiff } from "../src/adapters/gitRead";
 import { claudeAdapter, commandInfo, localOutput, noTextReply, refusedByClaude } from "../src/adapters/claude";
+import { argOf } from "../src/services/runs/commands";
 import { carriesContext } from "../src/adapters/codexServer";
 
 const claude = { id: "claude", map: claudeAdapter.commands, live: [{ name: "deploy" }, { name: "simplify" }, { name: "context", aliases: ["ctx"], builtin: true }] };
@@ -269,5 +270,39 @@ test("/diff: changes and untracked names; a repository whose settings start a pr
     await git("config", "core.fsmonitor", join(repo, "evil.sh"));
     expect(await projectDiff(repo)).toContain("settings can start a program");
     expect(await Bun.file(ran).exists()).toBe(false);
+    await rm(repo, { recursive: true, force: true });
+});
+
+test("Fix 6, 7, 8, 13, 16: a user's skill keeps its name, /side takes only words, Continue knows aliases, a missing Claude command is refused, Codex's init is a prompt", () => {
+    const withSkills = { ...claude, live: [{ name: "theme" }, { name: "branch" }, { name: "focus", builtin: true }] };
+    expect(resolveCommand(withSkills, "theme", "")).toMatchObject({ route: "command" }); // theirs, not the provider's terminal command
+    expect(resolveCommand(withSkills, "focus", "")).toMatchObject({ route: "refused" });
+    expect(resolveCommand(withSkills, "branch", "")).toMatchObject({ route: "command", name: "branch" }); // not fork
+    expect(parseCommand("/branch", (n) => n === "branch")).toBeNull(); // the browser agrees
+    for (const p of [claude, CODEX_ADAPTER]) expect(resolveCommand(p, "side", "/etc/hosts")).toMatchObject({ route: "refused" });
+    expect(argOf("/btw why not", "side")).toBe("why not");
+    expect(argOf("/Plan x", "plan")).toBe("x");
+    for (const n of ["schedule", "batch", "insights"]) expect(resolveCommand({ ...claude, live: [] }, n, "")).toMatchObject({ route: "refused", hint: expect.stringContaining("doesn't offer") });
+    expect(resolveCommand({ ...CODEX_ADAPTER, live: [{ name: "init", builtin: true, prompt: true }] }, "init", "")).toMatchObject({ route: "prompt" });
+});
+
+test("Fix 5: /diff in a subfolder shows only that folder", async () => {
+    const repo = await realpath(await mkdtemp(join(tmpdir(), "gitrel-")));
+    const git = (...a: string[]) => Bun.$`git -c user.name=t -c user.email=t@example.test -C ${repo} ${a}`.quiet();
+    await mkdir(join(repo, "app"));
+    await Bun.write(join(repo, "app", "a.txt"), "1\n");
+    await Bun.write(join(repo, "b.txt"), "1\n");
+    await git("init", "-q");
+    await git("add", ".");
+    await git("commit", "-qm", "x");
+    await Bun.write(join(repo, "app", "a.txt"), "2\n");
+    await Bun.write(join(repo, "b.txt"), "2\n");
+    await Bun.write(join(repo, "other.txt"), "n");
+    await Bun.write(join(repo, "app", "mine.txt"), "n");
+    const text = await projectDiff(join(repo, "app"));
+    expect(text).toContain("+2");
+    expect(text).not.toContain("b.txt");
+    expect(text).toContain("mine.txt");
+    expect(text).not.toContain("other.txt");
     await rm(repo, { recursive: true, force: true });
 });

@@ -9,7 +9,7 @@ import {
     type ThreadOptions,
     type Usage as CodexUsage,
 } from "@openai/codex-sdk";
-import type { ModelOption, SkillInfo, Usage } from "commons/types";
+import { VIEWS, type ModelOption, type SkillInfo, type Usage } from "commons/types";
 import { codexPluginOverride, ensureCodexCopy } from "../services/marketplace/plugins/codexCopy";
 import { getApiKey } from "../services/settings/settings";
 import { isInside, realPath } from "./policy";
@@ -236,8 +236,8 @@ const OWN: SkillInfo[] = [
     { name: "plugins", description: "List the installed plugins" },
     { name: "apps", description: "List the apps" },
     { name: "memories", description: "Show the memory status" },
-    { name: "recap", description: "A short recap of the conversation" },
-    { name: "init", description: "Write a short AGENTS.md for this project" },
+    { name: "recap", description: "A short recap of the conversation", prompt: true },
+    { name: "init", description: "Write a short AGENTS.md for this project", prompt: true },
 ].map((c) => ({ ...c, builtin: true }));
 
 const MODES: AgentAdapter["capabilities"]["modes"] = ["acceptEdits", "plan"];
@@ -629,6 +629,8 @@ export const codexAdapter: AgentAdapter = {
                 // A stopped review or compact had no place for the context either
                 if (out.kind === "stopped") return { type: "stopped", message: "", ...(!carriesContext(ctx.command) && { delivered: false }) };
                 if (out.kind === "failed") return { type: "error", message: failure ?? out.message };
+                // Only a command with a text of its own can run as a prompt; the rest would say something false
+                if (out.kind === "unsupported" && ["side", "goal", ...VIEWS].includes(ctx.command.name)) return { type: "error", message: `Codex can't run /${ctx.command.name}: ${out.reason}` };
                 if (out.kind === "unsupported") {
                     console.warn(`Codex's own /${ctx.command.name} isn't available: ${out.reason}`);
                     fallback = true;

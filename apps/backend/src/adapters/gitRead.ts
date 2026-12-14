@@ -75,8 +75,8 @@ export async function projectDiff(root: string, cut = 100_000): Promise<string> 
     if (await gitRunsPrograms(root)) return "Not shown: this repository's settings can start a program, or git couldn't be read. Look at it in a terminal.";
     const safe = ["-c", "core.fsmonitor=false", "--no-pager"];
     const head = await git(root, [...safe, "rev-parse", "--verify", "-q", "HEAD"]).then(() => true, () => false);
-    const diff = await git(root, [...safe, "diff", "--no-ext-diff", "--no-textconv", "--no-color", head ? "HEAD" : "--cached"], 20_000);
-    const untracked = (await git(root, [...safe, "ls-files", "--others", "--exclude-standard"])).trim();
+    const diff = await git(root, [...safe, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--relative", head ? "HEAD" : "--cached", "--", "."], 20_000);
+    const untracked = (await git(root, [...safe, "ls-files", "--others", "--exclude-standard", "--", "."])).trim();
     const text = [diff.trim(), untracked && `Untracked files:\n${untracked}`].filter(Boolean).join("\n\n");
     if (!text) return "No uncommitted changes.";
     return text.length > cut ? `${text.slice(0, cut)}\n\n(cut here: ${text.length - cut} more characters)` : text;

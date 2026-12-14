@@ -2260,7 +2260,7 @@ function Conversation({
     useEffect(() => {
         if (session) send(socket, { type: "list-skills", payload: { sessionId: session.id } });
     }, [session?.id, session?.agent]);
-    const menu = useCommandMenu(text, setText, !!liveRun, sessionSkills ?? null, agentInfo?.name ?? "", session.agent);
+    const menu = useCommandMenu(text, setText, !!liveRun, sessionSkills ?? null, agentInfo?.name ?? "", session?.agent ?? "");
 
     // Follow new text as it streams, unless the user scrolled up to read
     const listRef = useRef<HTMLDivElement>(null);
@@ -2495,6 +2495,7 @@ function Conversation({
                         running: !!liveRun,
                         runOptions: { model: selected && selected.value !== "default" ? selected.value : undefined, mode: effectiveMode },
                         requestSwitch,
+                        skills: sessionSkills ?? null,
                     });
                     if (handled !== "send") {
                         if (handled) {

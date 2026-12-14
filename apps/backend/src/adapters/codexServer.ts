@@ -320,7 +320,7 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
             const fork = await call("thread/fork", { threadId: o.thread, ephemeral: true, excludeTurns: true, ...params });
             threadId = fork.thread?.id;
             seen.forked = !!threadId && threadId !== o.thread;
-            return begin("turn/start", { threadId, input: [{ type: "text", text: withContext(o.context, command.args), text_elements: [] }] });
+            return begin("turn/start", { threadId, input: [{ type: "text", text: withContext(o.context, command.args + (command.extra ?? "")), text_elements: [] }] });
         }
         const opened = o.thread ? await call("thread/resume", { threadId: o.thread, ...params }) : await call("thread/start", params);
         threadId = opened.thread?.id ?? o.thread;

@@ -25,10 +25,10 @@ export type Effort = (typeof EFFORTS)[number];
 export const ALIASES: Record<string, string> = { review: "code-review", btw: "side", branch: "fork", cost: "usage", stats: "usage" };
 
 // null: not ours (or only a prefix of a longer word), so it is sent as typed
-export function parseCommand(text: string): { name: CommandName; arg: string } | null {
+export function parseCommand(text: string, theirs: (name: string) => boolean = () => false): { name: CommandName; arg: string } | null {
     const m = /^\/([A-Za-z-]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
     const typed = m?.[1]?.toLowerCase();
-    const name = COMMANDS.find((c) => c.name === (typed === "branch" ? "fork" : typed))?.name; // /Compact is /compact: it never goes out as a message
+    const name = COMMANDS.find((c) => c.name === (typed === "branch" && !theirs(typed) ? "fork" : typed))?.name; // /Compact is /compact: it never goes out as a message
     return name ? { name, arg: (m![2] ?? "").trim() } : null;
 }
 
@@ -51,16 +51,16 @@ const REFUSED_HINTS: Record<string, string> = {
     logout: "Use Settings > Providers.",
     permissions: "Use the edit mode next to the message box.",
     "allowed-tools": "Use the edit mode next to the message box.",
-    "auto-mode-setup": "This changes the provider's setup, so it isn't run here.",
-    import: "This changes the provider's setup, so it isn't run here.",
+    "auto-mode-setup": "It changes the provider's setup.",
+    import: "It changes the provider's setup.",
     "reload-plugins": "Use Integrations.",
     heapdump: "This isn't run from here.",
     "workflow-launch-exec": "This isn't run from here.",
 };
 // Per provider: documented commands that are not run here, each with a short hint. Also the listed ones that only fail ("isn't available here")
 const hints = (hint: string, names: string) => names.split(" ").map((n): [string, string] => [n, hint]);
-const TERMINAL = "Only works in the provider's own terminal.";
-const SETUP = "This changes the provider's setup, so it isn't run here.";
+const TERMINAL = "It only works in the provider's own terminal.";
+const SETUP = "It changes the provider's setup.";
 const THEME = "Terminal looks aren't used here.";
 const APP = "Pick it in the app's own controls.";
 export const NOT_HERE: Record<string, Record<string, string>> = {
@@ -68,8 +68,8 @@ export const NOT_HERE: Record<string, Record<string, string>> = {
         ...hints(TERMINAL, "access add-dir agents artifacts autofix-pr background bug cd changelog chrome copy desktop doctor exit export feedback help ide keybindings list-agents mobile passes powerup privacy-settings radio rate-limit-options release-notes remote-control remote-env restart rewind run run-skill-generator sandbox scroll-speed setup-bedrock setup-vertex statusline stickers subtask tags tasks team-onboarding teleport terminal-setup tui upgrade voice web-setup workflows"),
         ...hints(THEME, "theme"),
         ...hints(SETUP, "install-github-app install-slack-app design-login design-sync design plugin"),
-        ...hints("Not run from here: it only works in a Claude Code terminal session.", "advisor autocompact color output-style fast focus reload-skills extra-usage usage-credits design-consent design-revoke"),
-        ...hints("Only Codex shows this.", "ps apps memories"),
+        ...hints("Claude Code doesn't offer it outside its terminal.", "advisor autocompact color output-style fast focus reload-skills extra-usage usage-credits design-consent design-revoke"),
+        ...hints("Only Codex has it.", "ps apps memories"),
         ...hints("The project's skills are listed after / in the menu.", "skills"),
         ...hints("Hooks are not changed from here.", "hooks"),
         ...hints("The project memory is shown with /memory.", "memory"),
@@ -80,6 +80,7 @@ export const NOT_HERE: Record<string, Record<string, string>> = {
         ...hints(APP, "fast"),
     ]),
 };
+// provider: leave out for a user's own skill, which only the app-wide list can refuse
 export const refusedHint = (name: string, provider?: string): string | undefined => {
     const n = name.toLowerCase();
     if (name.startsWith("__")) return "Names starting with __ are internal.";
@@ -104,10 +105,13 @@ export function parseSlash(text: string): { name: string; arg: string } | null {
     return m ? { name: m[1]!, arg: (m[2] ?? "").trim() } : null;
 }
 
+// Claude's documented commands and bundled skills that it runs itself; one it doesn't list right now is refused, not sent as text
+export const CLAUDE_OWN = "batch claude-api context dataviz debug deep-research fewer-permission-prompts goal insights loop schedule security-review side simplify skill-doctor ship steward ultrareview update-config usage verify".split(" ");
+
 export type CommandRoute = "command" | "mode" | "prompt" | "refused";
 export type ProviderCommands = {
     id: string;
-    live: { name: string; aliases?: string[]; builtin?: boolean }[]; // what the provider lists right now, with the names that also reach each
+    live: { name: string; aliases?: string[]; builtin?: boolean; prompt?: boolean }[]; // what the provider lists right now, with the names that also reach each
     map: Record<string, "command" | "mode">; // the adapter's own map: command -> how it runs it
     others?: { name: string; description: string }[]; // what another provider lists
 };
@@ -129,16 +133,22 @@ export function resolveCommand(p: ProviderCommands, typed: string, args: string)
     const name = entry?.name ?? lower;
     const key = name.toLowerCase();
     if (APP_COMMANDS.includes(key)) return refuse(lower, `Use the app's own /${key} from the message box.`);
-    const hint = refusedHint(lower, p.id) ?? refusedHint(key, p.id);
+    // The provider's own commands are refused by its table; a skill of the user's with the same name is not
+    const by = entry && !entry.builtin ? undefined : p.id;
+    const hint = refusedHint(lower, by) ?? refusedHint(key, by);
     if (hint) return refuse(name, hint);
-    const how = has(p.map, key) ? p.map[key] : entry ? "command" : undefined;
+    const how = has(p.map, key) ? p.map[key] : entry && !entry.prompt ? "command" : undefined;
     const builtin = entry?.builtin;
+    // Like a mode, a side question is the user's own text
+    if (how === "command" && key === "side" && args.startsWith("/")) return refuse(name, `Describe the question in words after /${name}; it can't start with "/".`);
     if (how === "command") return { name, args, route: "command", send: `/${name}${args ? " " + args : ""}`, ...(builtin && { builtin }) };
     // A mode's text is the user's own task; one that starts with "/" would be taken for a command
     if (how === "mode") return args.startsWith("/") ? refuse(name, `Describe the task in words after /${name}; it can't start with "/".`) : { name, args, route: "mode", send: args };
     if (has(FALLBACKS, key)) return { name, args, route: "prompt", send: FALLBACKS[key]!(args) };
     const other = p.others?.find((o) => o.name.toLowerCase() === lower);
-    return other ? { name, args, route: "prompt", send: `${other.description}${args ? `\n\n${args}` : ""}` } : null;
+    if (other) return { name, args, route: "prompt", send: `${other.description}${args ? `\n\n${args}` : ""}` };
+    // Documented, but this provider doesn't list it right now (or its list didn't load): never sent as plain text
+    return CLAUDE_OWN.includes(key) && p.id === "claude" ? refuse(name, "Claude Code doesn't offer it right now.") : null;
 }
 
 // The signals that prove the route ran. An adapter reports one of them; `confirmed` is true only with it.

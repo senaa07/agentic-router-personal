@@ -257,7 +257,7 @@ export type MarketplacePlugin = {
 };
 
 // builtin, argumentHint, aliases: the provider's own commands (Claude's), for the menu and for resolving; the skills picker shows only what is not builtin
-export type SkillInfo = { name: string; description: string; builtin?: boolean; argumentHint?: string; aliases?: string[] };
+export type SkillInfo = { name: string; description: string; builtin?: boolean; prompt?: boolean; argumentHint?: string; aliases?: string[] }; // prompt: the app sends it as a prompt (a Codex builtin without a command of its own)
 
 // An MCP server or plugin, as the browser sees it. Env and header values are never
 // sent (they're usually API keys); only their names are.

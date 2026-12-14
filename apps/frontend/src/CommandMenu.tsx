@@ -17,7 +17,7 @@ export function useCommandMenu(text: string, setText: (text: string) => void, ru
     const [dismissed, setDismissed] = useState<string | null>(null); // the text Escape closed the list for
     const word = /^\/([\w:.-]*)$/.exec(text)?.[1];
     // The app's own first, then the provider's (refused ones left out). While a task runs only /stop can be sent
-    const all: Command[] = [...COMMANDS, ...(listed ?? []).filter((c) => !COMMANDS.some((a) => a.name === c.name) && !refusedHint(c.name, providerId)).map((c) => ({ name: c.name, description: c.description, args: c.argumentHint || undefined, provider }))];
+    const all: Command[] = [...COMMANDS, ...(listed ?? []).filter((c) => !COMMANDS.some((a) => a.name === c.name) && !refusedHint(c.name, c.builtin ? providerId : undefined)).map((c) => ({ name: c.name, description: c.description, args: c.argumentHint || undefined, provider }))];
     // By the start of the name first, then by a part of it
     const w = word?.toLowerCase();
     const matches = w === undefined ? [] : running ? all.filter((c) => c.name === "stop" && c.name.startsWith(w)) : [...all.filter((c) => c.name.toLowerCase().startsWith(w)), ...all.filter((c) => !c.name.toLowerCase().startsWith(w) && c.name.toLowerCase().includes(w))];
@@ -146,9 +146,10 @@ export function runCommand(
         running: boolean;
         runOptions: RunOptions;
         requestSwitch(agent: AgentId): void;
+        skills: SkillInfo[] | null; // what the provider lists: a skill of the user's named like an alias is theirs
     },
 ): boolean | "send" {
-    const cmd = parseCommand(text);
+    const cmd = parseCommand(text, (name) => !!ctx.skills?.some((c) => c.name.toLowerCase() === name && !c.builtin));
     if (!cmd) return "send";
     const { socket, session, running } = ctx;
     const fail = (message: string) => (toast.error(message), false);
