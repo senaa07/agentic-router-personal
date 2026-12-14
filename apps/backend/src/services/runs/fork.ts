@@ -1,10 +1,10 @@
-import { cp, stat } from "node:fs/promises";
+import { cp, readFile, stat, writeFile } from "node:fs/promises";
 import type { AgentId, OutgoingMessageType } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter, realPath, requireAvailable } from "../../adapters/index";
 import { dirsFor } from "../memory/store";
 import { pauseOpenGoal } from "./goal";
-import { rulesDir } from "../memory/rules";
+import { rulesDir, rulesFile } from "../memory/rules";
 
 // /fork: a new session in the same workspace. The provider copies its thread; the chat and the session rules are copied here.
 // Tasks and undo history are not: the copy starts with none. The caller holds the session (runningSessions).
@@ -29,12 +29,21 @@ export async function forkSession(sessionId: string, signal: AbortSignal): Promi
         ...(total !== undefined && { costTotals: { [agent]: total } }),
         skills: session.skills,
         effort: session.effort,
+        // What the thread has been told is the copy's too
+        pendingNote: session.pendingNote,
+        noteSeenBy: session.noteSeenBy,
+        compacted: session.compacted,
+        pendingReview: session.pendingReview,
         name,
     });
     // A copy of the rules the session has learned; a session without any has nothing to copy
     const from = rulesDir(dirsFor({ id: String(workspace._id), name: workspace.name }, sessionId).session);
     if (await stat(from).then(() => true, () => false)) {
-        await cp(from, rulesDir(dirsFor({ id: String(workspace._id), name: workspace.name }, String(made._id)).session), { recursive: true });
+        const to = dirsFor({ id: String(workspace._id), name: workspace.name }, String(made._id)).session;
+        await cp(from, rulesDir(to), { recursive: true });
+        // The copy has no tasks yet: its first ones are checked from task 1
+        const file = rulesFile(to);
+        if (await stat(file).then(() => true, () => false)) await writeFile(file, (await readFile(file, "utf8")).replace(/^Checked up to task \d+/im, "Checked up to task 0"));
     }
     return { type: "session-created", payload: { id: String(made._id), workspaceId: String(workspace._id), agent, name, messages: made.toObject().conversation as never } };
 }

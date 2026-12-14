@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { FALLBACKS, continuable, isConfirmed, parseSlash, readOnlyCommand, type AgentId, type CommandRecord, type Message, type OutgoingMessageType, type Task } from "commons/types";
+import { FALLBACKS, LOCAL_PROOF, continuable, isConfirmed, parseSlash, readOnlyCommand, type AgentId, type CommandRecord, type Message, type OutgoingMessageType, type Task } from "commons/types";
 import type { AddMessageSchemaType } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { resolveRun, skippedNote } from "../marketplace/resolve";
@@ -298,8 +298,9 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                 }
             }
             // The session still counts as running: the follow-up may take a while, and Stop ends it
-            // Not after a side question or a read-only answer: no task of the session's own ran
-            if (rules && command !== "side" && adapterStarted.proof !== "answered") await verifyRules(adapter, run, reply, { agent, prompt: data.message, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before: rules.before, memoryDir, notesDir: rules.notesDir, readOnly: mode === "plan", costBefore: adapterStarted.total ?? costBefore, onTotal: saveTotal, maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined }, controller.signal);
+            // Not after a side question or a command the provider answered itself (no model turn: a paid call for nothing)
+            const answeredAlone = adapterStarted.proof === "answered" || (adapterStarted.proof === LOCAL_PROOF && !("usage" in reply.payload && reply.payload.usage?.numTurns));
+            if (rules && command !== "side" && !answeredAlone) await verifyRules(adapter, run, reply, { agent, prompt: data.message, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before: rules.before, memoryDir, notesDir: rules.notesDir, readOnly: mode === "plan", costBefore: adapterStarted.total ?? costBefore, onTotal: saveTotal, maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined }, controller.signal);
         } catch (e) {
             // runAgent shouldn't throw; the task must still be closed if it does
             console.error(`runAgent failed: ${errorKind(e)}`);

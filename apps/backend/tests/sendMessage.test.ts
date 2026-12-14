@@ -180,3 +180,28 @@ test("C1: a goal the last run left open is paused first; if that fails nothing r
     expect(calls[0]!.prompt).toBe("hello"); // (a rules follow-up may come after it)
     expect((await reload(s._id)).goalOpen).toBeUndefined();
 });
+
+test("D1: no paid rules follow-up after a command Claude answered itself; one after a /goal that worked", async () => {
+    const { LOCAL_PROOF } = await import("commons/types");
+    for (const [turns, calls] of [[0, 1], [2, 2]] as const) {
+        const seen = fake(claudeAdapter, () => ({ type: "result", message: "Goal set", proof: LOCAL_PROOF, usage: { numTurns: turns } }), [{ name: "goal", description: "", builtin: true }]);
+        const s = await newSession("claude", { threads: { claude: "t" } });
+        await send(s._id, "/goal ship it", { command: "goal" });
+        expect([turns, seen.length]).toEqual([turns, calls]);
+    }
+});
+
+test("D2: a fork carries what the thread was told, and its rules start checking at task 1", async () => {
+    const { forkSessionMessage } = await import("../src/api/sessions");
+    const { dirsFor } = await import("../src/services/memory/store");
+    const { rulesFile, template } = await import("../src/services/memory/rules");
+    const { mkdir, writeFile, readFile } = await import("node:fs/promises");
+    claudeAdapter.fork = async ({ thread }) => `${thread}-copy`;
+    const s = await newSession("claude", { threads: { claude: "t" }, pendingNote: "undo note", noteSeenBy: ["claude"], compacted: ["claude"] });
+    const dirs = (id: unknown) => dirsFor({ id: String(workspaceId), name: "p" }, String(id)).session;
+    await mkdir(dirs(s._id) + "/rules", { recursive: true });
+    await writeFile(rulesFile(dirs(s._id)), template(7));
+    const made: any = await forkSessionMessage({ type: "fork-session", payload: { sessionId: String(s._id) } } as never);
+    expect(await reload(made.payload.id)).toMatchObject({ pendingNote: "undo note", noteSeenBy: ["claude"], compacted: ["claude"] });
+    expect(await readFile(rulesFile(dirs(made.payload.id)), "utf8")).toContain("Checked up to task 0");
+});

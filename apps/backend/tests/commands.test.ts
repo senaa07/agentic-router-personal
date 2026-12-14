@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { AddMessageSchema, LOCAL_PROOF, continuable, isConfirmed, parseCommand, parseSlash, readOnlyCommand, resolveCommand, type Task } from "commons/types";
 import { createPolicy } from "../src/adapters/policy";
 import { gitRunsPrograms, isGitRead, projectDiff } from "../src/adapters/gitRead";
-import { claudeAdapter, commandInfo, localOutput, noTextReply, refusedByClaude } from "../src/adapters/claude";
+import { claudeAdapter, commandInfo, localOutput, noTextReply, refusedByClaude, syntheticAnswer } from "../src/adapters/claude";
 import { argOf } from "../src/services/runs/commands";
 import { carriesContext } from "../src/adapters/codexServer";
 
@@ -305,4 +305,11 @@ test("Fix 5: /diff in a subfolder shows only that folder", async () => {
     expect(text).toContain("mine.txt");
     expect(text).not.toContain("other.txt");
     await rm(repo, { recursive: true, force: true });
+});
+
+test("Fix 9: Claude Code's own synthetic answer is a sign a built-in ran; an API error is not", () => {
+    const text = (t: string) => [{ type: "text", text: t }];
+    expect(syntheticAnswer({ message: { model: "<synthetic>", content: text("Goal set: ship it") } })).toBe("Goal set: ship it");
+    expect(syntheticAnswer({ message: { model: "<synthetic>", content: text("API Error: 401") }, error: "authentication_failed" })).toBe("");
+    expect(syntheticAnswer({ message: { model: "claude-sonnet", content: text("hello") } })).toBe("");
 });

@@ -250,6 +250,14 @@ export function noTextReply(local: { stdout: string[]; stderr: string[] }, worke
 // Claude lists commands it then refuses: the whole reply is "/x isn't available ..." and it ran nothing
 export const refusedByClaude = (text: string) => /^\/[\w:.-]+ isn't available\b[^\n]*$/.test(text.trim());
 
+// Claude's own commands the adapter's map names: the live list isn't read for them, so the mark comes from here
+const OWN_BUILTIN = ["usage", "goal"];
+// What Claude Code itself writes (not the model): an assistant message with this model. An API error is one too, but carries `error`.
+export const syntheticAnswer = (event: { message: { model?: string; content?: unknown }; error?: unknown }) =>
+    event.message.model === "<synthetic>" && !event.error && Array.isArray(event.message.content)
+        ? event.message.content.map((b) => (b?.type === "text" ? String(b.text) : "")).join("").trim()
+        : "";
+
 // total_cost_usd is the running total of a resumed thread; a total below the earlier one means the count started again
 export const runCost = (total: number, before = 0) => (total >= before ? total - before : total);
 
@@ -419,6 +427,8 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
         let lastCall: SDKAssistantMessage["message"] | undefined;
         let wroteText = false;
         let usedTools = false;
+        let synthetic = false; // Claude Code answered in its own words: a built-in command ran
+        const own = !!ctx.command && (ctx.command.builtin || OWN_BUILTIN.includes(ctx.command.name));
         const local = { stdout: [] as string[], stderr: [] as string[] }; // what a local command printed
         const reply = replyText([ctx.memoryDir, ctx.sessionDir]);
         const side = ctx.command?.name === "side" && !!ctx.resume;
@@ -685,6 +695,10 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                 ) {
                     // Subagent calls have their own context; only track the main thread's
                     if (!event.parent_tool_use_id) lastCall = event.message;
+                    if (own && !event.parent_tool_use_id) {
+                        const said = syntheticAnswer(event);
+                        if (said && !refusedByClaude(said)) synthetic = true;
+                    }
                     for (const block of event.message.content) {
                         if (block.type === "text" && !event.parent_tool_use_id) reply.text(block.text);
                         if (block.type === "tool_use") {
@@ -712,6 +726,8 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                     // A built-in that Claude Code answers itself makes no model call and fires no hook; its answer is the sign that it ran
                     const answered = event.subtype === "success" && !event.is_error && !local.stderr.length && !!(reply.value() || event.result || local.stdout.join("")).trim();
                     if (!found.proof && ctx.command?.builtin && event.num_turns === 0 && answered) found.proof = LOCAL_PROOF;
+                    // /goal sets itself with such a message and then works in real turns; an error result is no proof
+                    if (!found.proof && synthetic && event.subtype === "success" && !event.is_error) found.proof = LOCAL_PROOF;
                     if (event.subtype === "success" && !event.is_error && !(reply.value() || event.result).trim()) {
                         // No text at all: say why, never an empty reply
                         const none = noTextReply(local, !!found.proof || usedTools);

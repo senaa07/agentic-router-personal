@@ -112,6 +112,7 @@ const GOAL_END: Record<string, string> = { complete: "The goal is complete.", pa
 const GOAL_IDLE_MS = 30_000; // an active goal whose next turn doesn't start within this is stuck
 
 const mins = (m: number) => (m % 1440 === 0 ? `${m / 1440}-day` : m % 60 === 0 ? `${m / 60}-hour` : `${m}-minute`);
+const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 const bullets = (items: string[], none: string) => (items.length ? items.map((i) => `- ${i}`).join("\n") : none);
 
 // The read-only commands: what the server says, as short text. No account id is ever printed.
@@ -124,8 +125,8 @@ async function viewText(name: string, call: (method: string, params: Raw) => Pro
                 if (w) lines.push(`${snap.limitName ?? snap.limitId ?? "Codex"}: ${Math.round(w.usedPercent)}% used of the ${w.windowDurationMins ? mins(w.windowDurationMins) : "current"} window${w.resetsAt ? `, resets ${new Date(w.resetsAt * 1000).toLocaleString()}` : ""}`);
             }
         }
-        const tokens = await call("account/usage/read", {}).then((u) => (u.summary?.lifetimeTokens != null ? `Tokens used so far: ${Number(u.summary.lifetimeTokens).toLocaleString("en-US")}` : "Token totals aren't available."), (e: Error) => `Token totals: ${e.message}`);
-        return `${bullets(lines, "No rate limits reported.")}\n\n${tokens}`;
+        const tokens = await call("account/usage/read", {}).then((u) => (Number(u.summary?.lifetimeTokens) > 0 ? `Tokens used so far: ${Number(u.summary.lifetimeTokens).toLocaleString("en-US")}` : ""), (e: Error) => `Token totals: ${e.message}`);
+        return [bullets(lines, "No rate limits reported."), tokens].filter(Boolean).join("\n\n");
     }
     if (name === "ps") {
         const terminals: Raw[] = (await call("thread/backgroundTerminals/list", { threadId: thread })).data ?? [];
@@ -133,7 +134,7 @@ async function viewText(name: string, call: (method: string, params: Raw) => Pro
     }
     if (name === "skills") {
         const skills: Raw[] = ((await call("skills/list", { cwds: [cwd] })).data ?? []).flatMap((e: Raw) => e.skills ?? []);
-        return bullets(skills.map((k) => `${k.name}: ${String(k.description ?? "").slice(0, 120)}${k.enabled === false ? " (off)" : ""}`), "No skills.");
+        return bullets(skills.map((k) => `${k.name}: ${cut(String(k.description ?? ""), 120)}${k.enabled === false ? " (off)" : ""}`), "No skills.");
     }
     if (name === "hooks") {
         const hooks: Raw[] = ((await call("hooks/list", { cwds: [cwd] })).data ?? []).flatMap((e: Raw) => e.hooks ?? []);
@@ -144,8 +145,8 @@ async function viewText(name: string, call: (method: string, params: Raw) => Pro
         return bullets(plugins.map((p) => `${p.name}${p.enabled ? "" : " (off)"}`), "No plugins installed.");
     }
     if (name === "apps") {
-        const apps: Raw[] = (await call("app/list", {})).data ?? [];
-        return bullets(apps.map((a) => `${a.name}${a.isAccessible ? "" : " (not connected)"}${a.isEnabled ? "" : " (off)"}`), "No apps.");
+        const apps: Raw[] = ((await call("app/list", {})).data ?? []).filter((a: Raw) => a.isAccessible && a.isEnabled);
+        return bullets(apps.map((a) => String(a.name)), "No apps are connected.");
     }
     const m = await call("memory/status", {});
     return `Memories are ${m.v2Ready ? "ready" : "not ready yet"}: ${m.v2ConsolidatedThreads} consolidated threads.`;
