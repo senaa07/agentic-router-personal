@@ -20,7 +20,7 @@
 **App commands, the same for both:**
 | command | does |
 |---|---|
-| `/effort <low\|medium\|high\|xhigh\|max\|auto>` | saved on the session; given to Claude as its `effort` option and to Codex as its reasoning effort (SDK option and app-server config; Codex has no `max`: use `xhigh`). `auto` clears it. No argument: shows the current one |
+| `/effort <low\|medium\|high\|xhigh\|max\|auto>` | saved on the session; given to Claude as its `effort` option and to Codex as its reasoning effort (SDK option `modelReasoningEffort` and app-server config `model_reasoning_effort`; both know `max`). `auto` clears it. No argument: shows the current one |
 | `/diff` | the project's uncommitted changes, untracked file names included, in the notice dialog. Our own git call: refuse if `gitRunsPrograms`, and pass `-c core.fsmonitor=false --no-ext-diff --no-textconv`. Cut at 100,000 characters and say so. No repository: say so |
 | `/rename <name>` | the existing rename-session message |
 | `/fork` | a new session in the same workspace: the provider's own fork (Codex `thread/fork`, Claude SDK `forkSession`), the chat messages and the session rules copied, the thread's cost total copied; tasks and undo history are NOT copied. No thread yet: say so |
