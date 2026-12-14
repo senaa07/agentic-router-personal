@@ -290,6 +290,7 @@ import { join } from "node:path";
 import mongoose from "mongoose";
 import { IntegrationModel } from "db/client";
 import { accessToken } from "./oauth";
+import { testStdio } from "./serverRun";
 import { cleanMarkdown, codexPluginOverride, fillServer, installPlugin, removePlugin, SKILL_FIELDS, defuse } from "./plugins";
 
 const sandbox = mkdtempSync(join(tmpdir(), "ar-plugins-"));
@@ -784,3 +785,28 @@ for (const [name, args] of ORIGINS) {
         expect(await fsp.readFile(join(c.root, "cursor", "w1", "s.sh"), "utf8")).toContain(args.at(-1)!);
     });
 }
+
+test("test: a failing server is started once, its child is gone afterwards, and no form of a secret is shown", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ar-test-"));
+    const arg = "postgres://u:s3cr3tPw@db.test/x";
+    const env = { A: "p@ss/+ w0rd!", B: "first-line-1234\nsecond-line-5678", C: "cut-off-value-99" };
+    const say = (text: string, script = "exit 3") => {
+        writeFileSync(join(dir, "say"), text);
+        return testStdio({ kind: "stdio", command: "sh", args: ["-c", `echo x >> starts; cat say >&2; ${script}`, arg], env }, dir, [], 1_000);
+    };
+    process.env.AR_TEST_TOKEN = "inherited-value-42";
+    const b64 = Buffer.from(`user:${env.A}`).toString("base64");
+    const r = await say(["Cannot open it", env.A, encodeURIComponent(env.A), b64, "second-line-5678", "pw s3cr3tPw", "inherited-value-42"].join("\n")).finally(() => delete process.env.AR_TEST_TOKEN);
+    expect(r.error).toContain("exit code 3");
+    expect(r.error).toContain("Cannot open it");
+    for (const s of [env.A, encodeURIComponent(env.A), b64, "second-line", "s3cr3tPw", "inherited-value"]) expect(r.error).not.toContain(s);
+    expect(readFileSync(join(dir, "starts"), "utf8")).toBe("x\n");
+    expect((await say("key cut-off-val...")).error).toBe("It stopped with exit code 3.\nIts output isn't shown, because it may hold a key or a password.");
+
+    // A child that ignores SIGTERM and holds stderr open
+    const late = await say("", "(trap '' TERM; echo $$ > group; sleep 60) & sleep 60");
+    expect(late.error).toContain("didn't answer within 1 seconds");
+    await Bun.sleep(50);
+    const group = Number(readFileSync(join(dir, "group"), "utf8"));
+    expect(() => process.kill(-group, 0)).toThrow();
+});

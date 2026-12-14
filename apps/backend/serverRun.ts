@@ -1,7 +1,15 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { ReadBuffer } from "@modelcontextprotocol/sdk/shared/stdio.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { IntegrationConfig } from "commons/types";
 import type { RunIntegration } from "./adapters";
+import { mask } from "./mask";
 import { ROOT } from "./store";
 
 // npx reads package.json, .npmrc and node_modules of the folder it starts in, so a project could break a catalogue
@@ -29,46 +37,90 @@ export const neutralFolder = () => {
     return dir;
 };
 
-// Everything in the stored settings that is, or may be, a secret: env and header values, and the values of arguments
-// (what follows a flag, or comes after "=")
-const secretsOf = (c: IntegrationConfig): string[] => {
-    if (c.kind === "plugin") return [];
-    const out = Object.values(c.kind === "stdio" ? c.env ?? {} : c.headers ?? {});
-    if (c.kind === "stdio") {
-        const args = c.args ?? [];
-        args.forEach((a, i) => {
-            if (a.includes("=")) out.push(a.slice(a.indexOf("=") + 1));
-            if (i > 0 && /^--?[\w.-]+$/.test(args[i - 1]!) && !a.startsWith("-")) out.push(a);
-        });
-    }
-    return out.filter((v) => v.length >= 3);
-};
+const clean = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trim();
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-export function mask(text: string, c: IntegrationConfig, extra: string[] = []): string {
-    let out = text;
-    for (const s of [...secretsOf(c), ...extra].sort((a, b) => b.length - a.length)) out = out.split(s).join("•••");
-    return out;
+type Stdio = Extract<IntegrationConfig, { kind: "stdio" }>;
+export type TestResult = { ok: boolean; status: string; error?: string };
+
+// A container runs outside our process group, so a test gives it a name, and has its id written down in case the
+// user's own arguments name it (then only the one this test made is removed, never another of that name)
+function container(c: Stdio, env: Record<string, string | undefined>) {
+    const at = c.args.indexOf("run");
+    if (!/^(docker|podman)$/.test(basename(c.command)) || at < 0 || c.args.slice(0, at).includes("compose")) return { args: c.args, remove: async () => {} };
+    const name = `agenticrouter-test-${randomUUID()}`;
+    const idFile = join(tmpdir(), name);
+    const remove = async () => {
+        const id = await readFile(idFile, "utf8").catch(() => ""); // no file: it was never created
+        const p = Bun.spawn([c.command, ...c.args.slice(0, at), "rm", "-f", id.trim() || name], { env, stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 10_000, killSignal: "SIGKILL" });
+        if ((await p.exited) !== 0 && id) console.error("The container of a test couldn't be removed.");
+        await rm(idFile, { force: true });
+    };
+    return { args: [...c.args.slice(0, at + 1), "--name", name, "--cidfile", idFile, ...c.args.slice(at + 1)], remove };
 }
 
-const clean = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trim();
-
-// Why a stdio server didn't start: the last lines of its stderr, cleaned, masked and cut to about 500 characters.
-// It is started the way a run would start it (same command, same env, same folder) and given a few seconds.
-export async function whyItFailed(c: IntegrationConfig, cwd: string, ms = 8_000): Promise<string> {
-    if (c.kind !== "stdio") return "";
-    let proc: ReturnType<typeof Bun.spawn> | undefined;
+// Starts a stdio server once, the way a run does (same command, environment and folder), connects and lists its tools.
+// If that fails, the end of its own error output says why, masked. It is its own process group, killed as a whole at the
+// end or at the limit, and no stream is waited for after that.
+export async function testStdio(c0: Stdio, cwd: string, typed: string[], ms = 30_000): Promise<TestResult> {
+    const c = { ...c0, args: c0.args ?? [] }; // records saved before the schema may have none
+    const env = { ...process.env, ...(c.env ?? {}) };
+    const box = container(c, env);
+    const proc = spawn(c.command, box.args, { cwd, env, detached: true, stdio: "pipe" });
+    let text = "";
+    let ended = ""; // why it is over, in our own words
+    const closed = new Promise<void>((r) => proc.once("close", () => r()));
+    const buffer = new ReadBuffer();
+    const transport: Transport = {
+        start: async () => {},
+        close: async () => {},
+        send: async (m) => void proc.stdin.write(JSON.stringify(m) + "\n"),
+    };
+    const end = (why: string) => {
+        ended ||= why;
+        transport.onclose?.();
+    };
+    proc.stdin.on("error", () => {}); // it stopped reading: its end is reported by "exit"
+    proc.stderr.on("data", (d: Buffer) => (text = (text + d.toString("latin1")).slice(-200_000)));
+    proc.stdout.on("data", (d: Buffer) => {
+        try {
+            buffer.append(d);
+        } catch {
+            return end("It sent too much at once.");
+        }
+        for (;;) {
+            try {
+                const m = buffer.readMessage();
+                if (!m) return;
+                transport.onmessage?.(m);
+            } catch {
+                // a line that isn't a message (some servers print a greeting): skipped, as the agents do
+            }
+        }
+    });
+    proc.once("error", (e: NodeJS.ErrnoException) => end(e.code === "ENOENT" ? `Command not found: ${c.command}` : `It couldn't be started (${e.code ?? "error"}).`));
+    // What it wrote last may still be on its way, but a child of it can hold the stream open
+    proc.once("exit", (code, signal) => void Promise.race([closed, wait(500)]).then(() => end(`It stopped with ${signal ? `signal ${signal}` : `exit code ${code}`}.`)));
+    const timer = setTimeout(() => end(`It didn't answer within ${Math.round(ms / 1000)} seconds.`), ms);
     try {
-        proc = Bun.spawn([c.command, ...(c.args ?? [])], { cwd, env: { ...process.env, ...(c.env ?? {}) }, stdin: "pipe", stdout: "ignore", stderr: "pipe" });
-        const init = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "0" } } };
-        (proc.stdin as { write(s: string): void }).write(JSON.stringify(init) + "\n");
-        const timer = setTimeout(() => proc?.kill(), ms);
-        const text = await new Response(proc.stderr as ReadableStream).text();
-        clearTimeout(timer);
-        const lines = clean(text).split("\n").map((l) => l.trim()).filter(Boolean);
-        return mask(lines.slice(-8).join("\n"), c).slice(-500);
+        const client = new Client({ name: "agenticrouter", version: "1.0.0" });
+        await client.connect(transport, { timeout: ms * 2 });
+        if (client.getServerCapabilities()?.tools) await client.listTools(undefined, { timeout: ms * 2 });
+        return { ok: true, status: "connected" };
     } catch (e) {
-        return `couldn't be started (${(e as NodeJS.ErrnoException).code ?? "error"})`;
+        const said = Buffer.from(text, "latin1").toString("utf8") + (ended ? "" : `\n${(e as Error).message}`);
+        const lines = clean(said).split("\n").map((l) => l.trim()).filter(Boolean).join("\n");
+        const shown = mask(lines, c, typed, 600);
+        const why = shown === null ? "Its output isn't shown, because it may hold a key or a password." : shown && `Its output ended with:\n${shown.split("\n").slice(-8).join("\n")}`;
+        return { ok: false, status: "failed", error: [ended || "It answered with an error.", why].filter(Boolean).join("\n") };
     } finally {
-        proc?.kill();
+        clearTimeout(timer);
+        try {
+            if (proc.pid) process.kill(-proc.pid, "SIGKILL");
+        } catch {
+            // the whole group has ended already
+        }
+        for (const s of [proc.stdin, proc.stdout, proc.stderr]) s.destroy();
+        await box.remove().catch((e) => console.error(`The container of a test couldn't be removed: ${(e as Error).name}`));
     }
 }

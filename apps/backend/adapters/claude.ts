@@ -312,14 +312,6 @@ export const claudeAdapter: AgentAdapter = {
                 error: ok ? undefined : `No plugin manifest at ${manifest}`,
             };
         }
-        // The SDK's own message for a missing command is misleading ("Executable not found: stdio")
-        if (c.kind === "stdio" && !Bun.which(c.command)) {
-            return {
-                ok: false,
-                status: "failed",
-                error: `Command not found: ${c.command}`,
-            };
-        }
         // Start just this server and ask the SDK how it went
         const status = await withIdleQuery(
             { mcpServers: toSdkOptions([integration]).mcpServers, ...(cwd && { cwd }) },

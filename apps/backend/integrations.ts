@@ -23,7 +23,8 @@ import { fillServer, installPlugin, placeholders, pluginName, removePlugin, type
 import { accessToken, cancelSignIn, hasManualAuth, remoteOf, signInState, signOut, startSignIn, TemporaryAuthError } from "./oauth";
 import { plainlySafeUrl, projectKey, removeStrayCursorDirs, syncCursor } from "./cursorConfig";
 import { quoteArg, show } from "./registryConfig";
-import { mask, neutralFolder, pinned, whyItFailed } from "./serverRun";
+import { mask } from "./mask";
+import { neutralFolder, pinned, testStdio, type TestResult } from "./serverRun";
 import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
 
 type IntegrationDoc = {
@@ -224,15 +225,12 @@ function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
     return r;
 }
 
-// How each remote server's last connection test went ("needs-auth" or a 401 = it wants a sign-in)
+// Whether each remote server's last connection test said it wants a sign-in ("needs-auth" or a 401)
 // ponytail: in-memory, so it only works with a single backend process and is empty after a restart
 // Keyed by integration and server ("" = the integration itself)
-const lastTest = new Map<string, { status: string; error?: string }>();
+const lastTest = new Map<string, boolean>();
 const testKey = (id: string, server: string) => `${id}\0${server}`;
-const wantsSignIn = (id: string, server: string) => {
-    const t = lastTest.get(testKey(id, server));
-    return !!t && (t.status === "needs-auth" || /\b401\b/.test(t.error ?? ""));
-};
+const wantsSignIn = (id: string, server: string) => lastTest.get(testKey(id, server)) === true;
 // The screen offers "Sign in": the last test wanted it and no valid sign-in is stored, or the stored one is dead.
 // The dead state is in the database, so this holds after a restart too.
 const needsSignIn = (doc: IntegrationDoc, server: string) => {
@@ -335,36 +333,36 @@ async function testFolder(doc: IntegrationDoc) {
     return ok ? path : neutralFolder();
 }
 
-// Tests one server with the stored sign-in; a remote server's result is kept for needsAuth. A server that
-// failed says why (the end of its own error output), with its values masked.
-async function testRemote(doc: IntegrationDoc, server: string, run0: RunIntegration) {
+// Tests one server with the stored sign-in; a remote server's result is kept for needsAuth. What a failed server
+// says is shown with its secrets masked.
+async function testServer(doc: IntegrationDoc, server: string, run0: RunIntegration): Promise<TestResult> {
     const run = pinned(run0, fromCatalog(doc, server));
-    const r = await withSignIn(doc, server, run);
+    const typed = Object.values(valuesOf(doc));
     const cwd = await testFolder(doc);
-    let result =
-        "run" in r
-            ? await getAdapter("claude").test(r.run, cwd)
-            : { ok: false, status: "needs-auth", error: "The stored sign-in can't be used. Sign in again." };
-    if (!result.ok && "run" in r) {
-        const why = await whyItFailed(r.run.config, cwd);
-        const bearer = r.run.config.kind === "stdio" || r.run.config.kind === "plugin" ? [] : [(r.run.config.headers ?? {}).Authorization ?? ""].map((v) => v.replace(/^Bearer /, ""));
-        result = { ...result, error: mask([result.error, why && `Its output ended with:\n${why}`].filter(Boolean).join("\n"), r.run.config, bearer).slice(0, 900) };
-    }
-    if (run.config.kind === "http" || run.config.kind === "sse") lastTest.set(testKey(String(doc._id), server), result);
-    return result;
+    if (run.config.kind === "stdio") return testStdio(run.config, cwd, typed);
+    const r = await withSignIn(doc, server, run);
+    const result: TestResult = "run" in r ? await getAdapter("claude").test(r.run, cwd) : { ok: false, status: "needs-auth", error: "The stored sign-in can't be used. Sign in again." };
+    const wantsAuth = result.status === "needs-auth" || /\b401\b/.test(result.error ?? "");
+    lastTest.set(testKey(String(doc._id), server), wantsAuth);
+    if (!result.error || !("run" in r)) return result;
+    return { ...result, error: mask(result.error, r.run.config, typed, 900) ?? "It couldn't be reached. The reason isn't shown, because it may hold a key or a password." };
 }
 
-// A connection test. A plugin's remote servers are tested too (for their own needsAuth); the answer is the plugin's
-async function testIntegration(doc: IntegrationDoc & { name: string }) {
+// A connection test. A plugin is fine if its folder and every server that has its values are; the failures are named.
+// remoteOnly: the test after an install, which starts no program
+async function testIntegration(doc: IntegrationDoc & { name: string }, remoteOnly = false): Promise<TestResult> {
     const run = toRunIntegration(doc);
-    if (run.config.kind !== "plugin") return testRemote(doc, "", run);
+    if (run.config.kind !== "plugin") return testServer(doc, "", run);
     const result = await getAdapter("claude").test(run);
     const values = valuesOf(doc);
-    for (const s of run.config.servers) {
-        const config = s.config.kind === "stdio" ? null : fillServer(s.config, values);
-        if (config) await testRemote(doc, s.name, { name: runName(doc.name, s.name), trusted: doc.trusted, config });
-    }
-    return result;
+    const tests = run.config.servers.map(async (s) => {
+        const config = remoteOnly && s.config.kind === "stdio" ? null : fillServer(s.config, values);
+        const t = config && (await testServer(doc, s.name, { name: runName(doc.name, s.name), trusted: doc.trusted, config }));
+        return t && !t.ok ? [`${s.name}: ${t.error ?? t.status}`] : [];
+    });
+    const failed = (await Promise.all(tests)).flat();
+    if (!failed.length) return result;
+    return { ok: false, status: "failed", error: [result.error, ...failed].filter(Boolean).join("\n") };
 }
 
 // A remote server added without a key is tried once, so the screen can offer "Sign in" if it answers 401
@@ -374,7 +372,7 @@ function testInBackground(id: unknown, announce: (m: OutgoingMessageType) => voi
         const c = doc && withDefaults(doc.config);
         if (!doc || !c || c.kind === "stdio") return;
         if (c.kind === "plugin" ? !c.servers.some((s) => s.config.kind !== "stdio") : Object.keys(c.headers ?? {}).length) return;
-        await testIntegration(doc);
+        await testIntegration(doc, true);
         announce({ type: "integrations", payload: { integrations: await listIntegrations() } });
     })().catch((e) => console.error(`Background test failed: ${errorKind(e)}`));
 }
@@ -597,7 +595,7 @@ export async function handleIntegration(
 
         const integration = await IntegrationModel.findById(data.id);
         if (!integration) throw new Error(NOT_FOUND);
-        // Tested with Claude, the agent that supports integrations today
+        // A stdio server is started by the app itself, a remote one is tested with Claude
         const result = await testIntegration(integration);
         return { type: "integration-tested", payload: { id: data.id, name: integration.name, ...result } };
     }
