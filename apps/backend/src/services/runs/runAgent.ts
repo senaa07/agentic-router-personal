@@ -49,7 +49,8 @@ export async function runAgent(
         memoryDir: string; // canonical
         notesDir?: string; // canonical: the session's rules/; missing if the rules can't be used
         onPlan?: (plan: string) => void;
-        started: { value: boolean; thread?: string }; // value: set when adapter.run was really called; thread: the id the adapter reported for a new thread
+        costBefore?: number; // the thread's running total cost before this run
+        started: { value: boolean; thread?: string; total?: number }; // value: set when adapter.run was really called; thread: the id the adapter reported for a new thread; total: the thread's running total cost after the run
     },
     controller: AbortController,
 ): Promise<Message> {
@@ -88,7 +89,7 @@ export async function runAgent(
                 // updateOne, not session.save(): save() throws if the session was deleted mid-run
                 SessionModel.updateOne(
                     { _id: sessionId },
-                    { $set: { [`threads.${adapter.id}`]: agentSessionId } },
+                    { $set: { [`threads.${adapter.id}`]: agentSessionId }, $unset: { [`costTotals.${adapter.id}`]: "" } }, // a new thread starts counting again
                 ).catch((e) =>
                     console.error("Couldn't save the thread id:", e),
                 );
@@ -105,6 +106,7 @@ export async function runAgent(
             onStep: run.onStep,
             onTodos: run.onTodos,
         });
+        opts.started.total = result.totalCostUsd;
     } catch (e) {
         // Adapters shouldn't throw; this keeps a buggy one from hanging the UI
         console.error(`${adapter.name} adapter threw: ${errorKind(e)}`);

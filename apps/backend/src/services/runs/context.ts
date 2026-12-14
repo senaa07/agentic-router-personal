@@ -22,6 +22,20 @@ export async function markDelivered(sessionId: string, agent: AgentId, n: number
     );
 }
 
+// The thread's running total cost before a run. Sessions from before have no stored total: the cost of that agent's last reply was one.
+export function threadCost(session: { costTotals?: unknown; threads?: unknown; tasks: unknown[]; conversation: Message[] }, agent: AgentId): number {
+    const stored = plainRecord(session.costTotals)[agent];
+    if (typeof stored === "number" && Number.isFinite(stored)) return stored;
+    if (!plainRecord(session.threads)[agent]) return 0;
+    let cost = 0;
+    let current: AgentId | undefined;
+    for (const m of session.conversation) {
+        if (m.role === "user") current = (session.tasks as Task[]).find((t) => t.messageId === m.id)?.agent;
+        else if (current === agent && typeof m.payload.usage?.costUsd === "number") cost = m.payload.usage.costUsd;
+    }
+    return cost;
+}
+
 // What the agent is told besides the user's message. Memory is information only: nothing read here reaches the policy.
 export async function contextFor(
     session: { tasks: unknown[]; threads?: unknown; seen?: unknown; conversation: Message[] },

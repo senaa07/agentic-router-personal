@@ -23,7 +23,7 @@ export async function verifyRules(
     adapter: AgentAdapter,
     run: TaskRun,
     reply: Message,
-    a: { agent: AgentId; cwd: string; thread?: string; model?: string; before: string; memoryDir: string; notesDir: string; readOnly: boolean; maxBudgetUsd?: number },
+    a: { agent: AgentId; cwd: string; thread?: string; model?: string; before: string; memoryDir: string; notesDir: string; readOnly: boolean; costBefore: number; onTotal: (total: number) => void; maxBudgetUsd?: number },
     signal: AbortSignal,
 ): Promise<void> {
     const meta = { n: run.n, agent: a.agent, at: stamp() };
@@ -54,6 +54,7 @@ export async function verifyRules(
                     signal: stop.signal,
                     sessionDir: run.dirs.session,
                     notesDir: a.notesDir,
+                    costBefore: a.costBefore,
                     notesOnly: true,
                     onSession() {},
                     onText() {},
@@ -64,6 +65,7 @@ export async function verifyRules(
                 })
                 .catch((e) => (console.error(`Rules follow-up crashed: ${errorKind(e)}`), undefined))
                 .finally(() => (clearTimeout(timer), signal.removeEventListener("abort", onStop)));
+            if (result?.totalCostUsd !== undefined) a.onTotal(result.totalCostUsd);
             if (result?.type === "error") console.error("Rules follow-up ended with an error");
             if (reply.role === "assistant") reply.payload.usage = sum(reply.payload.usage, result?.usage);
             // A file the follow-up damaged falls back to the first check's text

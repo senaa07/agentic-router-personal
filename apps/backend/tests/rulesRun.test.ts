@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Message, Task } from "commons/types";
 import type { AgentAdapter, RunContext } from "../src/adapters/index";
-import { contextFor } from "../src/services/runs/context";
+import { runCost } from "../src/adapters/claude";
+import { contextFor, threadCost } from "../src/services/runs/context";
 import { verifyRules } from "../src/services/runs/rulesRun";
 import { ensureRules, rulesFile } from "../src/services/memory/rules";
 import type { TaskRun } from "../src/services/runs/tasks";
@@ -32,7 +33,7 @@ const answer = (n: number) => Bun.write(rulesFile(session()), `# Session rules\n
 
 test("forgets once: one follow-up and stamped; forgets twice: missed, and named in the next context", async () => {
     const before = await ensureRules(session(), 0);
-    const opts = { agent: "codex" as const, cwd: dir, thread: "t1", before, memoryDir: join(dir, "memory"), notesDir: join(session(), "rules"), readOnly: false };
+    const opts = { agent: "codex" as const, cwd: dir, thread: "t1", before, memoryDir: join(dir, "memory"), notesDir: join(session(), "rules"), readOnly: false, costBefore: 0, onTotal: () => {} };
     const once = adapter(async () => void (await answer(1)));
     const r = reply();
     await verifyRules(once.adapter, taskRun(1), r, opts, new AbortController().signal);
@@ -56,11 +57,36 @@ test("a follow-up that empties the file keeps the first check's log rows and pro
     const start = `# Session rules\nChecked up to task 0\n\n## Rules\n- A.\n\n## Preferences\n\n## Explanations\n`;
     await Bun.write(rulesFile(session()), start);
     await Bun.write(join(session(), "session.rules.copy.md"), start);
-    const opts = { agent: "codex" as const, cwd: dir, thread: "t1", before: start, memoryDir: join(dir, "memory"), notesDir: join(session(), "rules"), readOnly: false };
+    const opts = { agent: "codex" as const, cwd: dir, thread: "t1", before: start, memoryDir: join(dir, "memory"), notesDir: join(session(), "rules"), readOnly: false, costBefore: 0, onTotal: () => {} };
     await Bun.write(rulesFile(session()), `# Session rules\nChecked up to task 0\n\n## Rules\n- [project] N\n\n## Preferences\n\n## Explanations\n`);
     const fake = adapter(async () => void (await Bun.write(rulesFile(session()), "")));
     await verifyRules(fake.adapter, taskRun(1), reply(), opts, new AbortController().signal);
     const log = await Bun.file(join(session(), "session.rules.log.md")).text();
     expect(log).toContain("was: A.");
     expect(await Bun.file(join(dir, "memory", "rules.md")).text()).toContain("- N _(");
+});
+
+test("cost: a resumed thread's total is cut to this run, the follow-up gets what is left of the budget", async () => {
+    expect([runCost(0.0505, 0.046), runCost(0.03, 0.05), runCost(0.01)].map((n) => +n.toFixed(4))).toEqual([0.0045, 0.03, 0.01]);
+    const task = { n: 1, agent: "claude", messageId: "u1" };
+    const conversation = [
+        { id: "u1", role: "user", payload: { message: "a" } },
+        { id: "r1", role: "assistant", payload: { type: "result", message: "b", usage: { costUsd: 0.04 } } },
+    ] as unknown as Message[];
+    const old = { tasks: [task], conversation, threads: { claude: "t" } };
+    expect(threadCost(old, "claude")).toBe(0.04); // before totals were stored: the last reply's cost was the total
+    expect(threadCost(old, "codex")).toBe(0);
+    expect(threadCost({ ...old, threads: {} }, "claude")).toBe(0);
+    expect(threadCost({ ...old, costTotals: { claude: 0.07 } }, "claude")).toBe(0.07);
+
+    const before = await ensureRules(session(), 0);
+    const totals: number[] = [];
+    const opts = { agent: "codex" as const, cwd: dir, thread: "t1", before, memoryDir: join(dir, "memory"), notesDir: join(session(), "rules"), readOnly: false, costBefore: 0.05, onTotal: (n: number) => void totals.push(n) };
+    const spent = (cost: number): Message => ({ id: "r", role: "assistant", payload: { type: "result", message: "x", usage: { costUsd: cost } as never } });
+    const none = adapter(async () => {});
+    await verifyRules(none.adapter, taskRun(1), spent(0.02), { ...opts, maxBudgetUsd: 0.02 }, new AbortController().signal);
+    expect(none.calls).toHaveLength(0); // nothing left: no follow-up
+    await verifyRules(none.adapter, taskRun(2), spent(0.02), { ...opts, maxBudgetUsd: 0.05 }, new AbortController().signal);
+    expect(none.calls[0]!.costBefore).toBe(0.05);
+    expect(none.calls[0]!.limits.maxBudgetUsd).toBeCloseTo(0.03, 6);
 });

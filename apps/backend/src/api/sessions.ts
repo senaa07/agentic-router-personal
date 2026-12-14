@@ -181,7 +181,7 @@ export async function compactSession(msg: Extract<IncomingMessgageType, { type: 
         if (!session) throw new Error("Session not found. It may have been deleted.");
         if (busyWorkspaces.has(String(session.workspace))) throw new Error("This project is busy (an undo or an integration change is in progress). Try again in a moment.");
         // The undo note goes to the new thread too: it has not seen it
-        const r = await SessionModel.updateOne({ _id: data.sessionId }, { $unset: { [`threads.${session.agent}`]: "" }, $pull: { noteSeenBy: session.agent } });
+        const r = await SessionModel.updateOne({ _id: data.sessionId }, { $unset: { [`threads.${session.agent}`]: "", [`costTotals.${session.agent}`]: "" }, $pull: { noteSeenBy: session.agent } });
         if (r.matchedCount === 0) throw new Error("Session not found. It may have been deleted.");
         return {
             type: "notice",

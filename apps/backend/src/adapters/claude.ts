@@ -217,9 +217,13 @@ function toStep(
     return step;
 }
 
+// total_cost_usd is the running total of a resumed thread; a total below the earlier one means the count started again
+export const runCost = (total: number, before = 0) => (total >= before ? total - before : total);
+
 function toUsage(
     result: SDKResultMessage,
     lastCall: SDKAssistantMessage["message"] | undefined,
+    costBefore = 0, // the thread's total before this run
 ): Usage {
     const u = result.usage;
     // modelUsage is keyed by model; prefer the main thread's model, else the first entry
@@ -232,7 +236,7 @@ function toUsage(
         durationMs: result.duration_ms,
         durationApiMs: result.duration_api_ms,
         numTurns: result.num_turns,
-        costUsd: result.total_cost_usd,
+        costUsd: runCost(result.total_cost_usd, costBefore),
         inputTokens: u.input_tokens,
         outputTokens: u.output_tokens,
         cacheReadTokens: u.cache_read_input_tokens,
@@ -610,8 +614,9 @@ export const claudeAdapter: AgentAdapter = {
                     // Resuming after a cut-off background command: the SDK first reports that
                     // command with an empty result of its own. The reply comes after it
                     if (event.origin?.kind === "task-notification") continue;
-                    const usage = toUsage(event, lastCall);
-                    if (ctx.signal.aborted) return { ...stopped, usage };
+                    const usage = toUsage(event, lastCall, ctx.costBefore);
+                    const totalCostUsd = event.total_cost_usd;
+                    if (ctx.signal.aborted) return { ...stopped, usage, totalCostUsd };
                     if (event.subtype === "success") {
                         // is_error: the turn ended on an API error (e.g. bad key); result holds its text
                         return event.is_error
@@ -621,8 +626,9 @@ export const claudeAdapter: AgentAdapter = {
                                       event.result ||
                                       "The agent hit an API error.",
                                   usage,
+                                  totalCostUsd,
                               }
-                            : { type: "result", message: event.result, usage };
+                            : { type: "result", message: event.result, usage, totalCostUsd };
                     }
                     const reasons: Record<typeof event.subtype, string> = {
                         error_max_turns:
@@ -641,6 +647,7 @@ export const claudeAdapter: AgentAdapter = {
                             ? `${reasons[event.subtype]}\n\n${details}`
                             : reasons[event.subtype],
                         usage,
+                        totalCostUsd,
                     };
                 }
             }

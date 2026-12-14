@@ -61,6 +61,7 @@ export type RunContext = {
     context?: string; // extra context for this run; never shown in the chat
     sessionDir?: string; // readable: this session's checkpoints
     memoryDir?: string; // readable and writable: the project memory
+    costBefore?: number; // the thread's running total cost before this run; an adapter whose cost is a running total subtracts it
     notesOnly?: boolean; // the rules follow-up: may write only in notesDir (an adapter that can, also runs there)
     notesDir?: string; // readable and writable: the session's rules/ folder
 
@@ -81,6 +82,7 @@ export type RunResult = {
     type: "result" | "error" | "stopped";
     message: string;
     usage?: Usage;
+    totalCostUsd?: number; // the thread's running total after this run, for an adapter whose cost is one
 };
 
 export type Availability = { ok: true } | { ok: false; reason: string };

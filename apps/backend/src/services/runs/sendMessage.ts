@@ -10,7 +10,7 @@ import { getSettings } from "../settings/settings";
 import type { Client } from "../../lib/client";
 import { startTask } from "./tasks";
 import { argOf, chainOf, firstLine, originalPrompt, planPrompt, reviewDiff, reviewPrompt, savePlan } from "./commands";
-import { contextFor, markDelivered } from "./context";
+import { contextFor, markDelivered, threadCost } from "./context";
 import { runAgent } from "./runAgent";
 import { sendSessionState } from "./status";
 import { verifyRules } from "./rulesRun";
@@ -192,7 +192,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
 
         let reply: Message;
         let note: string | undefined;
-        const adapterStarted: { value: boolean; thread?: string } = { value: false };
+        const adapterStarted: { value: boolean; thread?: string; total?: number } = { value: false };
         let planned: string | undefined;
         try {
             // Built from the session as it was before this message's task was added
@@ -201,6 +201,9 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             const told = Array.isArray(session.noteSeenBy) ? session.noteSeenBy : [];
             note = session.pendingNote && !told.includes(agent) ? session.pendingNote : undefined;
             // A problem with the rules never fails the run: it runs without them
+            const costBefore = threadCost(session, agent);
+            const saveTotal = (total: number) =>
+                SessionModel.updateOne({ _id: data.sessionId }, { $set: { [`costTotals.${agent}`]: total } }).catch((e) => console.error(`Couldn't save the thread's cost: ${errorKind(e)}`));
             let rules: { before: string; notesDir: string } | undefined;
             try {
                 const before = await ensureRules(run.dirs.session, tasks.reduce((max, t) => Math.max(max, t.n), 0), memoryDir);
@@ -241,15 +244,17 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                     context,
                     memoryDir,
                     notesDir: rules?.notesDir,
+                    costBefore,
                     started: adapterStarted,
                     // /plan records the plan and stops; a review has no plan to keep
                     onPlan: command === "plan" ? (plan) => void (planned = plan.trim() || planned) : command ? () => {} : undefined,
                 },
                 controller,
             );
+            if (adapterStarted.total !== undefined) await saveTotal(adapterStarted.total);
             if (command === "plan") reply = await savePlan(client, reply, planned, run, agent, signInNote);
             // The session still counts as running: the follow-up may take a while, and Stop ends it
-            if (rules) await verifyRules(adapter, run, reply, { agent, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before: rules.before, memoryDir, notesDir: rules.notesDir, readOnly: mode === "plan", maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined }, controller.signal);
+            if (rules) await verifyRules(adapter, run, reply, { agent, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before: rules.before, memoryDir, notesDir: rules.notesDir, readOnly: mode === "plan", costBefore: adapterStarted.total ?? costBefore, onTotal: saveTotal, maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined }, controller.signal);
         } catch (e) {
             // runAgent shouldn't throw; the task must still be closed if it does
             console.error(`runAgent failed: ${errorKind(e)}`);
