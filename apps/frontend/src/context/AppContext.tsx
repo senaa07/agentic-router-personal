@@ -21,6 +21,7 @@ export const AppContext = createContext<{
     integrations: Integration[];
     // Latest "skills" reply per session (undefined until loaded)
     skillLists: Record<string, SkillInfo[]>;
+    skillAgents: Record<string, AgentId>; // whose list each one is
     agents: AgentInfo[]; // for the New session picker
     models: Partial<Record<AgentId, ModelOption[]>>;
     settings: ClientSettings | null;
@@ -40,6 +41,7 @@ export const AppContext = createContext<{
     setWorkspaces: () => {},
     integrations: [],
     skillLists: {},
+    skillAgents: {},
     agents: [],
     models: {},
     settings: null,

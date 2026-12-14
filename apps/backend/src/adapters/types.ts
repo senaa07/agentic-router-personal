@@ -65,7 +65,7 @@ export type RunContext = {
     notesOnly?: boolean; // the rules follow-up: may write only in notesDir (an adapter that can, also runs there)
     notesDir?: string; // readable and writable: the session's rules/ folder
     // Set when the provider's own command runs: prompt is its text as the provider takes it. A route "mode" has the provider's mode (mode: "plan") and the user's text.
-    command?: { name: string; args: string; route: "command" | "mode"; extra: string; fallback: string }; // fallback: the prompt for a provider that can't run it itself
+    command?: { name: string; args: string; route: "command" | "mode"; extra: string; builtin?: boolean; fallback: string }; // fallback: the prompt for a provider that can't run it itself
     review?: boolean; // a /code-review: read-only git commands may run
 
     // Persist the agent's session/thread id as soon as it's known, so even a run

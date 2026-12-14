@@ -136,6 +136,7 @@ export function App() {
     // A typed /switch: ProviderPicker handles it like a pick from its menu
     const [switchRequest, setSwitchRequest] = useState<AgentId | null>(null);
     const [integrations, setIntegrations] = useState<Integration[]>([]);
+    const [skillAgents, setSkillAgents] = useState<Record<string, AgentId>>({});
     const [skillLists, setSkillLists] = useState<Record<string, SkillInfo[]>>(
         {},
     );
@@ -208,7 +209,8 @@ export function App() {
                     setIntegrations(data.payload.integrations);
                 }
                 if (data.type === "skills") {
-                    const { sessionId, skills } = data.payload;
+                    const { sessionId, skills, agent } = data.payload;
+                    setSkillAgents((a) => ({ ...a, [sessionId]: agent }));
                     setSkillLists((lists) => ({
                         ...lists,
                         [sessionId]: skills,
@@ -427,6 +429,7 @@ export function App() {
                 setWorkspaces,
                 integrations,
                 skillLists,
+                skillAgents,
                 agents,
                 models,
                 settings,
@@ -2251,14 +2254,12 @@ function Conversation({
         : (supportedModes[0] ?? "default");
 
     // The provider's own commands: the skills list, asked for again when the session or its provider changes
-    const { skillLists } = useContext(AppContext);
-    const sessionSkills = session ? skillLists[session.id] : undefined;
-    const [listedFor, setListedFor] = useState<string>();
+    const { skillLists, skillAgents } = useContext(AppContext);
+    const sessionSkills = session && skillAgents[session.id] === session.agent ? skillLists[session.id] : undefined; // a late list of the old provider isn't the new one's
     useEffect(() => {
         if (session) send(socket, { type: "list-skills", payload: { sessionId: session.id } });
     }, [session?.id, session?.agent]);
-    useEffect(() => setListedFor(session?.agent), [sessionSkills]); // the answer for the provider asked just now
-    const menu = useCommandMenu(text, setText, !!liveRun, sessionSkills && listedFor === session?.agent ? sessionSkills : null, agentInfo?.name ?? "");
+    const menu = useCommandMenu(text, setText, !!liveRun, sessionSkills ?? null, agentInfo?.name ?? "");
 
     // Follow new text as it streams, unless the user scrolled up to read
     const listRef = useRef<HTMLDivElement>(null);

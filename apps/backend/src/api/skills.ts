@@ -7,7 +7,7 @@ import { invalid } from "../middleware/validate";
 import { getAdapter } from "../adapters/index";
 
 // Skills the session's agent sees in its workspace, including enabled plugins' skills
-async function loadSkills(sessionId: string): Promise<SkillInfo[]> {
+async function loadSkills(sessionId: string): Promise<{ agent: AgentId; skills: SkillInfo[] }> {
     const session = await SessionModel.findById(sessionId);
     if (!session)
         throw new Error("Session not found. It may have been deleted.");
@@ -15,8 +15,8 @@ async function loadSkills(sessionId: string): Promise<SkillInfo[]> {
     if (!workspace)
         throw new Error("This session's workspace no longer exists.");
     const adapter = getAdapter(session.agent as AgentId);
-    if (!adapter.capabilities.skills) return [];
-    return adapter.listCommands(workspace.path, await resolveIntegrations(workspace._id));
+    const agent = session.agent as AgentId;
+    return { agent, skills: adapter.capabilities.skills ? await adapter.listCommands(workspace.path, await resolveIntegrations(workspace._id)) : [] };
 }
 
 export async function listSkills(msg: Extract<IncomingMessgageType, { type: "list-skills" }>): Promise<OutgoingMessageType> {
@@ -31,7 +31,7 @@ export async function listSkills(msg: Extract<IncomingMessgageType, { type: "lis
         type: "skills",
         payload: {
             sessionId: data.sessionId,
-            skills: await loadSkills(data.sessionId),
+            ...(await loadSkills(data.sessionId)),
         },
     };
 }
@@ -77,7 +77,7 @@ export async function createSkill(msg: Extract<IncomingMessgageType, { type: "cr
         type: "skills",
         payload: {
             sessionId: data.sessionId,
-            skills: await loadSkills(data.sessionId),
+            ...(await loadSkills(data.sessionId)),
         },
     };
 }

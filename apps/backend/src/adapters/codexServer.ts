@@ -95,6 +95,12 @@ export type ServerOptions = {
 // unsupported: the method is missing or the server doesn't start, so the prompt route takes over
 export type ServerOutcome = { kind: "done"; proof?: string; carried: boolean; usage?: { input: number; cachedInput: number; cacheWrite: number; output: number; reasoningOutput: number } } | { kind: "unsupported"; reason: string } | { kind: "failed"; message: string } | { kind: "stopped" };
 
+// A wait that gives up: a process that got away may hold the pipes for ever
+const within = (p: Promise<unknown>, ms = 3000) => Promise.race([p, Bun.sleep(ms)]);
+
+// A review and a compact have no place for the context
+export const carriesContext = (c: { name: string; route: string }) => c.route === "mode" || !["code-review", "compact"].includes(c.name);
+
 // Ends with an outcome on every path, and the process (with everything it started) is gone afterwards
 export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     if (o.signal.aborted) return { kind: "stopped" };
@@ -114,7 +120,8 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     const seen = { entered: false, exited: false, compacted: false, plan: false };
     let lastError: string | undefined;
     let threadId: string | undefined; // only this thread's events count
-    let usage: { first?: Raw; last?: Raw } = {}; // thread/tokenUsage/updated: the first and the latest
+    let usage: { first?: Raw; last?: Raw } = {}; // thread/tokenUsage/updated: the first and the latest of our turn
+    let counting = false; // from the answer to our turn's request on: a resume replays the thread's earlier values before it
     let queue: Promise<unknown> = Promise.resolve(); // items are handled in order
 
     const send = (m: Raw) => {
@@ -150,7 +157,7 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     const onNote = (m: Raw) => {
         const p = m.params ?? {};
         if (!threadId || p.threadId !== threadId) return; // another thread's event (or one before ours exists)
-        if (m.method === "thread/tokenUsage/updated" && p.tokenUsage) usage = { first: usage.first ?? p.tokenUsage, last: p.tokenUsage };
+        if (m.method === "thread/tokenUsage/updated" && p.tokenUsage && counting) usage = { first: usage.first ?? p.tokenUsage, last: p.tokenUsage };
         if (m.method === "item/started" || m.method === "item/completed") {
             const phase = m.method === "item/started" ? "started" : "completed";
             const raw = p.item ?? {};
@@ -172,7 +179,7 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         } else if (m.method === "turn/completed") {
             queue.then(() => {
                 const turn = p.turn ?? {};
-                if (turn.status === "completed") finish({ kind: "done", proof: proofOf(), carried: o.command.route === "mode" || !["code-review", "compact"].includes(o.command.name), usage: usageShare() });
+                if (turn.status === "completed") finish({ kind: "done", proof: proofOf(), carried: carriesContext(o.command), usage: usageShare() });
                 else if (turn.status === "interrupted") finish({ kind: "stopped" });
                 else finish({ kind: "failed", message: turn.error?.message ?? lastError ?? "Codex's turn failed." });
             });
@@ -207,12 +214,17 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         for await (const chunk of proc.stderr) stderr = (stderr + dec.decode(chunk, { stream: true })).slice(-1000);
     })().catch(() => {});
     void proc.exited.then(async () => {
-        await reading;
+        await within(reading); // a child that got away may hold the pipes
         await queue;
         const tail = stderr.trim().split("\n").at(-1) ?? "";
         finish(ready ? { kind: "failed", message: `The Codex app server ended before the command finished${tail ? `: ${tail}` : ""}.` } : { kind: "unsupported", reason: `the app server ended at once${tail ? `: ${tail}` : ""}` });
     });
 
+    // The request that starts our turn: its answer comes after the resume's replayed usage, so counting starts then
+    const begin = async (method: string, params: Raw) => {
+        await call(method, params);
+        counting = true;
+    };
     const start = async () => {
         const { command } = o;
         await call("initialize", { clientInfo: { name: "agentic-router", title: null, version: "0" }, capabilities: { experimentalApi: true } });
@@ -227,9 +239,9 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         const id = threadId!;
         if (command.route === "mode") {
             // Plan mode is experimental; the model is the thread's own
-            await call("turn/start", { threadId: id, input: [{ type: "text", text: withContext(o.context, command.args + (command.extra ?? "")), text_elements: [] }], collaborationMode: { mode: "plan", settings: { model: opened.model, reasoning_effort: null, developer_instructions: null } } });
-        } else if (command.name === "code-review") await call("review/start", { threadId: id, target: reviewTarget(command.args, command.extra) });
-        else if (command.name === "compact") await call("thread/compact/start", { threadId: id });
+            await begin("turn/start", { threadId: id, input: [{ type: "text", text: withContext(o.context, command.args + (command.extra ?? "")), text_elements: [] }], collaborationMode: { mode: "plan", settings: { model: opened.model, reasoning_effort: null, developer_instructions: null } } });
+        } else if (command.name === "code-review") await begin("review/start", { threadId: id, target: reviewTarget(command.args, command.extra) });
+        else if (command.name === "compact") await begin("thread/compact/start", { threadId: id });
         else {
             const entries: Raw[] = (await call("skills/list", { cwds: [o.cwd] })).data ?? [];
             const skill = entries.flatMap((e) => e.skills ?? []).find((s: Raw) => s.name === command.name);
@@ -237,7 +249,7 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
             const input: Raw[] = [{ type: "skill", name: skill.name, path: skill.path }];
             const text = withContext(o.context, command.args + (command.extra ?? ""));
             if (text.trim()) input.push({ type: "text", text, text_elements: [] });
-            await call("turn/start", { threadId, input });
+            await begin("turn/start", { threadId: id, input });
         }
     };
     // Only a method the server doesn't have: "thread not found" or "model not supported" are real errors
@@ -259,7 +271,6 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         try {
             process.kill(-proc.pid, "SIGKILL");
         } catch {} // the group is gone
-        const within = (p: Promise<unknown>) => Promise.race([p, Bun.sleep(3000)]);
         await within(proc.exited);
         await within(Promise.all([reading, draining]));
     }

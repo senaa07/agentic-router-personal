@@ -2,7 +2,7 @@ import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { EditMode, ToolCall, ToolDecision } from "./types";
-import { gitRunsPrograms, isGitRead } from "./gitRead";
+import { gitReadPaths, gitRunsPrograms } from "./gitRead";
 import { isInside, realPath } from "./paths";
 
 export { isInside, realPath };
@@ -63,11 +63,11 @@ export function createPolicy(opts: {
         const plain = async (p: string, dir: boolean) => (await lstat(p).then((s) => (dir ? s.isDirectory() : s.isFile()) && !s.isSymbolicLink(), (e) => e?.code === "ENOENT" && !dir));
         return (await plain(opts.planDir, true)) && (await plain(abs, false));
     };
-    let planOnly = false; // every path of this call is a plan file
-
-    // Cached: the repository's settings are read once per run
-    let programs: Promise<boolean> | undefined;
-    const gitReadOnly = async (command: string) => (await isGitRead(command, opts.root)) && !(await (programs ??= gitRunsPrograms(opts.root)));
+    // Not cached: the repository's settings are read each time
+    const gitReadOnly = async (command: string) => {
+        const touched = await gitReadPaths(command, opts.root);
+        return touched !== null && !(await gitRunsPrograms(opts.root, touched));
+    };
 
     return async (
         call: ToolCall,
@@ -76,7 +76,7 @@ export function createPolicy(opts: {
         // 1. Sandbox, first: applies in every mode, even to trusted or approved tools
         const writes = call.kind === "edit";
         let inWritable = call.paths.length > 0; // every path is inside a writable root
-        planOnly = call.paths.length > 0;
+        let planOnly = call.paths.length > 0; // every path of this call is a plan file (per call: calls overlap)
         for (const p of call.paths) {
             const abs = resolve(opts.root, p.replace(/^~(?=$|\/)/, homedir()));
             if (await isPlanFile(abs)) continue;

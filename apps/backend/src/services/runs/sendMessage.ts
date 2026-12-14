@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { APP_COMMANDS, FALLBACKS, continuable, isConfirmed, parseSlash, readOnlyCommand, type AgentId, type CommandRecord, type Message, type OutgoingMessageType, type Task } from "commons/types";
+import { FALLBACKS, continuable, isConfirmed, parseSlash, readOnlyCommand, type AgentId, type CommandRecord, type Message, type OutgoingMessageType, type Task } from "commons/types";
 import type { AddMessageSchemaType } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { resolveRun, skippedNote } from "../marketplace/resolve";
@@ -95,7 +95,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             return refuse("That task can't be continued with a different command.");
         }
         // A slash command typed without `command` (an older tab) is resolved here too: one place decides
-        const asked = continued ? continued.command : (data.command ?? (typed && !APP_COMMANDS.includes(typed.name) ? typed.name : undefined));
+        const asked = continued ? continued.command : (data.command ?? typed?.name);
         // Without this agents fail with misleading errors (Claude: "binary failed to launch (ENOENT)")
         const folder = await stat(workspace.path).catch(() => null);
         if (!folder?.isDirectory()) {
@@ -119,7 +119,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
         const resolved = asked ? await resolveFor(adapter, workspace.path, integrations, asked, args) : null;
         if (resolved?.route === "refused") {
             await logCommand(dirsFor({ id: String(workspace._id), name: workspace.name }, data.sessionId).session, { provider: agent, name: resolved.name, route: "refused", sent: "", files: [] });
-            return refuse(`/${resolved.name} isn't run here. ${resolved.hint}`);
+            return refuse(resolved.hint!);
         }
         const command = resolved?.name;
         // The server decides: whatever mode the browser sent, a plan or a review never edits
@@ -258,7 +258,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                     started: adapterStarted,
                     // /plan records the plan and stops; a review has no plan to keep
                     onPlan: command === "plan" ? (plan) => void (planned = plan.trim() || planned) : readOnly ? () => {} : undefined,
-                    command: resolved && (resolved.route === "command" || resolved.route === "mode") ? { name: resolved.name, args: resolved.args, route: resolved.route, extra, fallback: (Object.hasOwn(FALLBACKS, resolved.name) ? FALLBACKS[resolved.name]!(resolved.args) : resolved.send) + extra } : undefined,
+                    command: resolved && (resolved.route === "command" || resolved.route === "mode") ? { name: resolved.name, args: resolved.args, route: resolved.route, extra, ...(resolved.builtin && { builtin: true }), fallback: (Object.hasOwn(FALLBACKS, resolved.name) ? FALLBACKS[resolved.name]!(resolved.args) : resolved.send) + extra } : undefined,
                     review: command === "code-review" && readOnly,
                 },
                 controller,

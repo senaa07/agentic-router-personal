@@ -152,7 +152,7 @@ type OutgoingBody =
     | {
           // Reply to list-skills / create-skill
           type: "skills";
-          payload: { sessionId: string; skills: SkillInfo[] };
+          payload: { sessionId: string; agent: AgentId; skills: SkillInfo[] }; // agent: whose list it is (the session may have been switched since it was asked for)
       }
     | {
           type: "session-tools-updated";

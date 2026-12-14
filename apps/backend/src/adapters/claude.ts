@@ -22,6 +22,7 @@ import type {
     Step,
     ToolCall,
 } from "./types";
+import { LOCAL_PROOF } from "commons/types";
 import { replyText } from "./reply";
 
 // Claude Code, via the Claude Agent SDK. The only file that calls query().
@@ -229,6 +230,18 @@ export const commandInfo = ({ name, description, argumentHint, aliases, builtin 
     ...(aliases?.length && { aliases }),
 });
 
+// What a local command printed: a plain user message with tagged text
+export function localOutput(content: string) {
+    const out = { stdout: [] as string[], stderr: [] as string[] };
+    for (const [, tag, text] of content.matchAll(/<local-command-(stdout|stderr)>([\s\S]*?)<\/local-command-\1>/g)) out[tag as "stdout" | "stderr"].push(text!.trim());
+    return out;
+}
+// A run that ended with no reply text: what the command printed, its failure as an error, or a plain statement
+export function noTextReply(local: { stdout: string[]; stderr: string[] }): { type: "result" | "error"; message: string } {
+    const stdout = local.stdout.join("\n\n");
+    return stdout ? { type: "result", message: stdout } : { type: "error", message: local.stderr.join("\n\n") || "Claude Code finished without any text." };
+}
+
 // total_cost_usd is the running total of a resumed thread; a total below the earlier one means the count started again
 export const runCost = (total: number, before = 0) => (total >= before ? total - before : total);
 
@@ -391,6 +404,7 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
         // The latest API call; its usage is the context size, since result.usage sums all turns
         let lastCall: SDKAssistantMessage["message"] | undefined;
         let wroteText = false;
+        const local = { stdout: [] as string[], stderr: [] as string[] }; // what a local command printed
         const reply = replyText([ctx.memoryDir, ctx.sessionDir]);
         const { mcpServers, plugins } = toSdkOptions(ctx.integrations);
 
@@ -500,6 +514,8 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                                                 result.decision === "deny"
                                                     ? result.reason
                                                     : undefined,
+                                            // An approved plan still goes to canUseTool, which refuses; the input given back counts as approved
+                                            ...(result.decision === "allow" && input.tool_name === "ExitPlanMode" && { updatedInput: (input.tool_input ?? {}) as Record<string, unknown> }),
                                         },
                                     };
                                 },
@@ -660,6 +676,11 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                             if (!event.parent_tool_use_id) reply.tool(call.file ?? (call.kind === "command" ? call.detail : undefined), call.name);
                         }
                     }
+                } else if (event.type === "user" && !event.parent_tool_use_id && typeof event.message?.content === "string") {
+                    // A local command (or its failure) answers as a plain user message with tagged text
+                    const printed = localOutput(event.message.content);
+                    local.stdout.push(...printed.stdout);
+                    local.stderr.push(...printed.stderr);
                 } else if (event.type === "result") {
                     // Resuming after a cut-off background command: the SDK first reports that
                     // command with an empty result of its own. The reply comes after it
@@ -667,6 +688,14 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                     const usage = toUsage(event, lastCall, ctx.costBefore);
                     const totalCostUsd = event.total_cost_usd;
                     if (ctx.signal.aborted) return { ...stopped, usage, totalCostUsd };
+                    // A built-in that Claude Code answers itself makes no model call and fires no hook
+                    if (!found.proof && ctx.command?.builtin && event.num_turns === 0) found.proof = LOCAL_PROOF;
+                    if (event.subtype === "success" && !event.is_error && !(reply.value() || event.result).trim()) {
+                        // No text at all: say why, never an empty reply
+                        const none = noTextReply(local);
+                        if (none.type === "error") found.proof = undefined; // it didn't run
+                        return { ...none, usage, totalCostUsd };
+                    }
                     if (event.subtype === "success") {
                         // is_error: the turn ended on an API error (e.g. bad key); result holds its text
                         return event.is_error

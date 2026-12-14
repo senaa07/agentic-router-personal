@@ -16,8 +16,8 @@ export const COMMANDS: readonly { name: CommandName; args?: string; description:
 
 // null: not ours (or only a prefix of a longer word), so it is sent as typed
 export function parseCommand(text: string): { name: CommandName; arg: string } | null {
-    const m = /^\/([a-z-]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
-    const name = COMMANDS.find((c) => c.name === m?.[1])?.name;
+    const m = /^\/([A-Za-z-]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+    const name = COMMANDS.find((c) => c.name === m?.[1]?.toLowerCase())?.name; // /Compact is /compact: it never goes out as a message
     return name ? { name, arg: (m![2] ?? "").trim() } : null;
 }
 
@@ -67,42 +67,48 @@ export function parseSlash(text: string): { name: string; arg: string } | null {
 export type CommandRoute = "command" | "mode" | "prompt" | "refused";
 export type ProviderCommands = {
     id: string;
-    live: { name: string; aliases?: string[] }[]; // what the provider lists right now, with the names that also reach each
+    live: { name: string; aliases?: string[]; builtin?: boolean }[]; // what the provider lists right now, with the names that also reach each
     map: Record<string, "command" | "mode">; // the adapter's own map: command -> how it runs it
     others?: { name: string; description: string }[]; // what another provider lists
 };
 // send: the text for the agent (route "prompt" and "mode": what it is told; "command": the command as typed)
-export type Resolved = { name: string; args: string; route: CommandRoute; send: string; hint?: string };
+export type Resolved = { name: string; args: string; route: CommandRoute; send: string; hint?: string; builtin?: boolean }; // hint: why it was refused, a whole message; builtin: the provider's own command
 
-// A text the provider could take for a command of its own gets a line break first
-const plain = (text: string) => (text.startsWith("/") ? "\n" + text : text);
 const has = (o: object, k: string) => Object.hasOwn(o, k);
 
-// null: known nowhere, so the text goes as typed. Names are compared in lower case; an alias resolves to its command.
+// null: known nowhere, so the text goes as typed. Names are compared in lower case; an exact name comes before an alias.
 export function resolveCommand(p: ProviderCommands, typed: string, args: string): Resolved | null {
     const lower = typed.toLowerCase();
-    const entry = p.live.find((c) => c.name.toLowerCase() === lower || c.aliases?.some((a) => a.toLowerCase() === lower));
+    const refuse = (name: string, why: string): Resolved => ({ name, args, route: "refused", send: "", hint: `/${name} isn't run here. ${why}` });
+    // The app's own commands are the app's, whatever a provider calls its commands or their aliases
+    if (APP_COMMANDS.includes(lower)) return refuse(lower, `Use the app's own /${lower} from the message box.`);
+    const entry = p.live.find((c) => c.name.toLowerCase() === lower) ?? p.live.find((c) => c.aliases?.some((a) => a.toLowerCase() === lower));
     const name = entry?.name ?? lower;
     const key = name.toLowerCase();
+    if (APP_COMMANDS.includes(key)) return refuse(lower, `Use the app's own /${key} from the message box.`);
     const hint = refusedHint(lower) ?? refusedHint(key);
-    if (hint) return { name, args, route: "refused", send: "", hint };
+    if (hint) return refuse(name, hint);
     const how = has(p.map, key) ? p.map[key] : entry ? "command" : undefined;
-    if (how === "command") return { name, args, route: "command", send: `/${name}${args ? " " + args : ""}` };
-    if (how === "mode") return { name, args, route: "mode", send: plain(args) };
+    const builtin = entry?.builtin;
+    if (how === "command") return { name, args, route: "command", send: `/${name}${args ? " " + args : ""}`, ...(builtin && { builtin }) };
+    // A mode's text is the user's own task; one that starts with "/" would be taken for a command
+    if (how === "mode") return args.startsWith("/") ? refuse(name, "Describe the task in words.") : { name, args, route: "mode", send: args };
     if (has(FALLBACKS, key)) return { name, args, route: "prompt", send: FALLBACKS[key]!(args) };
     const other = p.others?.find((o) => o.name.toLowerCase() === lower);
     return other ? { name, args, route: "prompt", send: `${other.description}${args ? `\n\n${args}` : ""}` } : null;
 }
 
-// The signal that proves the route ran. An adapter reports exactly this text; `confirmed` is true only with it.
-export function expectedProof(provider: string, name: string, route: CommandRoute): string | undefined {
-    if (route === "prompt") return undefined; // nothing to prove: it is only a prompt
-    if (route === "mode") return provider === "codex" ? "plan item" : "permissionMode plan";
-    if (provider === "codex") return name === "code-review" ? "exitedReviewMode" : name === "compact" ? "contextCompaction" : "accepted";
-    return name === "compact" ? "compact_boundary" : "UserPromptExpansion";
+// The signals that prove the route ran. An adapter reports one of them; `confirmed` is true only with it.
+export function expectedProofs(provider: string, name: string, route: CommandRoute): string[] {
+    if (route === "prompt") return []; // nothing to prove: it is only a prompt
+    if (route === "mode") return [provider === "codex" ? "plan item" : "permissionMode plan"];
+    if (provider === "codex") return [name === "code-review" ? "exitedReviewMode" : name === "compact" ? "contextCompaction" : "accepted"];
+    // Claude's local built-ins (/context) answer without a model call and fire no hook
+    return name === "compact" ? ["compact_boundary"] : ["UserPromptExpansion", LOCAL_PROOF];
 }
+export const LOCAL_PROOF = "answered by Claude Code itself";
 // undefined for a prompt: there is no built-in command to confirm
-export const isConfirmed = (provider: string, name: string, route: CommandRoute, proof?: string): boolean | undefined => (route === "prompt" ? undefined : !!proof && proof === expectedProof(provider, name, route));
+export const isConfirmed = (provider: string, name: string, route: CommandRoute, proof?: string): boolean | undefined => (route === "prompt" ? undefined : !!proof && expectedProofs(provider, name, route).includes(proof));
 
 // Reviews and plans change no files; --fix and --comment ask for changes, so a review with them runs in the session's mode
 export const readOnlyCommand = (name: string, args: string) => name === "plan" || (name === "code-review" && !/(^|\s)--(fix|comment)(\s|$)/.test(args));

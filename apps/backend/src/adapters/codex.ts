@@ -13,7 +13,7 @@ import type { ModelOption, SkillInfo, Usage } from "commons/types";
 import { codexPluginOverride, ensureCodexCopy } from "../services/marketplace/plugins/codexCopy";
 import { getApiKey } from "../services/settings/settings";
 import { isInside, realPath } from "./policy";
-import { killTree, runServer, withContext } from "./codexServer";
+import { carriesContext, killTree, runServer, withContext } from "./codexServer";
 import { replyText } from "./reply";
 import { errorKind } from "../lib/errors";
 import type { AgentAdapter, RunContext, RunIntegration, RunResult } from "./types";
@@ -573,7 +573,8 @@ export const codexAdapter: AgentAdapter = {
                     onItem,
                     onWarning: (w) => warnings.push(w),
                 });
-                if (out.kind === "stopped") return { type: "stopped", message: "" };
+                // A stopped review or compact had no place for the context either
+                if (out.kind === "stopped") return { type: "stopped", message: "", ...(!carriesContext(ctx.command) && { delivered: false }) };
                 if (out.kind === "failed") return { type: "error", message: failure ?? out.message };
                 if (out.kind === "unsupported") {
                     console.warn(`Codex's own /${ctx.command.name} isn't available: ${out.reason}`);
@@ -583,7 +584,7 @@ export const codexAdapter: AgentAdapter = {
                 if (serverUsage) usage = { input_tokens: serverUsage.input, cached_input_tokens: serverUsage.cachedInput, cache_write_input_tokens: serverUsage.cacheWrite, output_tokens: serverUsage.output, reasoning_output_tokens: serverUsage.reasoningOutput };
                 if (failure) return { type: "error", message: failure };
                 // Stop pressed while the server ended: nothing more runs
-                if (ctx.signal.aborted) return { type: "stopped", message: "" };
+                if (ctx.signal.aborted) return { type: "stopped", message: "", ...(!carriesContext(ctx.command) && { delivered: false }) };
             }
             ctx.signal.addEventListener("abort", onAbort, { once: true });
             const text = fallback ? ctx.command!.fallback : ctx.prompt;

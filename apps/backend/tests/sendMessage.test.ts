@@ -5,9 +5,8 @@ import mongoose from "mongoose";
 
 // The whole send flow with a stand-in for each agent's run: what the agent is given, and what is recorded
 const sandbox = mkdtempSync("/tmp/ar-send-"); // unsafeWorkspace accepts /tmp, not macOS's per-user temp folder
-process.env.AGENTICROUTER_ROOT = join(sandbox, "app");
 const { SessionModel, WorkspaceModel } = await import("db/client");
-const { ROOT } = await import("../src/lib/paths"); // the env above only counts if no other test file loaded it first
+const { ROOT } = await import("../src/lib/paths");
 const { sendMessage } = await import("../src/services/runs/sendMessage");
 const { claudeAdapter } = await import("../src/adapters/claude");
 const { codexAdapter } = await import("../src/adapters/codex");

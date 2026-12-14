@@ -152,6 +152,19 @@ test("a process that keeps the pipes open can't hold the run", async () => {
     process.kill(pid, "SIGKILL"); // it got away from us on purpose
 });
 
+test("a crash while a process that got away holds the pipes still ends the run", async () => {
+    const started = Date.now();
+    const r = await run("pipescrash", review);
+    expect(r.outcome).toMatchObject({ kind: "failed" });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    process.kill(Number(await readFile(join(dir, "pid"), "utf8")), "SIGKILL");
+}, 20_000);
+
+test("tokens: what a resume replays before our turn doesn't count", async () => {
+    const r = await run("replay", review);
+    expect(r.outcome).toMatchObject({ usage: { input: 70, output: 7 } });
+});
+
 test("an item that fails the run (a write outside the project) ends it at once", async () => {
     const r = await run("", review, { failed: () => "wrote outside" });
     expect(r.outcome).toEqual({ kind: "failed", message: "wrote outside" });

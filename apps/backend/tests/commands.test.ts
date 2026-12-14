@@ -2,17 +2,18 @@ import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AddMessageSchema, continuable, isConfirmed, parseSlash, readOnlyCommand, resolveCommand, type Task } from "commons/types";
+import { AddMessageSchema, LOCAL_PROOF, continuable, isConfirmed, parseCommand, parseSlash, readOnlyCommand, resolveCommand, type Task } from "commons/types";
 import { createPolicy } from "../src/adapters/policy";
 import { gitRunsPrograms, isGitRead } from "../src/adapters/gitRead";
-import { claudeAdapter, commandInfo } from "../src/adapters/claude";
+import { claudeAdapter, commandInfo, localOutput, noTextReply } from "../src/adapters/claude";
+import { carriesContext } from "../src/adapters/codexServer";
 
-const claude = { id: "claude", map: claudeAdapter.commands, live: [{ name: "deploy" }, { name: "simplify" }, { name: "context", aliases: ["ctx"] }] };
+const claude = { id: "claude", map: claudeAdapter.commands, live: [{ name: "deploy" }, { name: "simplify" }, { name: "context", aliases: ["ctx"], builtin: true }] };
 const codex = { id: "codex", map: {}, live: [{ name: "skill-a" }] };
 
 test("resolveCommand: command, mode, prompt, refused, unknown", () => {
     expect(resolveCommand(claude, "code-review", "auth")).toMatchObject({ route: "command", send: "/code-review auth" });
-    expect(resolveCommand(claude, "compact", "")).toMatchObject({ route: "command", send: "/compact" });
+    expect(resolveCommand(claude, "compact", "")).toMatchObject({ route: "refused" }); // the app's own: a typed one takes its flow before this
     expect(resolveCommand(claude, "plan", "add median")).toMatchObject({ route: "mode", send: "add median" }); // the task as typed
     expect(resolveCommand(claude, "deploy", "now")).toMatchObject({ route: "command", send: "/deploy now" }); // the live list
     expect(resolveCommand(claude, "security-review", "")).toMatchObject({ route: "prompt" }); // not listed: the central text
@@ -30,7 +31,14 @@ test("resolveCommand: command, mode, prompt, refused, unknown", () => {
     for (const n of ["constructor", "__proto__", "toString", "hasOwnProperty"]) expect(resolveCommand(claude, n, "")).toSatisfy((r: any) => r === null || r.route === "refused");
     for (const n of ["settings", "new", "allowed-tools", "Settings"]) expect(resolveCommand(claude, n, "")).toMatchObject({ route: "refused" });
     expect(resolveCommand({ ...claude, live: [{ name: "config", aliases: ["prefs"] }] }, "prefs", "")).toMatchObject({ route: "refused" }); // an alias of a refused command
-    expect(resolveCommand(claude, "plan", "/etc/hosts is odd")!.send.startsWith("/")).toBe(false);
+    // F: an exact name before an alias; G: the app's own commands are the app's; H: a task that starts with "/"
+    const both = { ...claude, live: [{ name: "alpha", aliases: ["beta"] }, { name: "beta" }] };
+    expect(resolveCommand(both, "beta", "")).toMatchObject({ name: "beta" });
+    for (const n of ["undo", "Undo", "STOP", "redo", "switch", "memory", "continue", "status"]) expect(resolveCommand(claude, n, "")).toMatchObject({ route: "refused", hint: expect.stringContaining("app's own") });
+    expect(resolveCommand({ ...claude, live: [{ name: "foo", aliases: ["undo"] }] }, "undo", "")).toMatchObject({ route: "refused", name: "undo" });
+    expect(resolveCommand({ ...claude, live: [{ name: "undo" }] }, "undo", "")).toMatchObject({ route: "refused" });
+    expect(resolveCommand(claude, "plan", "/etc/hosts is odd")).toMatchObject({ route: "refused", hint: expect.stringContaining("Describe the task in words") });
+    expect(resolveCommand(claude, "context", "")).toMatchObject({ builtin: true, route: "command" });
     // known on another provider: its description and the user's text
     expect(resolveCommand({ ...codex, others: [{ name: "deploy", description: "Ship it" }] }, "deploy", "now")).toMatchObject({ route: "prompt", send: "Ship it\n\nnow" });
 });
@@ -124,4 +132,63 @@ test("Claude's own commands keep their mark, hint and aliases; skills stay plain
     expect(commandInfo({ name: "context", description: "d", argumentHint: "", aliases: [], builtin: true })).toEqual({ name: "context", description: "d", builtin: true });
     expect(commandInfo({ name: "usage", description: "d", argumentHint: "<x>", aliases: ["cost"], builtin: true })).toEqual({ name: "usage", description: "d", builtin: true, argumentHint: "<x>", aliases: ["cost"] });
     expect(commandInfo({ name: "my-skill", description: "d", argumentHint: "" })).toEqual({ name: "my-skill", description: "d" }); // a skill: the picker shows it
+});
+
+test("A: overlapping calls don't share what one of them is", async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "planhome-")));
+    const plans = join(home, "plans");
+    await mkdir(plans);
+    const check = createPolicy({ root: ROOT, readOnlyRoots: [], writableRoots: [], mode: "plan", trustedServers: new Set(), planDir: plans, ask: async () => false });
+    const edit = (path: string) => check({ name: "Write", kind: "edit", paths: [path] }, new AbortController().signal);
+    for (let i = 0; i < 20; i++) {
+        // the project's file is asked while a plan file is being checked, in both orders
+        const [a, b] = await Promise.all(i % 2 ? [edit(join(plans, "p.md")), edit(join(ROOT, "src.ts"))] : [edit(join(ROOT, "src.ts")), edit(join(plans, "p.md"))]);
+        expect([a!.decision, b!.decision].sort()).toEqual(["allow", "deny"]);
+        expect((i % 2 ? b : a)!.decision).toBe("deny");
+    }
+    await rm(home, { recursive: true, force: true });
+});
+
+test("E: nested repositories, other programs and a failing check ask; nothing is cached", async () => {
+    const repo = await realpath(await mkdtemp(join(tmpdir(), "gitnest-")));
+    const git = (...a: string[]) => Bun.$`git -c user.name=t -c user.email=t@t -C ${repo} ${a}`.quiet();
+    await git("init", "-q");
+    await mkdir(join(repo, "inner", "deep"), { recursive: true });
+    await Bun.write(join(repo, "a.txt"), "a");
+    expect(await gitRunsPrograms(repo, [join(repo, "a.txt")])).toBe(false);
+    expect(await gitRunsPrograms(repo, [join(repo, "inner", "deep")])).toBe(false);
+    await mkdir(join(repo, "inner", ".git")); // a directory with a .git of its own on the path
+    expect(await gitRunsPrograms(repo, [join(repo, "inner", "deep")])).toBe(true);
+    expect(await gitRunsPrograms(repo, [join(repo, "a.txt")])).toBe(false);
+    await rm(join(repo, "inner", ".git"), { recursive: true });
+    for (const [k, v] of [["remote.origin.uploadpack", "x"], ["remote.origin.promisor", "true"], ["extensions.partialclone", "origin"], ["core.worktree", "/x"]]) {
+        await git("config", k!, v!);
+        expect([k, await gitRunsPrograms(repo)]).toEqual([k, true]);
+        await git("config", "--unset-all", k!);
+        expect([k, await gitRunsPrograms(repo)]).toEqual([k, false]); // read again each time
+    }
+    // a gitlink in the index
+    await git("update-index", "--add", "--cacheinfo", "160000,1234567890123456789012345678901234567890,sub");
+    expect(await gitRunsPrograms(repo)).toBe(true);
+    await rm(repo, { recursive: true, force: true });
+    expect(await gitRunsPrograms(repo)).toBe(true); // git can't be asked: ask
+});
+
+test("I and J: a run with no text says why; Claude's own answer is a proof; /Compact is /compact", () => {
+    const local = localOutput("<local-command-stderr>Shell command failed: origin/HEAD</local-command-stderr>");
+    expect(local).toEqual({ stdout: [], stderr: ["Shell command failed: origin/HEAD"] });
+    expect(noTextReply(local)).toEqual({ type: "error", message: "Shell command failed: origin/HEAD" });
+    expect(noTextReply({ stdout: ["Context: 12%"], stderr: [] })).toEqual({ type: "result", message: "Context: 12%" });
+    expect(noTextReply({ stdout: [], stderr: [] })).toMatchObject({ type: "error", message: expect.stringContaining("without any text") });
+    expect(isConfirmed("claude", "context", "command", LOCAL_PROOF)).toBe(true);
+    expect(isConfirmed("claude", "compact", "command", LOCAL_PROOF)).toBe(false);
+    expect(isConfirmed("codex", "context", "command", LOCAL_PROOF)).toBe(false);
+    expect(parseCommand("/Compact")).toEqual({ name: "compact", arg: "" });
+});
+
+test("D: a review and a compact have no place for the context, a plan and a skill do", () => {
+    expect(carriesContext({ name: "code-review", route: "command" })).toBe(false);
+    expect(carriesContext({ name: "compact", route: "command" })).toBe(false);
+    expect(carriesContext({ name: "plan", route: "mode" })).toBe(true);
+    expect(carriesContext({ name: "my-skill", route: "command" })).toBe(true);
 });

@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { isInside, realPath } from "./paths";
 
 // A /code-review reads the project with git. isGitRead says if a Bash command only does that: `git diff|status|log|show|
@@ -22,42 +22,64 @@ const BY_COMMAND: Record<string, (a: string) => boolean> = {
     "ls-files": (a) => ["--cached", "--others", "--modified", "--deleted", "--exclude-standard", "--full-name", "-m", "-o", "-d", "--"].includes(a),
 };
 
-export async function isGitRead(command: string, root: string): Promise<boolean> {
+export const isGitRead = async (command: string, root: string) => (await gitReadPaths(command, root)) !== null;
+
+// null: not only git reads. Else the real paths the command names (for gitRunsPrograms).
+export async function gitReadPaths(command: string, root: string): Promise<string[] | null> {
     let text = command.trim();
     if (text.startsWith("(")) {
-        if (!text.endsWith(")")) return false;
+        if (!text.endsWith(")")) return null;
         text = text.slice(1, -1);
     }
     const realRoot = await realPath(root);
+    const touched: string[] = [];
     for (let part of text.split(/&&|;/)) {
         part = part.trim();
         if (part.endsWith(" || true")) part = part.slice(0, -8);
         const t = part.split(" "); // single spaces only: an empty word, a tab or a newline is no plain argument
         if (t.at(-1) === "2>/dev/null") t.pop();
         if (t[0] === "cd") {
-            if (t.length !== 2 || !WORD.test(t[1]!) || t[1]!.startsWith("~") || (await realPath(resolve(root, t[1]!))) !== realRoot) return false;
+            if (t.length !== 2 || !WORD.test(t[1]!) || t[1]!.startsWith("~") || (await realPath(resolve(root, t[1]!))) !== realRoot) return null;
             continue;
         }
         const options = BY_COMMAND[t[1] ?? ""];
-        if (t[0] !== "git" || !options || !Object.hasOwn(BY_COMMAND, t[1]!)) return false;
+        if (t[0] !== "git" || !options || !Object.hasOwn(BY_COMMAND, t[1]!)) return null;
         for (const a of t.slice(2)) {
             if (a.startsWith("-")) {
-                if (!options(a)) return false;
-            } else if (!REV.test(a) || a.startsWith("~") || !isInside(realRoot, await realPath(resolve(root, a)))) return false; // a revision or a path, and a path stays in the project
+                if (!options(a)) return null;
+            } else {
+                // a revision or a path, and a path stays in the project
+                const real = REV.test(a) && !a.startsWith("~") ? await realPath(resolve(root, a)) : undefined;
+                if (!real || !isInside(realRoot, real)) return null;
+                touched.push(real);
+            }
         }
     }
-    return true;
+    return touched;
 }
 
-// Programs git starts on its own, from the repository's own settings: nothing is allowed without asking if any is set
-const RISKY = /^(?:core\.(?:fsmonitor|hookspath|pager)|diff\.external|diff\..+\.(?:textconv|command)|filter\..+|gpg\..+|pager\..+|alias\..+|include.*)$/i;
-export async function gitRunsPrograms(root: string): Promise<boolean> {
+// Programs git starts on its own, from the repository's own settings: nothing is allowed without asking if any is set,
+// if there is a nested repository (its settings are another's), or if git can't be asked in time. Checked each time.
+const RISKY = /^(?:core\.(?:fsmonitor|hookspath|pager|worktree)|diff\.external|diff\..+\.(?:textconv|command)|filter\..+|gpg\..+|pager\..+|alias\..+|include.*|remote\..+\.(?:uploadpack|receivepack|promisor|partialclonefilter|vcs)|extensions\.partialclone)$/i;
+const git = async (root: string, args: string[]) => {
+    const p = Bun.spawn(["git", ...args], { cwd: root, stdout: "pipe", stderr: "ignore", signal: AbortSignal.timeout(3000) });
+    const out = await new Response(p.stdout).text();
+    if ((await p.exited) !== 0) throw new Error(`git ${args[0]} failed`);
+    return out;
+};
+export async function gitRunsPrograms(root: string, touched: string[] = []): Promise<boolean> {
     try {
         if (await stat(join(root, ".gitmodules")).then(() => true, () => false)) return true;
-        const p = Bun.spawn(["git", "config", "--list", "--show-scope", "--name-only"], { cwd: root, stdout: "pipe", stderr: "ignore", signal: AbortSignal.timeout(3000) });
-        const out = await new Response(p.stdout).text();
-        if ((await p.exited) !== 0) return false; // not a repository: git reads nothing
-        return out.split("\n").some((l) => {
+        const real = await realPath(root);
+        // A directory with a .git of its own on the way from the project to a path the command names
+        for (const path of touched) {
+            const isDir = await stat(path).then((s) => s.isDirectory(), () => false);
+            for (let dir = isDir ? path : dirname(path); dir !== real && isInside(real, dir); dir = dirname(dir)) {
+                if (await stat(join(dir, ".git")).then(() => true, () => false)) return true;
+            }
+        }
+        if ((await git(root, ["ls-files", "--stage"])).split("\n").some((l) => l.startsWith("160000"))) return true; // a gitlink: a nested repository
+        return (await git(root, ["config", "--list", "--show-scope", "--name-only"])).split("\n").some((l) => {
             const [scope, name] = l.split("\t");
             return (scope === "local" || scope === "worktree") && RISKY.test(name ?? "");
         });

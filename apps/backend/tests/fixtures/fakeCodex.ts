@@ -30,6 +30,7 @@ for await (const chunk of process.stdin) {
                 break;
             case "thread/start":
             case "thread/resume":
+                if (scenario === "replay") note("thread/tokenUsage/updated", { turnId: "old", tokenUsage: { total: { inputTokens: 5000, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 500, reasoningOutputTokens: 0, totalTokens: 5000 }, last: { inputTokens: 5000, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 500, reasoningOutputTokens: 0, totalTokens: 5000 }, modelContextWindow: 1000 } });
                 if (scenario === "nothread") {
                     out({ id: m.id, error: { code: -32600, message: "Thread not found: t1" } });
                     break;
@@ -43,6 +44,11 @@ for await (const chunk of process.stdin) {
                 }
                 reply({ turn: { id: "u1" }, reviewThreadId: "t1" });
                 if (scenario === "crash") process.exit(3);
+                if (scenario === "pipescrash") {
+                    Bun.spawn(["sh", "-c", "sleep 300 & echo $! > \"$FAKE_PIDFILE\""], { stdio: ["ignore", "inherit", "inherit"], detached: true } as never);
+                    await Bun.sleep(300);
+                    process.exit(3);
+                }
                 if (scenario === "pipes") {
                     // a process in a session of its own, left behind by a shell that exits: no parent and no group to find it by, and our pipes stay open
                     Bun.spawn(["sh", "-c", "sleep 300 & echo $! > \"$FAKE_PIDFILE\""], { stdio: ["ignore", "inherit", "inherit"], detached: true } as never);
