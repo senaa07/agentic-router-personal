@@ -1,6 +1,6 @@
 import { test, expect, afterEach } from "bun:test";
-import { buildConfig, searchServers, searchPlugins, type RegistryServer } from "./catalog";
-import { toCatalogServer } from "./registryConfig";
+import { buildConfig, searchServers, searchPlugins, type RegistryServer } from "../src/services/marketplace/catalog";
+import { toCatalogServer } from "../src/services/marketplace/registryConfig";
 
 const base = { name: "x/y", version: "1.0.0" };
 const pkg = (p: object): RegistryServer => ({ ...base, packages: [{ transport: { type: "stdio" }, ...p }] }) as RegistryServer;
@@ -289,9 +289,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import mongoose from "mongoose";
 import { IntegrationModel } from "db/client";
-import { accessToken } from "./oauth";
-import { testStdio } from "./serverRun";
-import { cleanMarkdown, codexPluginOverride, fillServer, installPlugin, removePlugin, SKILL_FIELDS, defuse } from "./plugins";
+import { accessToken } from "../src/services/marketplace/oauth";
+import { testStdio } from "../src/services/marketplace/serverRun";
+import { cleanMarkdown, codexPluginOverride, fillServer, installPlugin, removePlugin, SKILL_FIELDS, defuse } from "../src/services/marketplace/plugins";
 
 const sandbox = mkdtempSync(join(tmpdir(), "ar-plugins-"));
 const codexHome = join(sandbox, "codex");
@@ -526,7 +526,7 @@ test("fix round 2: commands/c/SKILL.md, shared skill files, monitors, root SKILL
 
 // ---- Cursor's file ----
 import * as fsp from "node:fs/promises";
-import { plainlySafeUrl, syncCursor } from "./cursorConfig";
+import { plainlySafeUrl, syncCursor } from "../src/services/cursor/cursorConfig";
 
 const cur = async () => {
     const root = await fsp.mkdtemp(join(tmpdir(), "cur-root-"));

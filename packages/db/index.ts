@@ -26,7 +26,7 @@ export const Session = new mongoose.Schema(
         },
         // Each agent's own session/thread id, used to resume its history
         threads: { type: mongoose.Schema.Types.Mixed, default: {} },
-        // One per user message that started a run; see apps/backend/tasks.ts
+        // One per user message that started a run; see apps/backend/src/services/runs/tasks.ts
         tasks: { type: [mongoose.Schema.Types.Mixed], default: [] },
         // Files rolled back or restored by undo/redo since the last run ({ rolledBack, restored }), and the note built from them
         pendingNote: { type: String, required: false },

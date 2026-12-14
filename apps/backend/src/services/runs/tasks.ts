@@ -4,9 +4,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Task, TaskStep, Todo } from "commons/types";
-import { realPath, type RunResult, type Step } from "./adapters";
-import { CURSOR_FILE, diff, ignoredRemovals, openRepo, restore, snapshot } from "./history";
-import { appendStep, dirsFor, ensureMemory, planUndo, readSteps, ROOT, writeCheckpoint, writeSessionFile, type Dirs, type StepLine } from "./store";
+import { realPath, type RunResult, type Step } from "../../adapters/index";
+import { CURSOR_FILE, diff, ignoredRemovals, openRepo, restore, snapshot } from "../history/history";
+import { appendStep, dirsFor, ensureMemory, planUndo, readSteps, writeCheckpoint, writeSessionFile, type Dirs, type StepLine } from "../memory/store";
+import { ROOT } from "../../lib/paths";
 
 export type StoredTask = Task & { base: string }; // base: snapshot before step 1, never sent to the browser
 

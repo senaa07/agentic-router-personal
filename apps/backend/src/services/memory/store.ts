@@ -4,12 +4,12 @@ import { mkdir, appendFile, readdir, lstat, copyFile, writeFile, open, constants
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AgentId, Task, TaskStep } from "commons/types";
-import type { ToolCall } from "./adapters/types"; // type only: types.ts will import from here
+import { ROOT } from "../../lib/paths";
+import type { ToolCall } from "../../adapters/types"; // type only: types.ts will import from here
 
 export type StepLine = TaskStep & { kind: ToolCall["kind"]; output?: string; before?: string; after?: string };
 export type Dirs = { memory: string; session: string; history: string };
 
-export const ROOT = join(import.meta.dir, "../../.AgenticRouter");
 const OUTPUT_CAP = 4000;
 
 export function dirsFor(workspace: { id: string; name: string }, sessionId: string, root = ROOT): Dirs {

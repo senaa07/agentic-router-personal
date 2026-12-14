@@ -10,10 +10,10 @@ import {
     type Usage as CodexUsage,
 } from "@openai/codex-sdk";
 import type { ModelOption, SkillInfo, Usage } from "commons/types";
-import { codexPluginOverride, ensureCodexCopy } from "../plugins";
-import { getApiKey } from "../settings";
+import { codexPluginOverride, ensureCodexCopy } from "../services/marketplace/plugins";
+import { getApiKey } from "../services/settings/settings";
 import { isInside, realPath } from "./policy";
-import { errorKind } from "../shared";
+import { errorKind } from "../lib/errors";
 import type { AgentAdapter, RunIntegration, RunResult } from "./types";
 
 // OpenAI Codex, via @openai/codex-sdk (which drives the bundled `codex exec` CLI).

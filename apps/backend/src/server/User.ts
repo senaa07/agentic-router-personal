@@ -34,8 +34,10 @@ import {
     type ToolUse,
 } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
-import { dropCursor, handleIntegration, resolveIntegrations, resolveRun, skippedNote } from "./integrations";
-import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
+import { dropCursor, handleIntegration, resolveIntegrations, resolveRun, skippedNote } from "../services/marketplace/integrations";
+import { busyWorkspaces, runningSessions } from "../lib/running";
+import { errorKind } from "../lib/errors";
+import { invalid } from "../middleware/validate";
 import {
     createPolicy,
     isInside,
@@ -48,16 +50,17 @@ import {
     type RunIntegration,
     type RunResult,
     type ToolCall,
-} from "./adapters";
+} from "../adapters/index";
 import {
     getSettings,
     PROVIDERS,
     toClientSettings,
     updateSettings,
-} from "./settings";
-import { buildContext, buildHandoff, dirsFor, readMemoryFiles, readSteps, ROOT } from "./store";
-import { DIFF_LIMIT, dropSession, openRepo, snapshot, snapshotDiff, workingDiff } from "./history";
-import { latestChangedTask, listPaths, listSteps, previewUndo, redo, sessionState, startTask, undo, type StoredTask, type TaskRun } from "./tasks";
+} from "../services/settings/settings";
+import { buildContext, buildHandoff, dirsFor, readMemoryFiles, readSteps } from "../services/memory/store";
+import { ROOT } from "../lib/paths";
+import { DIFF_LIMIT, dropSession, openRepo, snapshot, snapshotDiff, workingDiff } from "../services/history/history";
+import { latestChangedTask, listPaths, listSteps, previewUndo, redo, sessionState, startTask, undo, type StoredTask, type TaskRun } from "../services/runs/tasks";
 
 // Skills the session's agent sees in its workspace, including enabled plugins' skills
 async function loadSkills(sessionId: string): Promise<SkillInfo[]> {

@@ -1,13 +1,14 @@
 import { uuid } from "uuidv4";
 import WebSocket from "ws";
 import { pendingRequests, User } from "./User";
-import { cursorStatuses, listIntegrations } from "./integrations";
-import { databaseReady, errorKind } from "./shared";
+import { cursorStatuses, listIntegrations } from "../services/marketplace/integrations";
+import { databaseReady } from "../lib/database";
+import { errorKind } from "../lib/errors";
 import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Message, OutgoingMessageType, Workspace } from "commons/types";
-import { getAdapter, listAgents } from "./adapters";
-import { getSettings, toClientSettings } from "./settings";
-import { clientTasks, type StoredTask } from "./tasks";
+import { getAdapter, listAgents } from "../adapters/index";
+import { getSettings, toClientSettings } from "../services/settings/settings";
+import { clientTasks, type StoredTask } from "../services/runs/tasks";
 
 export class UserManager {
     private users: User[];

@@ -8,7 +8,7 @@ import type {
     ToolUse,
     Usage,
 } from "commons/types";
-import type { StepLine } from "../store"; // type only: store.ts type-imports this file
+import type { StepLine } from "../services/memory/store"; // type only: store.ts type-imports this file
 
 // One interface for every coding agent (Claude, Codex, Cursor...). Everything an agent
 // reports is normalized here, so User.ts and the UI never see an SDK's own event shapes.

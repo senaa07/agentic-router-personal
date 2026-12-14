@@ -2,12 +2,12 @@ import type { IncomingMessage } from "node:http";
 import { WebSocketServer } from "ws";
 import mongoose from "mongoose";
 import { migrate } from "db/client";
-import { UserManager } from "./UserManager";
-import { recoverTasks } from "./tasks";
-import { originAllowed } from "./origin";
-import { syncAllCursor, upgradePlugins } from "./integrations";
-import { clearPluginTemp } from "./plugins";
-import { markDatabaseFailed, markDatabaseReady } from "./shared";
+import { UserManager } from "./src/server/UserManager";
+import { recoverTasks } from "./src/services/runs/tasks";
+import { originAllowed } from "./src/middleware/origin";
+import { syncAllCursor, upgradePlugins } from "./src/services/marketplace/integrations";
+import { clearPluginTemp } from "./src/services/marketplace/plugins";
+import { markDatabaseFailed, markDatabaseReady } from "./src/lib/database";
 
 const processStart = new Date();
 

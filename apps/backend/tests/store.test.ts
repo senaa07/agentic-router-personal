@@ -2,10 +2,10 @@ import { test, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { mkdtemp, mkdir, rm, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openRepo, snapshot, diff } from "./history";
-import { appendStep, readSteps, writeCheckpoint, planUndo, buildHandoff, buildContext, type StepLine } from "./store";
+import { openRepo, snapshot, diff } from "../src/services/history/history";
+import { appendStep, readSteps, writeCheckpoint, planUndo, buildHandoff, buildContext, type StepLine } from "../src/services/memory/store";
 import { continuable, parseCommand, type Task } from "commons/types";
-import { originAllowed } from "./origin";
+import { originAllowed } from "../src/middleware/origin";
 
 let dir: string;
 beforeEach(async () => {

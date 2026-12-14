@@ -17,15 +17,17 @@ import {
     type OutgoingMessageType,
 } from "commons/types";
 import { IntegrationModel, SessionModel, WorkspaceModel } from "db/client";
-import { getAdapter, type RunIntegration } from "./adapters";
+import { getAdapter, type RunIntegration } from "../../adapters/index";
 import { buildConfig, fetchServer, listPlugins, runtimeOf, searchPlugins, searchServers, sourceOf } from "./catalog";
 import { fillServer, installPlugin, placeholders, pluginName, removePlugin, type PluginConfig } from "./plugins";
 import { accessToken, cancelSignIn, hasManualAuth, remoteOf, signInState, signOut, startSignIn, TemporaryAuthError } from "./oauth";
-import { plainlySafeUrl, projectKey, removeStrayCursorDirs, syncCursor } from "./cursorConfig";
+import { plainlySafeUrl, projectKey, removeStrayCursorDirs, syncCursor } from "../cursor/cursorConfig";
 import { quoteArg, show } from "./registryConfig";
-import { mask } from "./mask";
+import { mask } from "../../lib/mask";
 import { neutralFolder, pinned, testStdio, type TestResult } from "./serverRun";
-import { busyWorkspaces, errorKind, invalid, runningSessions } from "./shared";
+import { busyWorkspaces, runningSessions } from "../../lib/running";
+import { errorKind } from "../../lib/errors";
+import { invalid } from "../../middleware/validate";
 
 type IntegrationDoc = {
     _id: unknown;

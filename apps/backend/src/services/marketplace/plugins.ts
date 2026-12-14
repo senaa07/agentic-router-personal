@@ -5,7 +5,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { integrationName, type IntegrationConfig, type PluginServer } from "commons/types";
 import type { CatalogPlugin } from "./catalog";
 import { assertNamesFree } from "./integrations";
-import { ROOT } from "./store";
+import {  } from "../memory/store";
+import { ROOT } from "../../lib/paths";
 
 export type PluginConfig = Extract<IntegrationConfig, { kind: "plugin" }>;
 

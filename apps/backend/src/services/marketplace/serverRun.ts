@@ -8,9 +8,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ReadBuffer } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { IntegrationConfig } from "commons/types";
-import type { RunIntegration } from "./adapters";
-import { mask } from "./mask";
-import { ROOT } from "./store";
+import type { RunIntegration } from "../../adapters/index";
+import { mask } from "../../lib/mask";
+import {  } from "../memory/store";
+import { ROOT } from "../../lib/paths";
 
 // npx reads package.json, .npmrc and node_modules of the folder it starts in, so a project could break a catalogue
 // server (devEngines, a bad .npmrc) or swap its package for another. --prefix points it at an empty folder of the

@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, rename, symlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openRepo, snapshot, diff, restore, ignoredRemovals, workingDiff, type Repo } from "./history";
+import { openRepo, snapshot, diff, restore, ignoredRemovals, workingDiff, type Repo } from "../src/services/history/history";
 
 let root: string, project: string, dir: string, repo: Repo;
 const sessionId = "s1";

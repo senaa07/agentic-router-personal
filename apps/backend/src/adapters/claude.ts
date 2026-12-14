@@ -11,8 +11,8 @@ import {
     type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ModelOption, Todo, Usage } from "commons/types";
-import { getApiKey } from "../settings";
-import { errorKind } from "../shared";
+import { getApiKey } from "../services/settings/settings";
+import { errorKind } from "../lib/errors";
 import type {
     AgentAdapter,
     RunIntegration,

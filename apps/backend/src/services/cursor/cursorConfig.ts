@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, link, lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import type { RunIntegration } from "./adapters";
-import { ROOT } from "./store";
+import type { RunIntegration } from "../../adapters/index";
+import {  } from "../memory/store";
+import { ROOT } from "../../lib/paths";
 
 // Writes a project's switched-on MCP servers to <project>/.cursor/mcp.json for the Cursor editor.
 // Nothing secret goes in that file: stdio env values go to a mode-600 env file next to the app's data,
