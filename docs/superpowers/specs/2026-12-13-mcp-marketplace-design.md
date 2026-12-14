@@ -82,9 +82,12 @@ One sign-in serves Claude and Codex. `@modelcontextprotocol/sdk` `auth()` does d
 
 Turning an MCP server on writes it to `<project>/.cursor/mcp.json`; turning it off or uninstalling removes it. Plugins' MCP servers are included; skills and commands aren't.
 
-- Only entries the app wrote are changed (names in `Workspace.cursorServers`). An entry with the same name that the user made is left alone and reported. Other content stays.
-- A file that isn't valid JSON, or a symlink, is never touched; the problem is reported.
-- No keys in the file. stdio: `envFile` points to `.AgenticRouter/cursor/<workspace id>/<name>.env` (mode 600). Header values: `${env:NAME}`, and the screen names the variable to set. `secretArgs`: not written, and reported. OAuth servers: only the URL, since Cursor signs in itself.
+- **stdio: a launcher.** The entry holds only `command`, the path of a script `<name>.sh` (mode 700) that starts the server with its arguments, and `envFile` (`<name>.env`, mode 600) if it has env values. So no argument and no value is ever in the file, `secretArgs` or not. Not on Windows; a value a dotenv file can't hold safely is reported and the server isn't written.
+- **One folder per real project path:** `.AgenticRouter/cursor/<first 16 hex digits of the path's SHA-256>/` holds the launchers, the env files and `state.json` (hashes of the entries the app wrote, and the project paths). Projects on the same folder share one Cursor file, so they are written together: an entry stays while any of them has the server on.
+- **Remote: `${env:NAME}` unless it is known to be harmless.** Header values are always `${env:AGENTICROUTER_<SERVER>_<WHAT>_<HASH>}`, and the screen names the variable to set. The address is written as it is only if it came from the registry with nothing typed into it, or is plainly safe (https or local, no user, query or fragment, only path parts like `mcp`, `sse`, `api`, `v1`); otherwise it is a variable too. OAuth servers: only the address, since Cursor signs in itself. A value with `${` in it isn't written, and is reported.
+- **Whose entry is it:** with a record for this project, it is the app's only if it is exactly what the app wrote; an entry the user changed is theirs from then on. Without a record, it is the app's if it is the app's launcher form with no other field (and has `envFile` where one is expected), or if another project's record holds it and that project is gone from its path (it was moved). Any other entry of the same name is the user's: left alone and reported.
+- The file is changed by splicing, so every other byte stays. A file that isn't valid JSON, or a symlink, is never touched; the problem is reported.
+- `.cursor/mcp.json` is left out of undo snapshots: undo and redo neither delete nor restore it.
 - A Cursor problem never blocks Claude or Codex.
 
 ## 10. Files
