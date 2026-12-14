@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import {
     query,
@@ -271,6 +272,8 @@ export const claudeAdapter: AgentAdapter = {
     },
     // The rest of the commands Claude lists (skills, plugin commands) are run as typed
     commands: { "code-review": "command", compact: "command", plan: "mode" },
+    // Its plan mode writes the plan here; a plansDirectory outside the project is ignored
+    planDir: join(homedir(), ".claude", "plans"),
     skillDir: (cwd, name) => join(cwd, ".claude", "skills", name),
 
     // The SDK ships its own CLI binary, so there's nothing to install
@@ -445,6 +448,8 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                 // permission flow, so Edit/Write/Bash must not be, or they'd never ask
                 allowedTools: ["Read", "Glob", "Grep"],
                 resume: ctx.resume,
+                // ExitPlanMode is offered only with this. The hook above decides first; what still reaches it is refused, as in a run without it
+                canUseTool: async () => ({ behavior: "deny" as const, message: "Nothing here is approved without the user." }),
                 model: ctx.model,
                 maxTurns: ctx.limits.maxTurns,
                 maxBudgetUsd: ctx.limits.maxBudgetUsd,

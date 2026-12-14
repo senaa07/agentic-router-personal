@@ -103,6 +103,7 @@ export interface AgentAdapter {
     };
     // Commands the provider runs itself, and how: a command (its own, or a call the adapter makes) or a mode
     commands: Record<string, "command" | "mode">;
+    planDir?: string; // where the agent writes its plan; plan mode may read and write .md files directly in it
     // Where "New skill" writes <name>'s SKILL.md, so this agent picks it up
     skillDir(cwd: string, name: string): string;
     available(): Promise<Availability>;

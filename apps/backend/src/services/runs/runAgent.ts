@@ -19,6 +19,7 @@ export async function runPolicy(adapter: AgentAdapter, run: TaskRun, a: { cwd: s
             // When AgenticRouter itself is the workspace, its history and checkpoints are inside it; rules/ and the memory stay writable
             protectedRoots: isInside(root, await realPath(ROOT)) ? [await realPath(ROOT)] : [],
             mode: a.mode,
+            planDir: adapter.planDir,
             onPlan: a.onPlan,
             review: a.review,
             trustedServers: new Set(a.integrations.filter((i) => i.trusted).map((i) => i.name)),
