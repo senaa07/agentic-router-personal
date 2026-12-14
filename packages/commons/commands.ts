@@ -65,9 +65,9 @@ const THEME = "Terminal looks aren't used here.";
 const APP = "Pick it in the app's own controls.";
 export const NOT_HERE: Record<string, Record<string, string>> = {
     claude: Object.fromEntries([
-        ...hints(TERMINAL, "access add-dir agents artifacts autofix-pr background bug cd changelog chrome copy desktop doctor exit export feedback help ide keybindings list-agents mobile passes powerup privacy-settings radio rate-limit-options release-notes remote-control remote-env restart rewind run run-skill-generator sandbox scroll-speed setup-bedrock setup-vertex statusline stickers subtask tags tasks team-onboarding teleport terminal-setup tui upgrade voice web-setup workflows"),
+        ...hints(TERMINAL, "access add-dir agents artifacts autofix-pr background bug cd changelog chrome copy desktop exit export feedback help ide keybindings mobile passes powerup privacy-settings radio rate-limit-options release-notes remote-control remote-env restart rewind sandbox scroll-speed setup-bedrock setup-vertex statusline stickers subtask tags tasks teleport terminal-setup tui upgrade voice web-setup workflows"),
         ...hints(THEME, "theme"),
-        ...hints(SETUP, "install-github-app install-slack-app design-login design-sync design plugin"),
+        ...hints(SETUP, "install-github-app install-slack-app design-login plugin"),
         ...hints("Claude Code doesn't offer it outside its terminal.", "advisor autocompact color output-style fast focus reload-skills extra-usage usage-credits design-consent design-revoke"),
         ...hints("Only Codex has it.", "ps apps memories"),
         ...hints("The project's skills are listed after / in the menu.", "skills"),
@@ -106,7 +106,7 @@ export function parseSlash(text: string): { name: string; arg: string } | null {
 }
 
 // Claude's documented commands and bundled skills that it runs itself; one it doesn't list right now is refused, not sent as text
-export const CLAUDE_OWN = "batch claude-api context dataviz debug deep-research fewer-permission-prompts goal insights loop schedule security-review side simplify skill-doctor ship steward ultrareview update-config usage verify".split(" ");
+export const CLAUDE_OWN = "batch claude-api context dataviz debug deep-research design design-sync doctor fewer-permission-prompts goal insights list-agents loop run run-skill-generator schedule security-review side simplify skill-doctor ship steward team-onboarding ultrareview update-config usage verify".split(" ");
 
 export type CommandRoute = "command" | "mode" | "prompt" | "refused";
 export type ProviderCommands = {
@@ -129,7 +129,8 @@ export function resolveCommand(p: ProviderCommands, typed: string, args: string)
     const refuse = (name: string, why: string): Resolved => ({ name, args, route: "refused", send: "", hint: why.startsWith("Describe") ? why : `/${name} isn't run here. ${why}` });
     // The app's own commands are the app's, whatever a provider calls its commands or their aliases
     if (APP_COMMANDS.includes(lower)) return refuse(lower, `Use the app's own /${lower} from the message box.`);
-    const entry = p.live.find((c) => c.name.toLowerCase() === lower) ?? p.live.find((c) => c.aliases?.some((a) => a.toLowerCase() === lower));
+    const named = p.live.filter((c) => c.name.toLowerCase() === lower);
+    const entry = named.find((c) => !c.builtin) ?? named[0] ?? p.live.find((c) => c.aliases?.some((a) => a.toLowerCase() === lower));
     const name = entry?.name ?? lower;
     const key = name.toLowerCase();
     if (APP_COMMANDS.includes(key)) return refuse(lower, `Use the app's own /${key} from the message box.`);

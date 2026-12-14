@@ -204,6 +204,17 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         const part = (k: string) => Math.max(0, (z.total?.[k] ?? 0) - ((a.total?.[k] ?? 0) - (a.last?.[k] ?? 0)));
         return { input: part("inputTokens"), cachedInput: part("cachedInputTokens"), cacheWrite: part("cacheWriteInputTokens"), output: part("outputTokens"), reasoningOutput: part("reasoningOutputTokens") };
     };
+    // Pauses an active goal and says how it stands. A thread without one has nothing to leave running; throws when that can't be told
+    const settleGoal = async (id: string): Promise<string> => {
+        const g = await call("thread/goal/get", { threadId: id }).then((r) => r.goal, (e) => {
+            if (e instanceof RpcError && (missing(e) || /disabled|not enabled/i.test(e.message))) return null; // goals are off: none can run
+            throw e;
+        });
+        if (!g) return "There is no goal.";
+        if (g.status !== "active") return GOAL_END[g.status] ?? `The goal is ${g.status}.`;
+        await call("thread/goal/set", { threadId: id, status: "paused" });
+        return GOAL_END.paused!;
+    };
     const proofOf = (): string | undefined => {
         const { name, route } = o.command;
         if (route === "mode") return seen.plan ? "plan item" : undefined;
@@ -220,7 +231,8 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         if (m.method === "thread/goal/updated" && goalLive) {
             seen.goal = true;
             goal = p.goal?.status;
-            if (goalMode && !turnOpen && goal !== "active") finish({ kind: "done", proof: proofOf(), text: GOAL_END[goal ?? ""], carried: false, usage: usageShare() });
+            // After the items still in the queue; with a turn open, that turn's end finishes
+            if (goalMode && goal !== "active") queue.then(() => turnOpen || finish({ kind: "done", proof: proofOf(), text: GOAL_END[goal ?? ""], carried: false, usage: usageShare() }));
         }
         if (m.method === "thread/tokenUsage/updated" && p.tokenUsage && counting) usage = { first: usage.first ?? p.tokenUsage, last: p.tokenUsage };
         if (m.method === "item/started" || m.method === "item/completed") {
@@ -247,8 +259,9 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
             turnOpen = false; // when the message arrives, as turn/started is: the queued work below may run after the next turn began
             queue.then(() => {
                 const turn = p.turn ?? {};
+                if (goalMode && turnOpen && turn.status === "completed") return; // the goal's next turn already runs: its end counts
                 // A goal goes on by itself: the next turn is awaited, for a while
-                if (turn.status === "completed" && goalMode && goal === "active") turnOpen || (idle = setTimeout(() => finish({ kind: "failed", message: "The goal is stuck: no new turn started in time. It was paused." }), o.goalIdleMs ?? GOAL_IDLE_MS));
+                if (turn.status === "completed" && goalMode && goal === "active") (idle = setTimeout(() => finish({ kind: "failed", message: "The goal is stuck: no new turn started in time. It was paused." }), o.goalIdleMs ?? GOAL_IDLE_MS));
                 else if (turn.status === "completed") finish({ kind: "done", proof: proofOf(), text: goalMode ? GOAL_END[goal ?? ""] : undefined, carried: carriesContext(o.command), usage: usageShare() });
                 else if (turn.status === "interrupted") finish({ kind: "stopped" });
                 else finish({ kind: "failed", message: turn.error?.message ?? lastError ?? "Codex's turn failed." });
@@ -333,7 +346,7 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
             return answer(g ? `Goal: ${g.objective}\nStatus: ${g.status}${GOAL_END[g.status] ? `. ${GOAL_END[g.status]}` : ""}` : "There is no goal.");
         }
         if (goalMode && act === "clear") return call("thread/goal/clear", { threadId: id }).then(async () => (await o.onGoal?.(false), answer("The goal is cleared.")));
-        if (goalMode && act === "pause") return call("thread/goal/set", { threadId: id, status: "paused" }).then(async () => (await o.onGoal?.(false), answer("The goal is paused.")));
+        if (goalMode && act === "pause") return settleGoal(id).then(async (was) => (await o.onGoal?.(false), answer(was)));
         // A new objective, or resume: the server starts the turns by itself; they are followed until the goal leaves "active"
         if (goalMode) {
             await o.onGoal?.(true); // kept before the goal can run, so a crash still leaves a mark to pause by
@@ -371,7 +384,7 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         o.signal.removeEventListener("abort", onAbort);
         // A goal left active would start working by itself on a later resume: paused first, bounded, before the server is killed
         if (goalArmed && threadId && (!goal || goal === "active")) {
-            const paused = await within(call("thread/goal/set", { threadId, status: "paused" }).then(() => true, () => false), 2000);
+            const paused = await within(call("thread/goal/set", { threadId, status: "paused" }).catch(() => settleGoal(threadId!)).then(() => true, () => false), 2000); // refused: there may be no goal at all
             if (paused === true) await Promise.resolve(o.onGoal?.(false)).catch((e) => console.error(`Couldn't clear the goal's mark: ${e instanceof Error ? e.message : String(e)}`));
         } else if (goalArmed) await Promise.resolve(o.onGoal?.(false)).catch(() => {}); // it ended on its own: nothing to pause
         for (const w of waiting.values()) w.fail(new Error("closed"));

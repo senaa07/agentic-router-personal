@@ -242,3 +242,15 @@ test("goal: a paused status replayed after the resume doesn't end the run; a tur
     expect((await run("goalreplay", goal())).outcome).toMatchObject({ kind: "done", text: "The goal is complete." });
     expect((await run("goalquick", goal(), { goalIdleMs: 300 })).outcome).toMatchObject({ kind: "done", text: "The goal is complete." });
 });
+
+test("a goal Codex refuses leaves no mark, so the session isn't locked; pausing without an active goal is fine", async () => {
+    const marks: boolean[] = [];
+    const onGoal = (open: boolean) => void marks.push(open);
+    const refused = await run("nogoal", goal("resume"), { onGoal });
+    expect(refused.outcome).toMatchObject({ kind: "failed", message: expect.stringContaining("no goal exists") });
+    expect(marks).toEqual([true, false]);
+    expect((await run("nogoal", goal("pause"), { onGoal })).outcome).toMatchObject({ kind: "done", text: "There is no goal." });
+    const done = await run("goaldone", goal("pause"), { onGoal });
+    expect(done.outcome).toMatchObject({ kind: "done", text: "The goal is complete." });
+    expect(pausedAfter(done.sent)).toBe(false); // a finished goal isn't turned into a paused one
+});

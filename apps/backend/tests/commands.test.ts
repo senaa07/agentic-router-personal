@@ -238,6 +238,13 @@ test("every documented command of either provider is run, answered by the app or
     expect(resolveCommand({ ...CODEX_ADAPTER, live: [{ name: "review" }] }, "review", "")).toMatchObject({ name: "review" });
     // Claude's listed-but-useless ones are hidden from the menu by their hint
     for (const n of ["focus", "color", "agents", "advisor"]) expect(resolveCommand(claude, n, "")).toMatchObject({ route: "refused" });
+    // what Claude lists and runs is never blocked; without it there is a hint
+    for (const n of ["run", "doctor", "design", "team-onboarding"]) {
+        expect(resolveCommand({ ...claude, live: [{ name: n, builtin: true }] }, n, "")).toMatchObject({ route: "command" });
+        expect(resolveCommand(claude, n, "")).toMatchObject({ route: "refused" });
+    }
+    // the user's own skill comes before the built-in prompt of the same name
+    expect(resolveCommand({ ...CODEX_ADAPTER, live: [{ name: "recap", builtin: true, prompt: true }, { name: "recap" }] }, "recap", "")).toMatchObject({ route: "command" });
     expect(parseCommand("/branch")).toEqual({ name: "fork", arg: "" });
 });
 

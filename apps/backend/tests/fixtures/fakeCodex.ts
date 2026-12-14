@@ -88,7 +88,14 @@ for await (const chunk of process.stdin) {
             case "thread/fork":
                 reply({ thread: { id: "t2" } });
                 break;
+            case "thread/goal/get":
+                reply({ goal: scenario === "nogoal" ? null : { threadId: "t1", objective: "x", status: scenario === "goaldone" ? "complete" : "active" } });
+                break;
             case "thread/goal/set": {
+                if (scenario === "nogoal") {
+                    out({ id: m.id, error: { code: -32600, message: "cannot update goal for thread t1: no goal exists" } });
+                    break;
+                }
                 const goal = (status: string) => ({ threadId: "t1", objective: m.params.objective ?? "x", status });
                 if (m.params.status === "paused") {
                     reply({ goal: goal("paused") });

@@ -18,7 +18,8 @@ Type `/` in the message box. "App" = AgenticRouter runs it, the same for every p
 | skills, hooks, plugin | Hint | skills are in the `/` menu; hooks and plugins are not changed here |
 | advisor, autocompact, color, output-style, fast, focus, reload-skills, extra-usage, usage-credits, design-consent, design-revoke | Hint | listed by Claude but they do nothing in a run per message |
 | theme | Hint | terminal looks aren't used |
-| the rest of the documented list (access, add-dir, agents, doctor, export, help, ide, voice, ...) | Hint | only works in Claude Code's own terminal |
+| the rest of the documented list (access, add-dir, agents, export, help, ide, voice, ...) | Hint | only works in Claude Code's own terminal |
+| doctor, run, design, design-sync, team-onboarding, list-agents, batch, loop, debug, ... | Provider | when Claude lists them; otherwise a hint |
 
 Claude Code doesn't list some documented commands (/schedule, /batch, ...) every time: then the app says so, it never sends them as text. A name that is a skill of yours is yours, even if a provider command has the same name (`/branch` too). `/side` takes words, not a command.
 
@@ -41,3 +42,5 @@ A reply that is only "/x isn't available ..." counts as an error, never as confi
 | fast | Hint | pick it in the app's own controls |
 | vim, theme | Hint | terminal looks aren't used |
 | ide, keymap, agents, archive, delete, copy, exit, approve, feedback, mention, presets, voice, export, cd, worktree, ... | Hint | only works in Codex's own terminal |
+
+A skill of your own with the same name as a hinted command still runs. Names the app runs through the provider itself (`usage`, `goal`, `side`, and on Codex `skills`, `hooks`, `plugins`, `apps`, `memories`, `ps`) come before a skill of that name.
