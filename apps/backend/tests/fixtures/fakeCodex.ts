@@ -5,10 +5,11 @@ import { appendFileSync, writeFileSync } from "node:fs";
 const scenario = process.env.FAKE_SCENARIO ?? "";
 const log = (m: unknown) => process.env.FAKE_LOG && appendFileSync(process.env.FAKE_LOG, JSON.stringify(m) + "\n");
 const out = (m: object) => process.stdout.write(JSON.stringify(m) + "\n");
-const note = (method: string, params: object) => out({ method, params });
+const note = (method: string, params: object, threadId = "t1") => out({ method, params: { threadId, ...params } });
 const item = (type: string, extra: object = {}) => ({ id: type + "1", type, ...extra });
 const done = (status = "completed") => note("turn/completed", { threadId: "t1", turn: { id: "u1", status, items: [], error: status === "failed" ? { message: "the model failed" } : null } });
 
+log({ argv: process.argv.slice(2) });
 if (scenario === "nostart") process.exit(1);
 if (scenario === "garbage") out({ id: 1, result: {} }), process.stdout.write("this is not json\n");
 
@@ -21,11 +22,18 @@ for await (const chunk of process.stdin) {
         if (m.id === undefined) continue;
         const reply = (result: object = {}) => out({ id: m.id, result });
         switch (m.method) {
+            case "account/login/start":
+                reply({ type: "apiKey" });
+                break;
             case "initialize":
                 reply({ userAgent: "fake" });
                 break;
             case "thread/start":
             case "thread/resume":
+                if (scenario === "nothread") {
+                    out({ id: m.id, error: { code: -32600, message: "Thread not found: t1" } });
+                    break;
+                }
                 reply({ thread: { id: "t1" }, model: "fake-model" });
                 break;
             case "review/start":
@@ -35,6 +43,18 @@ for await (const chunk of process.stdin) {
                 }
                 reply({ turn: { id: "u1" }, reviewThreadId: "t1" });
                 if (scenario === "crash") process.exit(3);
+                if (scenario === "pipes") {
+                    // a process in a session of its own, left behind by a shell that exits: no parent and no group to find it by, and our pipes stay open
+                    Bun.spawn(["sh", "-c", "sleep 300 & echo $! > \"$FAKE_PIDFILE\""], { stdio: ["ignore", "inherit", "inherit"], detached: true } as never);
+                    await Bun.sleep(300);
+                }
+                if (scenario === "foreign") {
+                    note("turn/completed", { turn: { id: "x", status: "failed", items: [], error: { message: "someone else's turn" } } }, "other");
+                    note("item/completed", { item: item("agentMessage", { text: "someone else's text" }) }, "other");
+                }
+                const usage = (total: number, last: number) => ({ total: { inputTokens: total, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: total / 10, reasoningOutputTokens: 0, totalTokens: total }, last: { inputTokens: last, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: last / 10, reasoningOutputTokens: 0, totalTokens: last }, modelContextWindow: 1000 });
+                note("thread/tokenUsage/updated", { turnId: "u1", tokenUsage: usage(100, 40) });
+                note("thread/tokenUsage/updated", { turnId: "u1", tokenUsage: usage(130, 30) });
                 if (scenario === "hang") {
                     // a child that must not outlive the server
                     const child = Bun.spawn(["sleep", "300"]);

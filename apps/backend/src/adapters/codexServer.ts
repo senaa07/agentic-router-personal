@@ -61,11 +61,18 @@ export function toSdkItem(item: Raw): ThreadItem | undefined {
 }
 
 // /code-review's text: nothing = the uncommitted changes; "base <branch>" and "commit <sha>"; else the text is the instruction
-export function reviewTarget(args: string) {
+// `extra` (what the user added when continuing) can't ride on those targets, so then the instruction says what to review
+export function reviewTarget(args: string, extra = "") {
     const base = /^base\s+(\S+)$/.exec(args);
     const commit = /^commit\s+(\S+)$/.exec(args);
-    return base ? { type: "baseBranch", branch: base[1] } : commit ? { type: "commit", sha: commit[1], title: null } : args ? { type: "custom", instructions: args } : { type: "uncommittedChanges" };
+    const target = base ? { type: "baseBranch", branch: base[1] } : commit ? { type: "commit", sha: commit[1], title: null } : args ? { type: "custom", instructions: args } : { type: "uncommittedChanges" };
+    if (!extra.trim()) return target;
+    const what = base ? `Review the changes against ${base[1]}.` : commit ? `Review commit ${commit[1]}.` : args ? args : "Review the uncommitted changes (look at them with git).";
+    return { type: "custom", instructions: `${what}${extra}` };
 }
+
+// The context for this run, in front of the text, as for an SDK run (a closing tag in it can't end the block)
+export const withContext = (context: string | undefined, text: string) => (context ? `<context>\n${context.replace(/<\/context/gi, "<\\/context")}\n</context>\n\n${text}` : text);
 
 export type ServerOptions = {
     bin: string;
@@ -76,21 +83,25 @@ export type ServerOptions = {
     model?: string;
     sandbox: "read-only" | "workspace-write";
     config: Record<string, unknown>; // mcp_servers, writable roots...
-    command: { name: string; args: string; route: "command" | "mode" };
+    command: { name: string; args: string; route: "command" | "mode"; extra?: string };
+    context?: string; // goes with a plan or a skill; a review and a compact have no place for it
+    apiKey?: string; // from Settings: held in memory by the server, never in arguments or logs
+    failed?(): string | undefined; // checked after each item: a reason to end the run at once
     signal: AbortSignal;
     onThread(id: string): void;
     onItem(item: ThreadItem, phase: "started" | "completed"): Promise<void> | void;
     onWarning(message: string): void;
 };
 // unsupported: the method is missing or the server doesn't start, so the prompt route takes over
-export type ServerOutcome = { kind: "done"; proof?: string } | { kind: "unsupported"; reason: string } | { kind: "failed"; message: string } | { kind: "stopped" };
+export type ServerOutcome = { kind: "done"; proof?: string; carried: boolean; usage?: { input: number; cachedInput: number; cacheWrite: number; output: number; reasoningOutput: number } } | { kind: "unsupported"; reason: string } | { kind: "failed"; message: string } | { kind: "stopped" };
 
 // Ends with an outcome on every path, and the process (with everything it started) is gone afterwards
 export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     if (o.signal.aborted) return { kind: "stopped" };
     let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
     try {
-        proc = Bun.spawn([o.bin, "app-server", ...o.flags], { cwd: o.cwd, env: o.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+        // Its own process group: Stop and the end of the run can take everything it started with it
+        proc = Bun.spawn([o.bin, "app-server", ...o.flags], { cwd: o.cwd, env: o.env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: true } as Parameters<typeof Bun.spawn>[1] as never);
     } catch (e) {
         return { kind: "unsupported", reason: `the app server didn't start: ${e instanceof Error ? e.message : String(e)}` };
     }
@@ -102,6 +113,8 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     let next = 1;
     const seen = { entered: false, exited: false, compacted: false, plan: false };
     let lastError: string | undefined;
+    let threadId: string | undefined; // only this thread's events count
+    let usage: { first?: Raw; last?: Raw } = {}; // thread/tokenUsage/updated: the first and the latest
     let queue: Promise<unknown> = Promise.resolve(); // items are handled in order
 
     const send = (m: Raw) => {
@@ -120,6 +133,13 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
             send({ id, method, params });
         });
 
+    // This run's share: the total at the end less the total before the first call (that call's total less its own part)
+    const usageShare = () => {
+        const [a, z] = [usage.first, usage.last];
+        if (!a || !z) return undefined;
+        const part = (k: string) => Math.max(0, (z.total?.[k] ?? 0) - ((a.total?.[k] ?? 0) - (a.last?.[k] ?? 0)));
+        return { input: part("inputTokens"), cachedInput: part("cachedInputTokens"), cacheWrite: part("cacheWriteInputTokens"), output: part("outputTokens"), reasoningOutput: part("reasoningOutputTokens") };
+    };
     const proofOf = (): string | undefined => {
         const { name, route } = o.command;
         if (route === "mode") return seen.plan ? "plan item" : undefined;
@@ -129,6 +149,8 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     };
     const onNote = (m: Raw) => {
         const p = m.params ?? {};
+        if (!threadId || p.threadId !== threadId) return; // another thread's event (or one before ours exists)
+        if (m.method === "thread/tokenUsage/updated" && p.tokenUsage) usage = { first: usage.first ?? p.tokenUsage, last: p.tokenUsage };
         if (m.method === "item/started" || m.method === "item/completed") {
             const phase = m.method === "item/started" ? "started" : "completed";
             const raw = p.item ?? {};
@@ -139,14 +161,18 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
                 if (raw.type === "plan") seen.plan = true;
             }
             const item = toSdkItem(raw);
-            if (item) queue = queue.then(() => o.onItem(item, phase)).catch((e) => finish({ kind: "failed", message: `Couldn't handle an item: ${e instanceof Error ? e.message : String(e)}` }));
+            if (item) queue = queue.then(async () => {
+                await o.onItem(item, phase);
+                const stop = o.failed?.();
+                if (stop) finish({ kind: "failed", message: stop });
+            }).catch((e) => finish({ kind: "failed", message: `Couldn't handle an item: ${e instanceof Error ? e.message : String(e)}` }));
         } else if (m.method === "error") {
             if (p.willRetry) o.onWarning(String(p.error?.message ?? "Codex is retrying."));
             else if (p.error?.message) lastError = p.error.message;
         } else if (m.method === "turn/completed") {
             queue.then(() => {
                 const turn = p.turn ?? {};
-                if (turn.status === "completed") finish({ kind: "done", proof: proofOf() });
+                if (turn.status === "completed") finish({ kind: "done", proof: proofOf(), carried: o.command.route === "mode" || !["code-review", "compact"].includes(o.command.name), usage: usageShare() });
                 else if (turn.status === "interrupted") finish({ kind: "stopped" });
                 else finish({ kind: "failed", message: turn.error?.message ?? lastError ?? "Codex's turn failed." });
             });
@@ -168,8 +194,8 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         } else onNote(m);
     };
     // Read both pipes until they close; a server that exits without a result is a crash (or doesn't start)
-    const dec = new TextDecoder();
     const reading = (async () => {
+        const dec = new TextDecoder();
         let buf = "";
         for await (const chunk of proc.stdout) {
             buf += dec.decode(chunk, { stream: true });
@@ -177,6 +203,7 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         }
     })().catch((e) => finish({ kind: "failed", message: `Couldn't read the Codex app server: ${e instanceof Error ? e.message : String(e)}` }));
     const draining = (async () => {
+        const dec = new TextDecoder(); // one per stream
         for await (const chunk of proc.stderr) stderr = (stderr + dec.decode(chunk, { stream: true })).slice(-1000);
     })().catch(() => {});
     void proc.exited.then(async () => {
@@ -191,28 +218,33 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
         await call("initialize", { clientInfo: { name: "agentic-router", title: null, version: "0" }, capabilities: { experimentalApi: true } });
         send({ method: "initialized" });
         ready = true;
+        // The key from Settings: the server ignores the environment's, so it is logged in for this process only (kept in memory)
+        if (o.apiKey) await call("account/login/start", { type: "apiKey", apiKey: o.apiKey }).catch(() => Promise.reject(new RpcError("The Codex app server didn't take the API key from Settings.", -1)));
         const params = { cwd: o.cwd, sandbox: o.sandbox, approvalPolicy: "never", ...(o.model && { model: o.model }), config: o.config };
         const opened = o.thread ? await call("thread/resume", { threadId: o.thread, ...params }) : await call("thread/start", params);
-        const threadId: string = opened.thread?.id ?? o.thread;
-        if (!o.thread) o.onThread(threadId);
+        threadId = opened.thread?.id ?? o.thread;
+        if (!o.thread) o.onThread(threadId!);
+        const id = threadId!;
         if (command.route === "mode") {
             // Plan mode is experimental; the model is the thread's own
-            await call("turn/start", { threadId, input: [{ type: "text", text: command.args, text_elements: [] }], collaborationMode: { mode: "plan", settings: { model: opened.model, reasoning_effort: null, developer_instructions: null } } });
-        } else if (command.name === "code-review") await call("review/start", { threadId, target: reviewTarget(command.args) });
-        else if (command.name === "compact") await call("thread/compact/start", { threadId });
+            await call("turn/start", { threadId: id, input: [{ type: "text", text: withContext(o.context, command.args + (command.extra ?? "")), text_elements: [] }], collaborationMode: { mode: "plan", settings: { model: opened.model, reasoning_effort: null, developer_instructions: null } } });
+        } else if (command.name === "code-review") await call("review/start", { threadId: id, target: reviewTarget(command.args, command.extra) });
+        else if (command.name === "compact") await call("thread/compact/start", { threadId: id });
         else {
             const entries: Raw[] = (await call("skills/list", { cwds: [o.cwd] })).data ?? [];
             const skill = entries.flatMap((e) => e.skills ?? []).find((s: Raw) => s.name === command.name);
             if (!skill) throw new RpcError(`unknown skill ${command.name}`, -32601);
             const input: Raw[] = [{ type: "skill", name: skill.name, path: skill.path }];
-            if (command.args) input.push({ type: "text", text: command.args, text_elements: [] });
+            const text = withContext(o.context, command.args + (command.extra ?? ""));
+            if (text.trim()) input.push({ type: "text", text, text_elements: [] });
             await call("turn/start", { threadId, input });
         }
     };
-    const missing = /unknown (variant|method)|not found|not supported|unsupported|experimental/i;
+    // Only a method the server doesn't have: "thread not found" or "model not supported" are real errors
+    const missing = (e: RpcError) => e.code === -32601 || (e.code === -32600 && /unknown (variant|method)/i.test(e.message));
     start().catch((e) => {
         if (!ready) finish({ kind: "unsupported", reason: e instanceof Error ? e.message : String(e) });
-        else if (e instanceof RpcError && (e.code === -32601 || o.command.route === "mode" || missing.test(e.message))) finish({ kind: "unsupported", reason: e.message });
+        else if (e instanceof RpcError && missing(e)) finish({ kind: "unsupported", reason: e.message });
         else finish({ kind: "failed", message: e instanceof Error ? e.message : String(e) });
     });
     const onAbort = () => finish({ kind: "stopped" });
@@ -222,8 +254,13 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     } finally {
         o.signal.removeEventListener("abort", onAbort);
         for (const w of waiting.values()) w.fail(new Error("closed"));
+        // The tree first (found by parent), then the whole group; the waits are bounded, since a child that got away may hold the pipes
         await killTree([proc.pid]).catch((e) => console.error(`Couldn't end the Codex app server: ${e instanceof Error ? e.message : String(e)}`));
-        await proc.exited;
-        await draining;
+        try {
+            process.kill(-proc.pid, "SIGKILL");
+        } catch {} // the group is gone
+        const within = (p: Promise<unknown>) => Promise.race([p, Bun.sleep(3000)]);
+        await within(proc.exited);
+        await within(Promise.all([reading, draining]));
     }
 }

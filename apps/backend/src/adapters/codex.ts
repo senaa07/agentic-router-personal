@@ -13,7 +13,7 @@ import type { ModelOption, SkillInfo, Usage } from "commons/types";
 import { codexPluginOverride, ensureCodexCopy } from "../services/marketplace/plugins/codexCopy";
 import { getApiKey } from "../services/settings/settings";
 import { isInside, realPath } from "./policy";
-import { killTree, runServer } from "./codexServer";
+import { killTree, runServer, withContext } from "./codexServer";
 import { replyText } from "./reply";
 import { errorKind } from "../lib/errors";
 import type { AgentAdapter, RunContext, RunIntegration, RunResult } from "./types";
@@ -415,6 +415,8 @@ export const codexAdapter: AgentAdapter = {
         let usage: CodexUsage | null = null;
         let failure: string | undefined;
         let proof: string | undefined; // the app server's own signal that the command ran
+        let carried = true; // false: the app server's review or compact had no place for ctx.context
+        let serverUsage: Extract<Awaited<ReturnType<typeof runServer>>, { kind: "done" }>["usage"];
         let served = false; // the app server ran it: there is nothing for the SDK to run
         let fallback = false; // it couldn't: the SDK gets the fallback prompt
         const warnings: string[] = [];
@@ -550,8 +552,11 @@ export const codexAdapter: AgentAdapter = {
             if (ctx.command) {
                 const out = await runServer({
                     bin: CODEX_BIN!,
-                    env: { ...(prep.env ?? codexEnv({})), ...(prep.apiKey && { CODEX_API_KEY: prep.apiKey }) },
+                    // The server ignores CODEX_API_KEY: a key from Settings is handed over after the start, and kept in memory only
+                    env: prep.env ?? codexEnv({}),
+                    apiKey: prep.apiKey,
                     flags: [
+                        ...(prep.apiKey ? ["-c", 'cli_auth_credentials_store="ephemeral"'] : []),
                         ...(prep.pluginOverride ? ["-c", prep.pluginOverride] : []),
                         ...(process.env.OPENAI_BASE_URL ? ["-c", `openai_base_url=${JSON.stringify(process.env.OPENAI_BASE_URL)}`] : []),
                     ],
@@ -561,24 +566,28 @@ export const codexAdapter: AgentAdapter = {
                     sandbox: options.sandboxMode === "read-only" ? "read-only" : "workspace-write",
                     config: { ...prep.config, ...(options.additionalDirectories && { sandbox_workspace_write: { writable_roots: options.additionalDirectories } }) },
                     command: ctx.command,
+                    context: ctx.context,
+                    failed: () => failure,
                     signal: ctx.signal,
                     onThread: ctx.onSession,
                     onItem,
                     onWarning: (w) => warnings.push(w),
                 });
                 if (out.kind === "stopped") return { type: "stopped", message: "" };
-                if (out.kind === "failed") return { type: "error", message: out.message, proof };
+                if (out.kind === "failed") return { type: "error", message: failure ?? out.message };
                 if (out.kind === "unsupported") {
                     console.warn(`Codex's own /${ctx.command.name} isn't available: ${out.reason}`);
                     fallback = true;
-                } else (served = true), (proof = out.proof);
+                } else (served = true), (proof = out.proof), (carried = out.carried), (serverUsage = out.usage);
+                // This run's share of the tokens, in the SDK's shape
+                if (serverUsage) usage = { input_tokens: serverUsage.input, cached_input_tokens: serverUsage.cachedInput, cache_write_input_tokens: serverUsage.cacheWrite, output_tokens: serverUsage.output, reasoning_output_tokens: serverUsage.reasoningOutput };
                 if (failure) return { type: "error", message: failure };
+                // Stop pressed while the server ended: nothing more runs
+                if (ctx.signal.aborted) return { type: "stopped", message: "" };
             }
             ctx.signal.addEventListener("abort", onAbort, { once: true });
             const text = fallback ? ctx.command!.fallback : ctx.prompt;
-            const prompt = ctx.context
-                ? `<context>\n${ctx.context.replace(/<\/context/gi, "<\\/context")}\n</context>\n\n${text}`
-                : text;
+            const prompt = withContext(ctx.context, text);
             const events = served ? (async function* () {})() : (await thread.runStreamed(prompt, { signal: sdkAbort.signal })).events;
             for await (const event of events as AsyncGenerator<ThreadEvent>) {
                 if (event.type === "thread.started") {
@@ -627,7 +636,7 @@ export const codexAdapter: AgentAdapter = {
             const extra = warnings.length ? `\n\n${warnings.at(-1)}` : "";
             return { type: "error", message: `${failure}${extra}`, usage: u };
         }
-        const route = fallback ? ({ route: "prompt" } as const) : {};
+        const route = { ...(fallback && { route: "prompt" as const }), ...(!carried && { delivered: false }) };
         if (!reply.value() && !(served && proof))
             return {
                 type: "error",
