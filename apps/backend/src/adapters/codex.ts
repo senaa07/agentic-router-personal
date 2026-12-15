@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -199,6 +200,33 @@ const codexEnv = (extra: Record<string, string>) =>
     ({ ...Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)), ...extra });
 
 // ---- Usage -----------------------------------------------------------------------------
+
+// The SDK's turn.completed usage is the thread's running total, also across resumes; this is the total before
+// the run, from the last token_count of the thread's session file. None found: 0, and the total shows as before.
+// ponytail: reads Codex's own session file (sessions/**/rollout-*-<thread>.jsonl); keep the total in the session if that format changes
+export async function threadTotal(thread: string | undefined, home = process.env.CODEX_HOME ?? join(homedir(), ".codex")): Promise<CodexUsage | null> {
+    if (!thread) return null;
+    try {
+        for await (const f of new Bun.Glob(`sessions/**/rollout-*-${thread}.jsonl`).scan({ cwd: home, absolute: true })) {
+            const lines = (await Bun.file(f).text()).split("\n");
+            for (let i = lines.length - 1; i >= 0; i--) {
+                if (!lines[i]!.includes('"token_count"')) continue;
+                const total = JSON.parse(lines[i]!).payload?.info?.total_token_usage;
+                if (total) return total;
+            }
+        }
+    } catch (e) {
+        console.error(`Couldn't read the Codex thread's token total: ${errorKind(e)}`);
+    }
+    return null;
+}
+
+// This run's share of a running total
+export function minus(after: CodexUsage, before: CodexUsage | null): CodexUsage {
+    if (!before) return after;
+    const k = (key: keyof CodexUsage) => Math.max(0, (after[key] ?? 0) - (before[key] ?? 0));
+    return { input_tokens: k("input_tokens"), cached_input_tokens: k("cached_input_tokens"), cache_write_input_tokens: k("cache_write_input_tokens"), output_tokens: k("output_tokens"), reasoning_output_tokens: k("reasoning_output_tokens") };
+}
 
 function toUsage(
     u: CodexUsage,
@@ -452,6 +480,7 @@ export const codexAdapter: AgentAdapter = {
             config: prep.config,
             configOverrides: prep.pluginOverride ? [prep.pluginOverride] : undefined,
         });
+        const totalBefore = await threadTotal(ctx.resume); // read before Codex writes this turn
         const thread = ctx.resume
             ? codex.resumeThread(ctx.resume, options)
             : codex.startThread(options);
@@ -660,7 +689,7 @@ export const codexAdapter: AgentAdapter = {
                     );
                     if (failure) break;
                 } else if (event.type === "turn.completed") {
-                    usage = event.usage;
+                    usage = minus(event.usage, totalBefore);
                 } else if (event.type === "turn.failed") {
                     failure = event.error.message;
                 } else if (event.type === "error") {
