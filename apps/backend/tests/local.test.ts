@@ -9,7 +9,11 @@ const { fit, groupFiles } = await import("../src/services/models/hub");
 const { cancelDownload, localState, startDownload } = await import("../src/services/models/library");
 const { localAdapter, localEnv, localSettings, withAdvice } = await import("../src/adapters/local");
 const { compactThread } = await import("../src/services/runs/compact");
-const { setContextSize } = await import("../src/services/settings/settings");
+const { getModelSettings, setModelSettings } = await import("../src/services/settings/settings");
+const { speedMeter } = await import("../src/adapters/claude");
+const { handleModels } = await import("../src/api/models");
+const { modelsInUse } = await import("../src/lib/running");
+const { SettingsModel } = await import("db/client");
 const { SessionModel, WorkspaceModel } = await import("db/client");
 const { codexAdapter } = await import("../src/adapters/codex");
 const { buildContext } = await import("../src/services/memory/store");
@@ -83,6 +87,9 @@ const installed = [
     { name: copyName("qwen:9b", 8192), size: 1, digest: "d3", details: {} },
 ];
 let window = 8192;
+const generated: { model: string; keep_alive?: string | number }[] = [];
+let inMemory: object[] | undefined; // undefined: every installed model
+let loadDelay = 0;
 const deleted: string[] = [];
 let created = 0;
 const line = (o: object) => JSON.stringify(o) + "\n";
@@ -92,12 +99,20 @@ const fake = Bun.serve({
         const path = new URL(req.url).pathname;
         if (path === "/api/version") return Response.json({ version: "1" });
         if (path === "/api/tags") return Response.json({ models: installed });
-        if (path === "/api/ps") return Response.json({ models: installed.map((m) => ({ name: m.name, context_length: window })) });
-        if (path === "/api/generate") return Response.json({ done: true });
+        if (path === "/api/ps") return Response.json({ models: inMemory ?? installed.map((m) => ({ name: m.name, context_length: window })) });
+        if (path === "/api/generate") {
+            const body = (await req.json()) as { model: string; keep_alive?: string | number };
+            generated.push(body);
+            if (body.keep_alive === 0) inMemory = (inMemory as { name: string }[] | undefined)?.filter((m) => m.name !== body.model);
+            else await Bun.sleep(loadDelay);
+            return Response.json({ done: true });
+        }
         if (path === "/api/create") return (created++, Response.json({ status: "success" }));
         if (path === "/api/show") {
             const { model } = (await req.json()) as { model: string };
-            return Response.json({ capabilities: model.startsWith("nomic") ? ["embedding"] : model.startsWith("tooly") ? ["completion", "tools"] : ["completion"] });
+            const llama = { "general.architecture": "llama", "llama.block_count": 28, "llama.embedding_length": 3072, "llama.attention.head_count": 24, "llama.attention.head_count_kv": 8 };
+            const model_info = model.startsWith("llama") ? llama : model.startsWith("gemma") ? { ...llama, "llama.attention.sliding_window_size": 512 } : {};
+            return Response.json({ model_info, capabilities: model.startsWith("nomic") ? ["embedding"] : model.startsWith("tooly") ? ["completion", "tools"] : ["completion"] });
         }
         if (path === "/api/delete") return (deleted.push(((await req.json()) as { model: string }).model), new Response(""));
         if (path.startsWith("/api/models/")) return Response.json({ id: "a/b", siblings: [{ rfilename: "M-Q4_K_M.gguf", size: 1000 }] });
@@ -188,16 +203,16 @@ const ctx = (model: string) => ({ prompt: "hi", cwd: tmpdir(), model, mode: "def
 test("a window too small for the model stops before the run, with what to choose", async () => {
     window = 8192;
     installed.push({ name: "tooly:7b", size: 1, digest: "d4", details: {} });
-    expect(await localAdapter.run(ctx("tooly:7b"))).toEqual({ type: "error", message: "tooly:7b runs with 8192 tokens of context, too few for agent work. Choose 32k or more in Settings > Local models." });
-    await setContextSize("tooly:7b", 8192); // chosen too small: refused without making the copy
+    expect(await localAdapter.run(ctx("tooly:7b"))).toEqual({ type: "error", message: "tooly:7b runs with 8192 tokens of context, too few for agent work. Choose 32k or more in its load settings in My Models." });
+    await setModelSettings("tooly:7b", { context: 8192, keepAlive: 30 }); // chosen too small: refused without making the copy
     expect((await localAdapter.run(ctx("tooly:7b"))).message).toContain("too few for agent work");
     expect(created).toBe(0);
-    await setContextSize("tooly:7b", null);
+    await setModelSettings("tooly:7b", null);
     window = 4096;
-    expect((await localAdapter.run(ctx("qwen:9b"))).message).toBe("qwen:9b runs with 4096 tokens of context, too few to chat. Choose 8k or more in Settings > Local models.");
+    expect((await localAdapter.run(ctx("qwen:9b"))).message).toBe("qwen:9b runs with 4096 tokens of context, too few to chat. Choose 8k or more in its load settings in My Models.");
     installed.pop();
     for (const message of ["Prompt is too long", "Autocompact is thrashing: the context refilled"]) {
-        expect(withAdvice({ type: "error", message }).message).toBe(`${message}\n\nChoose 32k or more in Settings > Local models.`);
+        expect(withAdvice({ type: "error", message }).message).toBe(`${message}\n\nChoose 32k or more in the model's load settings in My Models.`);
     }
     expect(withAdvice({ type: "result", message: "Prompt is too long" }).message).toBe("Prompt is too long");
 });
@@ -242,4 +257,103 @@ test("a local /compact asks the model of the session's local tasks, not another 
     await compactThread(String(session._id), new AbortController().signal);
     Object.assign(localAdapter, { run, available });
     expect(asked).toBe("qwen:9b");
+});
+
+const asked: OutgoingMessageType[] = [];
+const tab = { send() {}, broadcast: (m: OutgoingMessageType) => void asked.push(m), broadcastOthers() {} };
+const request = (type: string, payload: object) => handleModels(tab, { type, payload } as never);
+const stateOf = (m: OutgoingMessageType) => (m as { payload: unknown }).payload as LocalModelsState;
+
+test("a context size stored before there were other settings keeps working", async () => {
+    await SettingsModel.updateOne({ _id: "app" }, { $set: { modelContext: [{ model: "old:1b", size: 32768 }] } }, { upsert: true });
+    await setModelSettings("qwen:9b", { context: null, keepAlive: -1 }); // also drops the cached settings
+    expect(await getModelSettings("old:1b")).toEqual({ context: 32768, keepAlive: 30 });
+    expect(await getModelSettings("qwen:9b")).toEqual({ context: null, keepAlive: -1 });
+});
+
+test("saving settings loads nothing; loading uses them, is shared and says it is on its way", async () => {
+    window = 32768;
+    generated.length = 0;
+    await request("set-model-settings", { name: "qwen:9b", settings: { context: null, keepAlive: 120 } });
+    expect(generated).toEqual([]);
+    loadDelay = 200;
+    asked.length = 0;
+    const [a, b] = await Promise.all([request("load-model", { name: "qwen:9b" }), request("load-model", { name: "qwen:9b" })]);
+    loadDelay = 0;
+    expect(generated).toEqual([{ model: "qwen:9b", keep_alive: "120m" }]);
+    const first = asked.find((m) => m.type === "local-models")!;
+    expect(stateOf(first).installed[0]).toMatchObject({ name: "qwen:9b", loading: true });
+    for (const answer of [a, b]) expect(stateOf(answer).installed[0]).toMatchObject({ settings: { context: null, keepAlive: 120 }, loadedContext: 32768 });
+    expect(stateOf(a).installed[0]!.loading).toBeUndefined();
+    await expect(request("load-model", { name: "nomic:latest" })).rejects.toThrow(/embeddings/);
+    window = 4096;
+    await expect(request("load-model", { name: "qwen:9b", settings: { context: null, keepAlive: -1 } })).rejects.toThrow("too few to chat. Choose 8k");
+    expect(generated.at(-1)).toEqual({ model: "qwen:9b", keep_alive: -1 });
+    expect((await localState()).installed[0]!.loading).toBeUndefined();
+});
+
+test("eject takes the model and its copies out of memory, but not while a run uses it", async () => {
+    const copy = copyName("qwen:9b", 8192);
+    inMemory = [{ name: copy, context_length: 8192, size: 7, size_vram: 7, expires_at: "2318-01-01T00:00:00Z" }];
+    modelsInUse.push("qwen:9b");
+    // what the page shows of a copy in memory
+    expect((await localState()).installed[0]).toMatchObject({ loadedContext: 8192, loadedBytes: 7, inUse: true });
+    expect((await localState()).installed[0]!.unloadsAt).toBeUndefined();
+    await expect(request("eject-model", { name: "qwen:9b" })).rejects.toThrow(/working with this model/);
+    modelsInUse.length = 0;
+    generated.length = 0;
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    inMemory = [{ name: copy, expires_at: soon }];
+    expect((await localState()).installed[0]!.unloadsAt).toBe(soon);
+    const after = await request("eject-model", { name: "qwen:9b" });
+    expect(generated).toEqual([{ model: copy, keep_alive: 0 }]);
+    expect(stateOf(after).installed[0]!.unloadsAt).toBeUndefined();
+    inMemory = undefined;
+});
+
+test("the memory a token of context takes, only where the formula holds", async () => {
+    installed.push({ name: "llama3.2:3b", size: 2e9, digest: "l1", details: {} }, { name: "gemma:4b", size: 3e9, digest: "g1", details: {} });
+    const state = await localState();
+    // 28 layers x 8 key/value heads x (128 + 128 values of 3072 / 24) x 2 bytes (f16)
+    expect(state.installed.find((m) => m.name === "llama3.2:3b")!.bytesPerToken).toBe(114_688);
+    expect(state.installed.find((m) => m.name === "gemma:4b")!.bytesPerToken).toBeUndefined();
+    installed.splice(-2);
+});
+
+test("the run uses what was just prepared for the context cap, unless something changed", async () => {
+    window = 8192; // too small for tools: run() stops after preparing
+    installed.push({ name: "tooly:7b", size: 1, digest: "d4", details: {} });
+    const twice = async (between: () => Promise<unknown>) => {
+        generated.length = 0;
+        await localAdapter.contextCap!("tooly:7b", new AbortController().signal);
+        await between();
+        await localAdapter.run(ctx("tooly:7b"));
+        return generated.filter((g) => g.keep_alive !== 0).length;
+    };
+    expect(await twice(async () => {})).toBe(1);
+    expect(await twice(() => setModelSettings("tooly:7b", { context: null, keepAlive: 5 }))).toBe(2);
+    expect(await twice(() => request("eject-model", { name: "tooly:7b" }))).toBe(2);
+    await setModelSettings("tooly:7b", null);
+    installed.pop();
+});
+
+test("speed and time to the first token, over every request of the run", () => {
+    let at = 0;
+    const meter = speedMeter(() => at);
+    const say = (ms: number, type: string, more: object = {}) => ((at = ms), meter.event({ type, ...more } as never));
+    meter.start();
+    say(900, "message_start");
+    say(1000, "content_block_delta", { delta: { type: "thinking_delta" } });
+    say(2000, "content_block_delta", { delta: { type: "text_delta" } });
+    say(2001, "message_delta", { usage: { output_tokens: 30 } });
+    say(5000, "message_start"); // the time between requests isn't counted
+    say(5000, "content_block_delta", { delta: { type: "text_delta" } });
+    say(5500, "content_block_delta", { delta: { type: "text_delta" } });
+    say(5501, "message_delta", { usage: { output_tokens: 15 } });
+    expect(meter.result()).toEqual({ tokensPerSecond: 30, firstTokenMs: 1000 });
+    const tiny = speedMeter(() => (at += 100));
+    tiny.start();
+    for (const type of ["content_block_delta", "content_block_delta"]) tiny.event({ type } as never);
+    tiny.event({ type: "message_delta", usage: { output_tokens: 3 } } as never);
+    expect(tiny.result().tokensPerSecond).toBeUndefined();
 });
