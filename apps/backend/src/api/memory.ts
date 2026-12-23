@@ -1,8 +1,8 @@
-import { DeleteMemorySchema, ListMemoriesSchema, SaveMemorySchema, UpdateMemoryNowSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
+import { ConfirmMemorySchema, DeleteMemorySchema, ListMemoriesSchema, SaveMemorySchema, UpdateMemoryNowSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import type { Client } from "../lib/client";
 import { invalid } from "../middleware/validate";
-import { deleteEntry, listEntries, saveEntry } from "../services/memory/entries";
+import { confirmEntry, deleteEntry, listEntries, saveEntry } from "../services/memory/entries";
 import { importOld } from "../services/memory/importOld";
 import { dirsFor } from "../services/memory/store";
 import { memoryWriter } from "../services/memory/writer";
@@ -15,7 +15,7 @@ async function memories(ids: { workspaceId?: string; sessionId?: string }): Prom
     return { type: "memories", payload: { ...scope, entries: await listEntries(scope), status: await memoryWriter.status(ids.sessionId) } };
 }
 
-export async function memoryMessage(client: Client, msg: Extract<IncomingMessgageType, { type: "list-memories" | "save-memory" | "delete-memory" | "update-memory-now" }>): Promise<OutgoingMessageType> {
+export async function memoryMessage(client: Client, msg: Extract<IncomingMessgageType, { type: "list-memories" | "save-memory" | "delete-memory" | "confirm-memory" | "update-memory-now" }>): Promise<OutgoingMessageType> {
     const changed: OutgoingMessageType = { type: "memories-changed", payload: {} };
     switch (msg.type) {
         case "list-memories": {
@@ -33,6 +33,12 @@ export async function memoryMessage(client: Client, msg: Extract<IncomingMessgag
             const { success, data, error } = DeleteMemorySchema.safeParse(msg.payload);
             if (!success) throw invalid(msg.type, error);
             await deleteEntry(data.id);
+            break;
+        }
+        case "confirm-memory": {
+            const { success, data, error } = ConfirmMemorySchema.safeParse(msg.payload);
+            if (!success) throw invalid(msg.type, error);
+            await confirmEntry(data.id);
             break;
         }
         case "update-memory-now": {

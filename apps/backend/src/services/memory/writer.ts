@@ -4,7 +4,6 @@ import type { MemoryStatus } from "commons/types";
 import { MemoryModel, SessionModel, SummaryModel, WorkspaceModel } from "db/client";
 import type { Client } from "../../lib/client";
 import { errorKind } from "../../lib/errors";
-import { notRunning } from "../../lib/ollama";
 import { record } from "../../lib/metrics";
 import { modelsInUse } from "../../lib/running";
 import { messagesOfTasks, tasksOf, type StoredTask } from "../chat/store";
@@ -26,12 +25,10 @@ const TRIES = 3; // failures of one task before it is skipped
 const RETRY_MS = 60_000; // doubled after every failure in a row
 const RETRY_MAX = 1_800_000;
 
-// The model failed on what it was given (not: it couldn't be asked)
+// The model answered, and the answer can't be used (see extract.ts). Anything else (no memory, a timeout, a broken
+// connection) is this computer's trouble, not the task's
 class Failed extends Error {}
-const unreachable = (e: unknown) => {
-    const { code, message } = (e ?? {}) as { code?: unknown; message?: unknown };
-    return message === notRunning() || /ECONN|ConnectionRefused|FailedToOpenSocket|ENOTFOUND|EHOSTUNREACH/.test(`${code} ${message}`);
-};
+const UNUSABLE = /usable|unusable|empty summary|summary was empty/i;
 const HIDDEN = "(left out: it looked like a secret)";
 const summaryText = (text: string, max: number) => {
     const line = text.replace(/\s+/g, " ").trim();
@@ -187,13 +184,13 @@ export function makeWriter(extractor: Extractor = real) {
         await exportMemory(workspaceId).catch((e) => console.error(`Couldn't write memories.md: ${errorKind(e)}`));
     }
 
-    // One call of the model, with its own time limit. Throws Failed if the model is there and still couldn't do it
+    // One call of the model, with its own time limit. Throws Failed if the model's answer was no good
     async function ask<T>(signal: AbortSignal, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
         try {
             return await call(AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]));
         } catch (e) {
-            if (signal.aborted || unreachable(e) || !(await extractor.memoryModel().catch(() => null))) throw e;
-            throw new Failed(e instanceof Error ? e.message : String(e));
+            if (signal.aborted || !(e instanceof SyntaxError || (e instanceof Error && UNUSABLE.test(e.message)))) throw e;
+            throw new Failed((e as Error).message);
         }
     }
 

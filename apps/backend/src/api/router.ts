@@ -62,6 +62,7 @@ function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMess
         case "list-memories":
         case "save-memory":
         case "delete-memory":
+        case "confirm-memory":
         case "update-memory-now": return memoryMessage(client, msg);
         default: throw new Error(`Unknown message type: ${(msg as any).type}`);
     }

@@ -7,6 +7,7 @@ import { pruneSnapshots } from "./src/services/runs/undo";
 import { syncAllCursor } from "./src/services/cursor/sync";
 import { upgradePlugins } from "./src/services/marketplace/upgrade";
 import { clearPluginTemp } from "./src/services/marketplace/plugins/install";
+import { sweepMarks } from "./src/services/memory/entries";
 import { migrateChats } from "./src/services/chat/migrate";
 import { recoverUnsaved } from "./src/services/chat/save";
 import { markDatabaseFailed, markDatabaseReady } from "./src/lib/database";
@@ -33,6 +34,7 @@ await mongoose
     .then(upgradePlugins) // plugins added before the marketplace get their installed copy
     .then(() => void syncAllCursor((m) => broadcast(m)).catch((e) => console.error("Cursor repair failed:", e))) // repairs what a crash left half-written; not waited for, a stuck disk must not keep the app from starting
     .then(markDatabaseReady)
+    .then(() => void sweepMarks().catch((e) => console.error("Couldn't clear old memory marks:", e)))
     .then(() => void pruneSnapshots().catch((e) => console.error("Couldn't drop old snapshots:", e)))
     .catch((err) => {
         console.error("MongoDB connection/migration error:", err);

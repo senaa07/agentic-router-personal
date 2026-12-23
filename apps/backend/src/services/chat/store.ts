@@ -168,5 +168,8 @@ export async function deleteChat(sessionId: string): Promise<void> {
     await Tasks.deleteMany({ s: sessionId });
     await SummaryModel.deleteMany({ s: sessionId });
     await MemoryModel.deleteMany({ scope: "session", scopeId: sessionId });
+    // Deleted memories waiting to be told to this chat's providers
+    await MemoryModel.updateMany({ status: "deleted" }, { $pull: { waiting: { $regex: `^${sessionId}:` } } });
+    await MemoryModel.deleteMany({ status: "deleted", waiting: { $size: 0 } });
     saved.delete(sessionId);
 }

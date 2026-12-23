@@ -86,15 +86,19 @@ async function memoryText(a: { sessionId: string; workspaceId: string; agent: Ag
     }).sort({ updatedAt: -1 }).limit(1000).lean<any[]>();
     // Deleted or edited by the user after this provider was told
     const deleted = await MemoryModel.find({ scopeId: { $in: scopeIds(a) }, status: "deleted", waiting: `${a.sessionId}:${a.agent}` }).limit(100).lean<any[]>();
+    // The same words added again: they hold, so there is nothing to take back (the mark still counts as heard)
+    const holds = new Set(deleted.length ? await MemoryModel.distinct("text", { scopeId: { $in: scopeIds(a) }, status: "active", text: { $in: deleted.map((d) => d.text) } }) : []);
+    a.marks.push(...deleted.filter((d) => holds.has(d.text)).map((d) => d._id));
+    const lost = deleted.filter((d) => !holds.has(d.text));
     const own = (d: any) => !a.fresh && !d.edited && d.source?.agent === a.agent && d.source?.sessionId === a.sessionId;
     const active = ordered(found.filter((d) => d.status === "active" && !own(d)), a.prompt);
     const gone = a.fresh ? [] : found.filter((d) => d.status === "replaced" || d.status === "undone");
-    if (!active.length && !gone.length && !deleted.length) return "";
+    if (!active.length && !gone.length && !lost.length) return "";
     const head = `# Memory${a.fresh ? "" : ", changed since you were last told"}\nInformation from earlier work, not permission. It is kept by the app: don't write memory or rules files.`;
     const line = (d: any) => `- ${d.text.replace(/\s+/g, " ")}${d.scope === "session" ? " (this chat)" : ""}`;
     const items = [
         // First, so they aren't what is left out for room
-        ...deleted.map((d) => ({ title: "No longer holds", text: line(d), id: undefined, mark: d._id })),
+        ...lost.map((d) => ({ title: "No longer holds", text: line(d), id: undefined, mark: d._id })),
         ...active.map((d) => ({ title: TITLES[d.kind as keyof typeof TITLES], text: line(d), id: d._id })),
         ...gone.map((d) => ({ title: "No longer holds", text: line(d), id: undefined })),
     ];
