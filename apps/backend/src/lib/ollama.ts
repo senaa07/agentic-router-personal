@@ -147,9 +147,9 @@ export const keep = (model: string, minutes: number, signal?: AbortSignal) =>
     ollama("/api/generate", { body: { model, keep_alive: minutes > 0 ? `${minutes}m` : minutes }, signal, timeout: minutes ? 300_000 : 10_000 }).then((r) => r.text());
 
 // Loads the model into memory, to stay that long after its last use, and says how much context it got. Loading can take minutes
-export async function load(model: string, minutes: number, signal: AbortSignal): Promise<number | undefined> {
-    await keep(model, minutes, signal);
+export async function load(model: string, runAs: string, minutes: number, signal: AbortSignal): Promise<number | undefined> {
+    await keep(runAs, minutes, signal);
     const list = await loaded();
     // A copy shares its model's runner, which keeps the name it was first loaded by
-    return (list.find((l) => sameModel(l.name, model)) ?? inMemory(list, model)[0])?.context_length;
+    return (list.find((l) => sameModel(l.name, runAs)) ?? inMemory(list, model)[0])?.context_length;
 }
