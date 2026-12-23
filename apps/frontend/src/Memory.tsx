@@ -191,6 +191,14 @@ export function MemoryView({ shown, activeSessionId, onOpen }: { shown: boolean;
                                                                 )}
                                                                 <span>{new Date(e.updatedAt).toLocaleDateString(undefined, { dateStyle: "medium" })}</span>
                                                             </p>
+                                                            {e.status === "unsure" && e.claimed && (
+                                                                <p className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                                                                    Did you say this?
+                                                                    <Button size="sm" variant="outline" onClick={() => send(socket, { type: "confirm-memory", payload: { id: e.id } })}>
+                                                                        Yes, keep it
+                                                                    </Button>
+                                                                </p>
+                                                            )}
                                                         </div>
                                                         <Button size="icon-sm" variant="ghost" aria-label={e.pinned ? "Unpin" : "Pin"} aria-pressed={e.pinned} title={e.pinned ? "Unpin" : "Pin"} onClick={() => save({ ...e, pinned: !e.pinned })}>
                                                             {e.pinned ? <PinOff /> : <Pin />}

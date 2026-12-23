@@ -124,7 +124,17 @@ export function Conversation({
     modeRef.current = setMode;
     const changeMode = useCallback((m: EditMode) => modeRef.current(m), []);
 
-    if (!session) return <FirstSteps />;
+    if (!session) {
+        // A chat no project lists has no messages to put its error in
+        const refused = sessionId ? state.chats[sessionId]?.failed : undefined;
+        return refused ? (
+            <p role="alert" className="flex flex-1 items-center justify-center p-4 text-sm break-words text-destructive">
+                {refused}
+            </p>
+        ) : (
+            <FirstSteps />
+        );
+    }
     const failed = Object.entries(state.sends).filter(([, s]) => s.failed && s.payload.sessionId === session.id);
     return (
         <>
