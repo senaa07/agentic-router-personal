@@ -135,6 +135,7 @@ export function installDom() {
         HTMLInputElement: Element,
         HTMLFormElement: class {},
         Event: globalThis.Event,
+        ResizeObserver: class { observe() {} disconnect() {} },
         HTMLIFrameElement: class {},
         Node,
         DocumentFragment: Fragment,

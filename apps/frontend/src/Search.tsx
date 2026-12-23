@@ -33,13 +33,17 @@ export function SearchDialog({ open, onClose, onPick }: { open: boolean; onClose
     }, [q, open, socket]);
 
     const hits = found?.query === q ? found.hits : undefined;
+    const pick = (h: SearchHit) => {
+        onClose();
+        onPick(h);
+    };
     return (
         <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
             <DialogContent aria-describedby={undefined} className="flex max-h-[80vh] flex-col sm:max-w-xl">
                 <DialogHeader>
                     <DialogTitle>Search messages</DialogTitle>
                 </DialogHeader>
-                <Input autoFocus type="search" aria-label="Search prompts and session names" placeholder="Words from a message or a name..." maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} />
+                <Input autoFocus type="search" aria-label="Search prompts and session names" placeholder="Words from a message or a name..." maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && hits?.[0] && pick(hits[0])} />
                 <p className="text-xs text-muted-foreground" role="status">
                     {q.length < 2 ? "Type at least 2 characters." : !hits ? "Searching..." : hits.length ? `${hits.length} found` : "Nothing found."}
                 </p>
@@ -49,10 +53,7 @@ export function SearchDialog({ open, onClose, onPick }: { open: boolean; onClose
                             <button
                                 type="button"
                                 className="w-full rounded-md px-2 py-1.5 text-left hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
-                                onClick={() => {
-                                    onClose();
-                                    onPick(h);
-                                }}
+                                onClick={() => pick(h)}
                             >
                                 <span className="flex items-baseline justify-between gap-2 text-xs text-muted-foreground">
                                     <span className="truncate">

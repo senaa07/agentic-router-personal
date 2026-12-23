@@ -84,6 +84,8 @@ export const MessageList = memo(function MessageList({ session, chat, run, steps
     const [marked, setMarked] = useState<number>();
     const jumped = useRef<object>(null);
     const lastTop = useRef(0);
+    const newer = useRef(false);
+    newer.current = chat.hasNewer;
 
     const hold = () => {
         const el = list.current;
@@ -109,12 +111,21 @@ export const MessageList = memo(function MessageList({ session, chat, run, steps
             setMarked(jump!.seq);
         } else if (atBottom.current && !chat.hasNewer) {
             el.scrollTop = el.scrollHeight;
-            requestAnimationFrame(() => {
-                if (atBottom.current) el.scrollTop = el.scrollHeight;
-            });
         } else if (anchor.current?.el.isConnected) el.scrollTop += anchor.current.el.getBoundingClientRect().top - anchor.current.top;
         hold();
     });
+
+    // Rows skipped by content-visibility get their real height only near the view, code and tables later still: stay at the end meanwhile
+    const inner = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const watch = new ResizeObserver(() => {
+            const el = list.current;
+            if (el && atBottom.current && !newer.current) el.scrollTop = el.scrollHeight;
+        });
+        watch.observe(inner.current!);
+        watch.observe(list.current!); // the window or the text box changed size
+        return () => watch.disconnect();
+    }, []);
 
     const stop = useCallback(() => send(socket, { type: "stop-run", payload: { sessionId: session.id } }), [socket, session.id]);
 
@@ -171,8 +182,9 @@ export const MessageList = memo(function MessageList({ session, chat, run, steps
                     if (el.scrollTop < 300) more(session.id, "before");
                     if (below < 300) more(session.id, "after");
                 }}
-                className="flex-1 space-y-3 overflow-y-auto p-4"
+                className="flex-1 overflow-y-auto"
             >
+                <div ref={inner} className="space-y-3 p-4">
                 {chat.hasOlder && (
                     <Button variant="ghost" size="sm" className="mx-auto flex text-muted-foreground" disabled={chat.fetching} onClick={() => more(session.id, "before")}>
                         {chat.fetching ? "Loading..." : "Load older messages"}
@@ -216,6 +228,7 @@ export const MessageList = memo(function MessageList({ session, chat, run, steps
                 {/* A card must be answerable while an old page is shown */}
                 {run && chat.hasNewer && run.approvals.map((a) => <ApprovalCard key={a.requestId} request={a} />)}
                 {children}
+                </div>
             </div>
             {(chat.hasNewer || away) && (
                 <Button
