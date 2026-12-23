@@ -15,7 +15,7 @@ type Match = string[][]; // every group must be there; any word of a group will 
 type Wanted = { match: Match; kind?: string[]; scope?: string[] };
 type Case = {
     id: string;
-    split: "tune" | "test";
+    split: "tune" | "test" | "final";
     cat: string;
     known?: Known[];
     turns: (Partial<Turn> & { prompt: string; reply: string; pad?: number; tail?: string })[];

@@ -1,0 +1,140 @@
+{"type":"entry","project":"shop","kind":"preference","scope":"user","key":"answer length","text":"Keep answers short and to the point."}
+{"type":"entry","project":"shop","kind":"preference","scope":"user","key":"language","text":"Write code comments in English."}
+{"type":"entry","project":"shop","kind":"preference","scope":"user","key":"package manager","text":"Use uv for Python and npm for JavaScript."}
+{"type":"entry","project":"shop","kind":"preference","scope":"user","key":"tables","text":"Show comparisons as tables."}
+{"type":"entry","project":"shop","kind":"preference","scope":"user","key":"emojis","text":"Never put emojis in answers."}
+{"type":"entry","project":"shop","kind":"rule","scope":"user","key":"push","text":"Never push without asking first."}
+{"type":"entry","project":"shop","kind":"rule","scope":"project","key":"migrations","text":"Never edit an existing migration; add a new one."}
+{"type":"entry","project":"shop","kind":"rule","scope":"project","key":"exports","text":"Use named exports only, no default exports."}
+{"type":"entry","project":"shop","kind":"rule","scope":"project","key":"env","text":"Never read or print the .env file."}
+{"type":"entry","project":"shop","kind":"preference","scope":"project","key":"tests","text":"Put tests next to the file they test."}
+{"type":"entry","project":"shop","kind":"rule","scope":"project","key":"dependencies","text":"Ask before installing a new dependency."}
+{"type":"entry","project":"shop","kind":"preference","scope":"project","key":"commits","text":"Write commit messages in the conventional commits format."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"api port","text":"The API server listens on port 4310."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"database","text":"Orders are stored in PostgreSQL 16 through Drizzle."}
+{"type":"entry","project":"shop","kind":"decision","scope":"project","key":"session storage","text":"Sessions are kept in httpOnly cookies because of XSS."}
+{"type":"entry","project":"shop","kind":"howto","scope":"project","key":"release","text":"To release, bump the version, tag vX.Y.Z and push the tag."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"ci node","text":"CI runs on Node 22."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"redis","text":"Integration tests need a running Redis on port 6390."}
+{"type":"entry","project":"shop","kind":"howto","scope":"project","key":"reset database","text":"Reset the local database with db:drop, db:migrate and db:seed."}
+{"type":"entry","project":"shop","kind":"decision","scope":"project","key":"payments","text":"Payments go through Stripe instead of PayPal because of lower fees."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"webhooks","text":"Stripe webhooks arrive at /hooks/stripe and are verified in hooks.ts."}
+{"type":"entry","project":"shop","kind":"decision","scope":"project","key":"queue","text":"Emails are sent through a BullMQ queue named mailer."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"mail provider","text":"Transactional mail is sent with Postmark."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"image storage","text":"Product images are stored in the S3 bucket shop-media."}
+{"type":"entry","project":"shop","kind":"decision","scope":"project","key":"styling","text":"Components are styled with Tailwind."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"i18n","text":"Translations live in locales/*.json, German is the default language."}
+{"type":"entry","project":"shop","kind":"decision","scope":"project","key":"search","text":"Product search uses Postgres full text search, not Elasticsearch."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"feature flags","text":"Feature flags are read from flags.yaml at start."}
+{"type":"entry","project":"shop","kind":"howto","scope":"project","key":"new endpoint","text":"A new endpoint needs a zod schema in schemas.ts and a handler in routes."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"currency","text":"All prices are stored as integer cents."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"timezone","text":"The reports use the Europe/Berlin timezone."}
+{"type":"entry","project":"shop","kind":"decision","scope":"project","key":"rounding","text":"VAT is rounded per line, not per invoice, as the accountant asked."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"vat","text":"The VAT rate table is in tax/rates.ts."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"logging","text":"Logs are JSON lines written by pino."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"monitoring","text":"Errors are reported to Sentry, project shop-web."}
+{"type":"entry","project":"shop","kind":"howto","scope":"project","key":"deploy","text":"Deploy to staging with make ship-staging; production needs a tag."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"staging url","text":"Staging runs at stage.acme.dev."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"admin","text":"The admin panel is under /backoffice and needs the staff role."}
+{"type":"entry","project":"shop","kind":"decision","scope":"project","key":"cache","text":"Product pages are cached for 60 seconds at the edge."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"rate limit","text":"The public API allows 100 requests per minute per key."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"cron","text":"The nightly stock sync runs at 02:30."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"stock source","text":"Stock levels come from the warehouse system Lagerix over SFTP."}
+{"type":"entry","project":"shop","kind":"decision","scope":"project","key":"pdf","text":"Invoices are rendered to PDF with Puppeteer."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"invoice numbers","text":"Invoice numbers start at 100000 and must have no gaps."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"browser support","text":"Safari 15 is the oldest browser we support."}
+{"type":"entry","project":"shop","kind":"howto","scope":"project","key":"seed user","text":"The seed creates the test login qa@acme.dev with the staff role."}
+{"type":"entry","project":"shop","kind":"decision","scope":"project","key":"state management","text":"The frontend uses TanStack Query, no Redux."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"forms","text":"Forms use react-hook-form with zod resolvers."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"upload limit","text":"nginx limits uploads to 10 MB in deploy/nginx.conf."}
+{"type":"entry","project":"shop","kind":"decision","scope":"project","key":"monorepo","text":"The mobile app lives in apps/mobile in the same repository."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"mobile","text":"The mobile app is built with Expo."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"analytics","text":"Analytics events go to Plausible, never to Google."}
+{"type":"entry","project":"shop","kind":"decision","scope":"project","key":"auth","text":"Login uses magic links; there are no passwords."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"gdpr","text":"Customer data is deleted 90 days after account closure."}
+{"type":"entry","project":"shop","kind":"howto","scope":"project","key":"translations","text":"Add a translation key to locales/de.json first, then the others."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"docker","text":"Local services start with docker compose up -d db redis."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"docs","text":"The API documentation is generated into docs/api with openapi."}
+{"type":"entry","project":"shop","kind":"fact","scope":"project","key":"cart","text":"A cart expires after 14 days."}
+{"type":"entry","project":"shop","kind":"decision","scope":"project","key":"ids","text":"Order ids are ULIDs, not auto increment numbers."}
+{"type":"entry","project":"bank","kind":"rule","scope":"project","key":"deploy","text":"Deploy the ledger service only after bnk-approval from the risk team."}
+{"type":"entry","project":"bank","kind":"fact","scope":"project","key":"api port","text":"The ledger API of bnk listens on port 7001."}
+{"type":"entry","project":"bank","kind":"fact","scope":"project","key":"database","text":"bnk stores accounts in Oracle."}
+{"type":"entry","project":"bank","kind":"decision","scope":"project","key":"payments","text":"bnk settles payments through SEPA batches."}
+{"type":"entry","project":"bank","kind":"howto","scope":"project","key":"release","text":"bnk releases are cut every second Thursday."}
+{"type":"entry","project":"bank","kind":"fact","scope":"project","key":"redis","text":"The bnk sessions live in Redis cluster bnk-cache."}
+{"type":"entry","project":"bank","kind":"fact","scope":"project","key":"staging url","text":"bnk staging is at bnk.internal."}
+{"type":"entry","project":"bank","kind":"fact","scope":"project","key":"mail provider","text":"bnk sends mail through its own relay."}
+{"type":"task","project":"shop","chat":"checkout","prompt":"the coupon field rejects valid codes","text":"Fixed coupon validation in coupons.ts: codes were compared case sensitive (function normalizeCoupon)."}
+{"type":"task","project":"shop","chat":"checkout","prompt":"orders are sometimes charged twice","text":"Added an idempotency key to createCharge in stripe.ts to stop double charges."}
+{"type":"task","project":"shop","chat":"checkout","prompt":"the cart total is off by one cent","text":"Fixed rounding in cartTotal by summing integer cents in totals.ts."}
+{"type":"task","project":"shop","chat":"checkout","prompt":"add Apple Pay","text":"Added Apple Pay through the Stripe Payment Request button in PayButton.tsx."}
+{"type":"task","project":"shop","chat":"checkout","prompt":"shipping cost for Austria is wrong","text":"Corrected the Austria zone in shippingZones.ts to 6.90 EUR."}
+{"type":"task","project":"shop","chat":"accounts","prompt":"users stay logged in after logout","text":"Logout now clears the session cookie and deletes the row in sessions (destroySession)."}
+{"type":"task","project":"shop","chat":"accounts","prompt":"magic link emails arrive late","text":"The mailer queue had concurrency 1; raised it to 8 in worker.ts."}
+{"type":"task","project":"shop","chat":"accounts","prompt":"let users delete their account","text":"Added account closure with a 90 day grace in closeAccount.ts."}
+{"type":"task","project":"shop","chat":"accounts","prompt":"password reset page still linked","text":"Removed the dead password reset link from LoginForm.tsx."}
+{"type":"task","project":"shop","chat":"reports","prompt":"monthly revenue report times out","text":"Added an index on orders(created_at) in migration 0042 to fix the slow revenue query."}
+{"type":"task","project":"shop","chat":"reports","prompt":"export the report as CSV","text":"Added CSV export with semicolons in exportCsv.ts."}
+{"type":"task","project":"shop","chat":"reports","prompt":"the dashboard numbers differ from accounting","text":"Dashboard now counts refunds with a minus sign in kpi.ts."}
+{"type":"task","project":"shop","chat":"catalog","prompt":"product images load slowly","text":"Switched product images to WebP with sizes attribute in ProductImage.tsx."}
+{"type":"task","project":"shop","chat":"catalog","prompt":"search finds nothing for umlauts","text":"Added the unaccent extension so search matches umlauts (migration 0051)."}
+{"type":"task","project":"shop","chat":"catalog","prompt":"variants show the wrong stock","text":"Stock is now read per variant SKU in stockSync.ts."}
+{"type":"task","project":"shop","chat":"catalog","prompt":"sold out products still in the sitemap","text":"Sitemap skips sold out products in sitemap.ts."}
+{"type":"task","project":"shop","chat":"infra","prompt":"the build takes 9 minutes","text":"Cached node_modules in the GitHub workflow; build is down to 3 minutes."}
+{"type":"task","project":"shop","chat":"infra","prompt":"staging runs out of disk","text":"Added docker image pruning to the staging cron, disk was full."}
+{"type":"task","project":"shop","chat":"infra","prompt":"set up error alerts","text":"Sentry alerts go to the #shop-alerts channel."}
+{"type":"task","project":"shop","chat":"infra","prompt":"certificate expired on the media domain","text":"Renewed the media certificate with certbot and added auto renewal."}
+{"type":"task","project":"shop","chat":"mobile","prompt":"the app crashes on Android when offline","text":"Offline crash fixed with a NetInfo guard in useOnline.ts."}
+{"type":"task","project":"shop","chat":"mobile","prompt":"push notifications for order status","text":"Added order status push notifications with expo-notifications."}
+{"type":"task","project":"shop","chat":"mobile","prompt":"deep links open the browser","text":"Configured the app scheme acmeshop so deep links open the app."}
+{"type":"task","project":"bank","chat":"ledger","prompt":"deploy failed on friday","text":"bnk: bnk deploy script failed because the ledger lock was held."}
+{"type":"task","project":"bank","chat":"ledger","prompt":"coupon codes for premium accounts","text":"bnk: bnk added fee waivers as coupon codes in ledger-fees.kt."}
+{"type":"task","project":"bank","chat":"ledger","prompt":"double charged customers","text":"bnk: bnk fixed duplicate SEPA debits with an idempotency table."}
+{"type":"task","project":"bank","chat":"ledger","prompt":"logout does not work","text":"bnk: bnk logout now revokes the refresh token."}
+{"type":"case","id":"entry-0","group":"entry","prompt":"which port does the API server listen on?","need":["port 4310"]}
+{"type":"case","id":"entry-1","group":"entry","prompt":"the integration tests fail to connect to Redis","need":["port 6390"]}
+{"type":"case","id":"entry-2","group":"entry","prompt":"reset the local database for me","need":["db:drop"]}
+{"type":"case","id":"entry-3","group":"entry","prompt":"add a new endpoint for gift cards","need":["schemas.ts"]}
+{"type":"case","id":"entry-4","group":"entry","prompt":"the Stripe webhooks are not verified","need":["/hooks/stripe"]}
+{"type":"case","id":"entry-5","group":"entry","prompt":"where do translations live and which language is default?","need":["default language"]}
+{"type":"case","id":"entry-6","group":"entry","prompt":"the VAT on the invoice is rounded wrong","need":["rounded per line"]}
+{"type":"case","id":"entry-7","group":"entry","prompt":"invoice numbers have a gap","need":["no gaps"]}
+{"type":"case","id":"entry-8","group":"entry","prompt":"raise the upload limit in nginx","need":["deploy/nginx.conf"]}
+{"type":"case","id":"entry-9","group":"entry","prompt":"make a release of this version","need":["push the tag"]}
+{"type":"case","id":"entry-10","group":"entry","prompt":"where are product images stored?","need":["shop-media"]}
+{"type":"case","id":"entry-11","group":"entry","prompt":"the nightly stock sync did not run","need":["02:30"]}
+{"type":"case","id":"synonym-12","group":"synonym","prompt":"ship the new build to the test server","need":["make ship-staging"]}
+{"type":"case","id":"synonym-13","group":"synonym","prompt":"customers are billed in which data type?","need":["stored as integer cents"]}
+{"type":"case","id":"synonym-14","group":"synonym","prompt":"how do we sign people in?","need":["magic links"]}
+{"type":"case","id":"synonym-15","group":"synonym","prompt":"where do we see crashes from production?","need":["Sentry"]}
+{"type":"case","id":"synonym-16","group":"synonym","prompt":"visitor tracking for the landing page","need":["Plausible"]}
+{"type":"case","id":"synonym-17","group":"synonym","prompt":"which background job system delivers messages to customers?","need":["BullMQ"]}
+{"type":"case","id":"synonym-18","group":"synonym","prompt":"how long until an abandoned basket disappears?","need":["14 days"]}
+{"type":"case","id":"synonym-19","group":"synonym","prompt":"remove personal information of former clients","need":["90 days"]}
+{"type":"case","id":"synonym-20","group":"synonym","prompt":"where is the back office for employees?","need":["/backoffice"]}
+{"type":"case","id":"synonym-21","group":"synonym","prompt":"throttling for external callers","need":["100 requests"]}
+{"type":"case","id":"synonym-22","group":"synonym","prompt":"make the document a customer downloads after buying","need":["Puppeteer"]}
+{"type":"case","id":"synonym-23","group":"synonym","prompt":"connect to the warehouse inventory feed","need":["Lagerix"]}
+{"type":"case","id":"earlier-24","group":"earlier","prompt":"the coupon code is rejected again","need":["normalizeCoupon"]}
+{"type":"case","id":"earlier-25","group":"earlier","prompt":"a customer says they paid twice","need":["idempotency key"]}
+{"type":"case","id":"earlier-26","group":"earlier","prompt":"the revenue report is slow again","need":["0042"]}
+{"type":"case","id":"earlier-27","group":"earlier","prompt":"search does not find words with umlauts","need":["unaccent"]}
+{"type":"case","id":"earlier-28","group":"earlier","prompt":"the app crashes without internet on Android","need":["NetInfo"]}
+{"type":"case","id":"earlier-29","group":"earlier","prompt":"the CSV export needs one more column","need":["exportCsv.ts"]}
+{"type":"case","id":"earlier-30","group":"earlier","prompt":"disk is full on staging again","need":["image pruning"]}
+{"type":"case","id":"earlier-31","group":"earlier","prompt":"logout leaves the user signed in","need":["destroySession"]}
+{"type":"case","id":"earlier-32","group":"earlier","prompt":"what did we do about deep links?","need":["acmeshop"]}
+{"type":"case","id":"earlier-33","group":"earlier","prompt":"the sitemap lists products we cannot sell","need":["sitemap.ts"]}
+{"type":"case","id":"earlier-34","group":"earlier","prompt":"Stimmt die Versandkosten-Berechnung für Österreich? check shippingZones.ts","need":["6.90"]}
+{"type":"case","id":"earlier-35","group":"earlier","prompt":"change something in stockSync.ts","need":["variant SKU"]}
+{"type":"case","id":"none-36","group":"none","prompt":"hello, are you there?","need":[]}
+{"type":"case","id":"none-37","group":"none","prompt":"thanks, that's all for today","need":[]}
+{"type":"case","id":"none-38","group":"none","prompt":"what is the difference between let and const?","need":[]}
+{"type":"case","id":"none-39","group":"none","prompt":"write a haiku about autumn","need":[]}
+{"type":"case","id":"none-40","group":"none","prompt":"rename this variable to total","need":[]}
+{"type":"case","id":"none-41","group":"none","prompt":"can you explain what a closure is?","need":[]}
+{"type":"case","id":"none-42","group":"none","prompt":"make this paragraph sound friendlier","need":[]}
+{"type":"case","id":"none-43","group":"none","prompt":"what is 17 times 23?","need":[]}
+{"type":"case","id":"none-44","group":"none","prompt":"gracias, hasta luego","need":[]}
+{"type":"case","id":"none-45","group":"none","prompt":"good morning!","need":[]}

@@ -36,6 +36,21 @@ only the percentages.
 | largest context | ≤ 9,500 characters | above 10,000 Claude's CLI moves it into a file |
 | memory entries a new chat is given | 100% | one memory for all providers |
 
+## Finding the right memory (`evals/retrieval.ts`)
+
+| goal | number | why |
+|---|---|---|
+| what a prompt needs is in the context | ≥ 90% | it is in the memory, so asking the user again is a failure |
+| rules and preferences on a fresh or compacted thread | 100% | a rule that isn't sent will be broken |
+| prompts needing nothing that get earlier work | ≤ 10% | wrong context costs more than none |
+| contexts showing another project | 0 | projects must not mix |
+| building the context with 5,000 summaries, p95 | ≤ 150 ms | the user waits for it |
+| largest context | ≤ 9,500 characters | Claude's limit for added context |
+
+Prompts that use other words than the entry ("deploy" / "release") are counted on their own: that is what matching by
+words misses, and what an embedding model would have to win. Entries are few enough here to all fit a large window, so
+the small windows are where the choosing is tested.
+
 ## Undo (`evals/undo.ts`)
 
 All four at 100%: other chats' work survives, this chat's changes are taken back, the preview says what undo does,
