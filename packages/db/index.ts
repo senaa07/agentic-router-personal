@@ -11,7 +11,16 @@ export const Workspace = new mongoose.Schema({
 
 export const Session = new mongoose.Schema(
     {
-        conversation: [mongoose.Schema.Types.Mixed],
+        // Before storage 2; now in the messages and tasks collections. Read only by the migration
+        conversation: { type: [mongoose.Schema.Types.Mixed], default: [] },
+        storage: { type: Number, required: false }, // 2: messages and tasks are in their own collections
+        // The number of the last message, and what the page shows of a chat without loading its messages
+        lastSeq: { type: Number, default: 0 },
+        count: { type: Number, default: 0 },
+        lastTask: { type: Number, default: 0 },
+        title: { type: String, required: false }, // the start of the first prompt
+        totals: { type: mongoose.Schema.Types.Mixed, default: {} },
+        updatedAt: { type: Date, default: () => new Date() },
         workspace: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "Workspace",
@@ -29,7 +38,7 @@ export const Session = new mongoose.Schema(
         // Agent -> the thread's running total cost (USD) after its last run; unset with the thread
         costTotals: { type: mongoose.Schema.Types.Mixed, required: false },
         // One per user message that started a run; see apps/backend/src/services/runs/tasks.ts
-        tasks: { type: [mongoose.Schema.Types.Mixed], default: [] },
+        tasks: { type: [mongoose.Schema.Types.Mixed], default: [] }, // before storage 2
         // Files rolled back or restored by undo/redo since the last run ({ rolledBack, restored }), and the note built from them
         pendingNote: { type: String, required: false },
         pendingPaths: { type: mongoose.Schema.Types.Mixed, required: false },
@@ -53,6 +62,40 @@ export const Session = new mongoose.Schema(
     // Keep an empty threads object; by default Mongoose drops it
     { minimize: false },
 );
+
+const { ObjectId, Mixed } = mongoose.Schema.Types;
+
+// One document per message. s: session, seq: its place in the chat, mid: the id the page knows, n: its task
+export const ChatMessage = new mongoose.Schema(
+    { s: { type: ObjectId, required: true }, seq: { type: Number, required: true }, mid: { type: String, required: true }, n: Number, role: { type: String, required: true }, payload: { type: Mixed, required: true }, at: { type: Date, required: true } },
+    { minimize: false, versionKey: false },
+);
+ChatMessage.index({ s: 1, seq: 1 }, { unique: true });
+ChatMessage.index({ s: 1, mid: 1 }, { unique: true });
+// Prompts only: an index over answers too would be larger than the data
+ChatMessage.index({ "payload.message": "text" }, { partialFilterExpression: { role: "user" }, default_language: "none" });
+
+// One document per task: the fields of Task in commons, plus s and base (the snapshot before step 1, never sent to the browser)
+export const ChatTask = new mongoose.Schema({ s: { type: ObjectId, required: true }, n: { type: Number, required: true }, messageId: String, status: String }, { strict: false, minimize: false, versionKey: false });
+ChatTask.index({ s: 1, n: 1 }, { unique: true });
+ChatTask.index({ status: 1 }, { partialFilterExpression: { status: "running" } });
+ChatTask.index({ s: 1, status: 1, n: -1 });
+
+// One fact, rule or preference; the fields of MemoryEntry in commons
+export const Memory = new mongoose.Schema(
+    { kind: { type: String, required: true }, scope: { type: String, required: true }, scopeId: { type: String, required: true }, key: String, text: { type: String, required: true }, saidBy: { type: String, required: true }, source: Mixed, status: { type: String, required: true, default: "active" }, statusBefore: String, replacedBy: String, files: Mixed, pinned: { type: Boolean, default: false }, lastUsedAt: Date },
+    { timestamps: true, versionKey: false },
+);
+Memory.index({ scopeId: 1, status: 1, kind: 1 });
+Memory.index({ scopeId: 1, key: 1 }, { unique: true, partialFilterExpression: { status: "active", key: { $exists: true } } });
+Memory.index({ "source.sessionId": 1, "source.n": 1 });
+
+// What happened, short. Level 0: one task; 1: up to 50 tasks; 2: up to 50 of level 1
+export const Summary = new mongoose.Schema(
+    { s: { type: ObjectId, required: true }, level: { type: Number, required: true }, fromN: { type: Number, required: true }, toN: { type: Number, required: true }, text: { type: String, required: true }, at: { type: Date, default: () => new Date() } },
+    { versionKey: false },
+);
+Summary.index({ s: 1, level: 1, fromN: 1 }, { unique: true });
 
 // An MCP server or local plugin the user can switch on per project.
 // config holds the SDK settings (command/args/env, url/headers, or path), incl. secrets
@@ -100,6 +143,12 @@ export const Settings = new mongoose.Schema(
     { minimize: false },
 );
 
+Session.index({ workspace: 1, updatedAt: -1 });
+
+export const ChatMessageModel = mongoose.model("ChatMessage", ChatMessage, "messages");
+export const ChatTaskModel = mongoose.model("ChatTask", ChatTask, "tasks");
+export const MemoryModel = mongoose.model("Memory", Memory, "memories");
+export const SummaryModel = mongoose.model("Summary", Summary, "summaries");
 export const SessionModel = mongoose.model("Session", Session);
 export const SettingsModel = mongoose.model("Settings", Settings);
 export const WorkspaceModel = mongoose.model("Workspace", Workspace);

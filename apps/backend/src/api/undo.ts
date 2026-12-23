@@ -2,7 +2,8 @@ import { ListStepsSchema, RedoSchema, UndoSchema, type IncomingMessgageType, typ
 import { errorKind } from "../lib/errors";
 import { invalid } from "../middleware/validate";
 import { holdSession } from "../middleware/hold";
-import { latestChangedTask, listPaths, listSteps, previewUndo, redo, sessionState, undo } from "../services/runs/tasks";
+import { sessionState } from "../services/runs/tasks";
+import { latestChangedTask, listPaths, listSteps, previewUndo, redo, undo } from "../services/runs/undo";
 import { sendSessionState } from "../services/runs/status";
 import type { Client } from "../lib/client";
 

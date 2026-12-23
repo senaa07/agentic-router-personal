@@ -1,3 +1,5 @@
+import type { ChatOutgoing, SessionInfo } from "./chat";
+import type { MemoryOutgoing } from "./memory";
 import z from "zod";
 import {
     AGENT_IDS,
@@ -49,6 +51,8 @@ export type AssistantMessageAddedType = {
 export type OutgoingMessageType = OutgoingBody & { requestId?: string };
 type OutgoingBody =
     | ModelsOutgoing
+    | ChatOutgoing
+    | MemoryOutgoing
     | {
           type: "workspace-created";
           payload: WorkspaceCreatedSchemaType;
@@ -84,7 +88,8 @@ type OutgoingBody =
       }
     | {
           type: "session-updated";
-          payload: { id: string; agent: AgentId; tasks: Task[]; canRedo: boolean };
+          // tasks: the changed ones, merged into the page's own by n. session: the row of the chat list
+          payload: { id: string; agent: AgentId; tasks: Task[]; canRedo: boolean; session?: SessionInfo };
       }
     | {
           type: "task-steps";
@@ -127,7 +132,8 @@ type OutgoingBody =
     | {
           // Streamed live: a chunk of the agent's reply text, from the API's text_delta events
           type: "text-delta";
-          payload: { sessionId: string; text: string };
+          // at: how many characters came before it, so a tab that joined late neither repeats nor misses any
+          payload: { sessionId: string; text: string; at?: number };
       }
     | {
           // Ack for stop-run; the run then ends with an assistant-message of type "stopped"
@@ -426,7 +432,9 @@ export type UndoPreview = {
     sessionId: string;
     n: number;
     step?: number;
-    files: { path: string; changedSince: boolean }[];
+    // restore: back to the state before. merge: only this chat's lines go, later changes stay. conflict: both changed the same lines, so it is left alone unless chosen
+    // others: later tasks of other chats in this file
+    files: { path: string; changedSince: boolean; action?: "restore" | "merge" | "conflict"; others?: { sessionId: string; label: string; n: number }[] }[];
 };
 export type TaskStep = {
     n: number;

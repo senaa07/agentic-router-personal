@@ -1,4 +1,6 @@
 import z from "zod";
+import type { ChatIncoming } from "./chat";
+import type { MemoryIncoming } from "./memory";
 import type { ModelsIncoming } from "./models";
 
 // For the backend, which parses catalogue responses with it but has no zod of its own
@@ -117,7 +119,7 @@ export const ListStepsSchema = taskRef;
 export type ListStepsSchemaType = z.infer<typeof ListStepsSchema>;
 
 // n 0 = the server picks the latest task, not undone, that changed files (the typed /undo)
-export const UndoSchema = taskRef.extend({ n: z.number().int().nonnegative(), step: z.number().int().positive().optional() });
+export const UndoSchema = taskRef.extend({ n: z.number().int().nonnegative(), step: z.number().int().positive().optional(), overwrite: z.array(z.string().max(4096)).max(1000).optional() }); // overwrite: files in conflict to put back anyway
 export type UndoSchemaType = z.infer<typeof UndoSchema>;
 
 // force: redo even over files that changed since the undo
@@ -361,6 +363,8 @@ export type VerifyProviderSchemaType = z.infer<typeof VerifyProviderSchema>;
 export type IncomingMessgageType = IncomingBody & { requestId?: string };
 type IncomingBody =
     | ModelsIncoming
+    | ChatIncoming
+    | MemoryIncoming
     | {
           type: "create-workspace";
           payload: CreateWorkspaceSchemaType;
