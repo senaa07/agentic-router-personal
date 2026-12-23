@@ -5,6 +5,8 @@ import { getAdapter, realPath, requireAvailable } from "../../adapters/index";
 import { dirsFor } from "../memory/store";
 import { pauseOpenGoal } from "./goal";
 import { rulesDir, rulesFile } from "../memory/rules";
+import { copyMessages, deleteChat } from "../chat/store";
+import { sessionInfo } from "../chat/info";
 
 // /fork: a new session in the same workspace. The provider copies its thread; the chat and the session rules are copied here.
 // Tasks and undo history are not: the copy starts with none. The caller holds the session (runningSessions).
@@ -24,7 +26,11 @@ export async function forkSession(sessionId: string, signal: AbortSignal): Promi
     const made = await SessionModel.create({
         workspace: session.workspace,
         agent,
-        conversation: session.conversation,
+        storage: 2,
+        count: session.count,
+        lastSeq: session.lastSeq,
+        title: session.title,
+        totals: session.totals,
         threads: { [agent]: copy },
         ...(total !== undefined && { costTotals: { [agent]: total } }),
         skills: session.skills,
@@ -36,6 +42,14 @@ export async function forkSession(sessionId: string, signal: AbortSignal): Promi
         pendingReview: session.pendingReview,
         name,
     });
+    try {
+        await copyMessages(sessionId, String(made._id));
+    } catch (e) {
+        // Half a copy would pass for the whole chat
+        await deleteChat(String(made._id));
+        await SessionModel.deleteOne({ _id: made._id });
+        throw e;
+    }
     // A copy of the rules the session has learned; a session without any has nothing to copy
     const from = rulesDir(dirsFor({ id: String(workspace._id), name: workspace.name }, sessionId).session);
     if (await stat(from).then(() => true, () => false)) {
@@ -45,5 +59,5 @@ export async function forkSession(sessionId: string, signal: AbortSignal): Promi
         const file = rulesFile(to);
         if (await stat(file).then(() => true, () => false)) await writeFile(file, (await readFile(file, "utf8")).replace(/^Checked up to task \d+/im, "Checked up to task 0"));
     }
-    return { type: "session-created", payload: { id: String(made._id), workspaceId: String(workspace._id), agent, name, messages: made.toObject().conversation as never } };
+    return { type: "session-created", payload: { id: String(made._id), workspaceId: String(workspace._id), agent, name, session: await sessionInfo(String(made._id)) } };
 }

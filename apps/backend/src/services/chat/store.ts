@@ -1,6 +1,6 @@
 // The only place that reads and writes the messages and tasks of a chat. One document each, ordered by a number per chat,
 // so no read or write depends on how long the chat is.
-import { ChatMessageModel as Messages, ChatTaskModel as Tasks, SessionModel, SummaryModel } from "db/client";
+import { ChatMessageModel as Messages, ChatTaskModel as Tasks, MemoryModel, SessionModel, SummaryModel } from "db/client";
 import { PAGE_SIZE, type ChatMessage, type Message, type SearchHit, type Task } from "commons/types";
 
 export type StoredTask = Task & { base: string }; // base: the snapshot before step 1, never sent to the browser
@@ -166,4 +166,6 @@ export async function deleteChat(sessionId: string): Promise<void> {
     }
     await Tasks.deleteMany({ s: sessionId });
     await SummaryModel.deleteMany({ s: sessionId });
+    await MemoryModel.deleteMany({ scope: "session", scopeId: sessionId });
+    saved.delete(sessionId);
 }

@@ -1,4 +1,6 @@
-import type { AgentId, OutgoingMessageType, Task } from "commons/types";
+import type { AgentId, OutgoingMessageType } from "commons/types";
+import { tasksOf } from "../chat/store";
+import { metrics } from "../../lib/metrics";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter } from "../../adapters/index";
 import { rulesStatus } from "../memory/rules";
@@ -11,11 +13,11 @@ import type { Client } from "../../lib/client";
 const inline = (s: string, max = 200) => "`" + s.replace(/\s+/g, " ").replace(/`/g, "'").trim().slice(0, max) + "`";
 
 // The session's tasks and redo state; skipped if the session was deleted meanwhile
-export async function sendSessionState(client: Client, sessionId: string) {
+export async function sendSessionState(client: Client, sessionId: string, ns?: number[]) {
     try {
         client.broadcast({
             type: "session-updated",
-            payload: await sessionState(sessionId),
+            payload: await sessionState(sessionId, ns),
         });
     } catch (e) {
         console.error("Couldn't send session state:", e);
@@ -24,11 +26,15 @@ export async function sendSessionState(client: Client, sessionId: string) {
 
 // /status and /memory: read-only, from this session's files and this project's memory folder.
 export async function sessionStatus(data: { sessionId: string; what: string }): Promise<OutgoingMessageType> {
-    const session = await SessionModel.findById(data.sessionId).select("workspace agent tasks");
+    const session = await SessionModel.findById(data.sessionId).select("workspace agent");
     const workspace = session && (await WorkspaceModel.findById(session.workspace));
     if (!session || !workspace) throw new Error("Session not found. It may have been deleted.");
     const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, data.sessionId);
     const sessionId = data.sessionId;
+    if (data.what === "metrics") {
+        const rows = metrics().map((m) => `| ${m.name} | ${m.count} | ${m.p50} | ${m.p95} | ${m.max} |`);
+        return { type: "notice", payload: { sessionId, title: "Metrics", text: rows.length ? ["| what | count | p50 ms | p95 ms | max ms |", "|---|---|---|---|---|", ...rows].join("\n") : "Nothing measured yet." } };
+    }
     if (data.what === "diff") return { type: "notice", payload: { sessionId, title: "Changes", text: `~~~diff
 ${await projectDiff(workspace.path)}
 ~~~` } };
@@ -37,7 +43,8 @@ ${await projectDiff(workspace.path)}
         const text = files.map((f) => `## ${f.name}\n\n${f.text}${f.cut ? "\n\n(cut here)" : ""}`).join("\n\n");
         return { type: "notice", payload: { sessionId, title: "Project memory", text: text || "No memory files yet." } };
     }
-    const tasks = session.tasks as Task[];
+    // ponytail: the files changed are counted over the newest 200 tasks
+    const tasks = await tasksOf(sessionId, { last: 200 });
     const lines = [`**Provider:** ${getAdapter(session.agent as AgentId).name}`];
     const last = tasks[tasks.length - 1];
     if (!last) lines.push("No tasks yet.");
@@ -59,7 +66,7 @@ ${await projectDiff(workspace.path)}
         }
     }
     lines.push(await rulesStatus(dirs.session, tasks).catch(() => "Rules: couldn't be read"));
-    lines.push(`**Files changed this session:** ${changed.size || "none"}`);
+    lines.push(`**Files changed ${tasks[0] && tasks[0].n > 1 ? `since task ${tasks[0].n}` : "this session"}:** ${changed.size || "none"}`);
     // ponytail: 50 files at most
     for (const [f, c] of [...changed].slice(0, 50)) lines.push(`- ${inline(f, 120)} +${c.added} -${c.removed}`);
     if (changed.size > 50) lines.push(`- and ${changed.size - 50} more`);

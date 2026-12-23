@@ -12,6 +12,8 @@ import { forkSession } from "../services/runs/fork";
 import { sessionState } from "../services/runs/tasks";
 import { sessionStatus } from "../services/runs/status";
 import { removeDir } from "./workspaces";
+import { deleteChat } from "../services/chat/store";
+import { sessionInfo } from "../services/chat/info";
 
 export async function createSession(msg: Extract<IncomingMessgageType, { type: "create-session" }>): Promise<OutgoingMessageType> {
     const { success, data, error } = CreateSessionSchema.safeParse(
@@ -32,7 +34,7 @@ export async function createSession(msg: Extract<IncomingMessgageType, { type: "
     const session = await SessionModel.create({
         workspace: data.workspaceId,
         agent: data.agent,
-        conversation: [],
+        storage: 2,
     });
 
     return {
@@ -41,6 +43,7 @@ export async function createSession(msg: Extract<IncomingMessgageType, { type: "
             id: session._id.toString(),
             workspaceId: data.workspaceId,
             agent: data.agent,
+            session: await sessionInfo(session._id.toString()),
         },
     };
 }
@@ -87,14 +90,14 @@ export async function deleteSession(msg: Extract<IncomingMessgageType, { type: "
         String(doomed?.workspace),
         [data.sessionId],
         async () => {
-            const result = await SessionModel.deleteOne({
-                _id: data.sessionId,
-            });
-            if (result.deletedCount === 0) {
+            if (!(await SessionModel.exists({ _id: data.sessionId }))) {
                 throw new Error(
                     "Session not found. It may have been deleted.",
                 );
             }
+            // The messages first: a stop half way leaves a chat that can be deleted again
+            await deleteChat(data.sessionId);
+            await SessionModel.deleteOne({ _id: data.sessionId });
             if (workspace) {
                 const dirs = dirsFor(
                     { id: String(workspace._id), name: workspace.name },
@@ -161,7 +164,7 @@ export async function switchAgent(msg: Extract<IncomingMessgageType, { type: "sw
             const r = await SessionModel.updateOne({ _id: data.sessionId }, { $set: { agent: data.agent } });
             if (r.matchedCount === 0) throw new Error("Session not found. It may have been deleted.");
         }
-        return { type: "session-updated", payload: await sessionState(data.sessionId) };
+        return { type: "session-updated", payload: await sessionState(data.sessionId, []) };
     } catch (e) {
         console.error(`switch-agent failed: ${errorKind(e)}`);
         return { type: "error", payload: { message: e instanceof Error ? e.message : String(e) } };

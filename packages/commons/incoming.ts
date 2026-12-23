@@ -52,7 +52,7 @@ export const CompactSessionSchema = z.object({ sessionId: objectId });
 export type CompactSessionSchemaType = z.infer<typeof CompactSessionSchema>;
 
 // What /status, /memory and /diff show
-export const SessionInfoSchema = z.object({ sessionId: objectId, what: z.enum(["status", "memory", "diff"]) });
+export const SessionInfoSchema = z.object({ sessionId: objectId, what: z.enum(["status", "memory", "diff", "metrics"]) });
 export type SessionInfoSchemaType = z.infer<typeof SessionInfoSchema>;
 
 // /effort: a level, "auto" clears it, none shows the current one
