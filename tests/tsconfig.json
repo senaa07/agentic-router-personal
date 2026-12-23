@@ -1,0 +1,8 @@
+{
+    "extends": "../apps/backend/tsconfig.json",
+    "compilerOptions": {
+        "typeRoots": ["../apps/backend/node_modules/@types"],
+        "paths": { "ws": ["../apps/backend/node_modules/@types/ws"] }
+    },
+    "include": ["."]
+}
