@@ -254,11 +254,19 @@ function Details({ repo }: { repo: string }) {
 }
 
 // One download option, the recommended one first, and one big button
-function DownloadBox({ details: d }: { details: HubModelDetails }) {
+export function DownloadBox({ details: d }: { details: HubModelDetails }) {
     const { local, chooseModel } = useContext(AppContext);
     const [tag, setTag] = useState(() => (d.files.find((f) => f.recommended) ?? d.files.find((f) => !f.unsupported))?.tag ?? "");
-    const f = d.files.find((x) => x.tag === tag);
-    if (!f) return <p className="text-sm text-muted-foreground">No versions that can be downloaded.</p>;
+    const f = d.files.find((x) => x.tag === tag) ?? d.files.find((x) => !x.unsupported);
+    if (!f) {
+        // Each reason once, put after a colon
+        const why = [...new Set(d.files.map((x) => clean(x.unsupported, 200)?.replace(/\.$/, "").replace(/^(?!Ollama)./, (c) => c.toLowerCase())))];
+        return (
+            <p className="text-sm text-muted-foreground">
+                {why.length ? `No version can be downloaded: ${why.join("; ")}. Look for another upload of this model whose versions are single files.` : "This repository has no GGUF files that can be used."}
+            </p>
+        );
+    }
     const state = local.state;
     const running = !!state?.ollama.running;
     // The live list is newer than what came with the details
@@ -271,7 +279,7 @@ function DownloadBox({ details: d }: { details: HubModelDetails }) {
             <p id="option-label" className="text-sm font-medium">
                 Choose a download option
             </p>
-            <Select value={tag} onValueChange={setTag}>
+            <Select value={f.tag} onValueChange={setTag}>
                 <SelectTrigger aria-labelledby="option-label" className="w-full data-[size=default]:h-auto">
                     <SelectValue />
                 </SelectTrigger>

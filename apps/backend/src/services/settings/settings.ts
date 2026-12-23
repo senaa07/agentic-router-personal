@@ -65,7 +65,7 @@ export const PROVIDERS: Record<
     openai: {
         name: "OpenAI",
         agents: ["codex"],
-        note: "Used by Codex once its adapter is implemented.",
+        note: "Optional. Without a key, Codex uses your Codex CLI login (codex login).",
         verifyKey: (key) =>
             verifyByListingModels(
                 "OpenAI",

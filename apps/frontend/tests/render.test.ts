@@ -59,3 +59,32 @@ test("200 messages, 100 streamed pieces and 50 typed characters draw no old answ
 
     await act(async () => root.unmount());
 }, 20_000);
+
+test("a model with no usable version says why", async () => {
+    const { act, createElement } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { DownloadBox } = await import("../src/Discover");
+    const { AppContext } = await import("../src/context/AppContext");
+
+    const text = (n: any): string => (n.childNodes.length ? n.childNodes.map(text).join("") : (n.nodeValue ?? ""));
+    const shown = async (files: object[]) => {
+        const container = document.createElement("div");
+        const root = createRoot(container);
+        const context = { local: { state: null, errors: {} }, chooseModel: () => {} };
+        await act(async () => root.render(createElement(AppContext.Provider, { value: context as any }, createElement(DownloadBox, { details: { files } as any }))));
+        const out = text(container);
+        await act(async () => root.unmount());
+        return out;
+    };
+    const split = "Split into several files, which Ollama can't download.";
+    const named = "Ollama can't download a file with this name.";
+    const file = (tag: string, unsupported: string) => ({ tag, file: `${tag}.gguf`, unsupported });
+
+    expect(await shown([])).toBe("This repository has no GGUF files that can be used.");
+    expect(await shown([file("Q4", split), file("Q8", split)])).toBe(
+        "No version can be downloaded: split into several files, which Ollama can't download. Look for another upload of this model whose versions are single files.",
+    );
+    expect(await shown([file("Q4", split), file("a b", named), file("Q8", split)])).toBe(
+        "No version can be downloaded: split into several files, which Ollama can't download; Ollama can't download a file with this name. Look for another upload of this model whose versions are single files.",
+    );
+});
