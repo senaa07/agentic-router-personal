@@ -8,6 +8,7 @@ const sandbox = mkdtempSync("/tmp/ar-return-");
 const { SessionModel, WorkspaceModel } = await import("db/client");
 const { migrateChats } = await import("../src/services/chat/migrate");
 const chat = await import("../src/services/chat/store");
+const { moveSteps } = await import("../src/services/chat/splitLogs");
 const { appendStep, dirsFor, readSteps } = await import("../src/services/memory/store");
 const { openRepo, snapshot } = await import("../src/services/history/history");
 const { undo } = await import("../src/services/runs/undo");
@@ -43,6 +44,21 @@ test("what the older version added gets new numbers, its step logs move with it,
     expect(await migrateChats()).toEqual({ converted: 1, failed: [] });
     await work("two.txt", "2026-01-02T10:00:00.000Z"); // arrays again, task 1 again, in the same log file
     const arrays = (await SessionModel.collection.findOne({ _id }))!;
+
+    // The last write fails: what was added is taken back, and nothing may be written until it is finished
+    const sessions = SessionModel.collection;
+    const write = sessions.updateOne;
+    (sessions as any).updateOne = (filter: any, update: any) => (update.$set?.lastSeq ? Promise.reject(new Error("disk full")) : write.call(sessions, filter, update));
+    try {
+        expect(await migrateChats()).toEqual({ converted: 0, failed: [id] });
+    } finally {
+        sessions.updateOne = write;
+    }
+    expect((await chat.page(id)).messages.map((m) => m.id)).toEqual(["u-one.txt", "a-one.txt"]);
+    expect((await chat.tasksOf(id)).map((t) => t.n)).toEqual([1]);
+    const { _id: _, ...next } = (await chat.tasksOf(id))[0] as any;
+    await expect(chat.addTask(id, next)).rejects.toThrow(/Restart AgenticRouter/);
+    await expect(chat.addMessage(id, { id: "new", role: "user", payload: { message: "m" } })).rejects.toThrow(/Restart AgenticRouter/);
     expect(await migrateChats()).toEqual({ converted: 1, failed: [] });
 
     const after = (await SessionModel.collection.findOne({ _id }))!;
@@ -65,4 +81,18 @@ test("what the older version added gets new numbers, its step logs move with it,
     await undo(id, { n: 2 });
     expect([readFileSync(join(project, "one.txt"), "utf8"), await Bun.file(join(project, "two.txt")).exists()]).toEqual(["written\n", false]);
     expect((await chat.tasksOf(id)).map((t) => t.status)).toEqual(["done", "undone"]);
+});
+
+test("plan files move with their tasks, and doing it again overwrites none", async () => {
+    const dir = join(sandbox, "plans");
+    mkdirSync(join(dir, "claude"), { recursive: true });
+    const file = (n: number) => join(dir, "claude", `00${n}.plan.md`);
+    writeFileSync(file(1), "first");
+    writeFileSync(file(2), "second");
+    const task = { agent: "claude", command: "plan", startedAt: "2026-01-01T00:00:00.000Z" };
+    for (let run = 0; run < 2; run++) {
+        await moveSteps(dir, task, 2, 3, true);
+        await moveSteps(dir, task, 1, 2, true);
+    }
+    expect([await Bun.file(file(1)).exists(), readFileSync(file(2), "utf8"), readFileSync(file(3), "utf8")]).toEqual([false, "first", "second"]);
 });

@@ -1,6 +1,6 @@
 // Step logs are files named by task number. When two tasks had one number (the older app version counts from 1 again on a
 // converted chat), their steps are in one file: the later task's are told apart by time and moved under its new number.
-import { rename } from "node:fs/promises";
+import { rename, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENT_IDS } from "commons/types";
 import { writeAtomic } from "../memory/store";
@@ -29,5 +29,9 @@ export async function moveSteps(sessionDir: string, task: { agent: string; start
         await writeAtomic(target, join_([...there, ...moved.filter((l) => !there.includes(l))]));
         await writeAtomic(file(from, ".jsonl"), join_(lines.filter((l) => !moved.includes(l))));
     }
-    if (task.command === "plan") await rename(file(from, ".plan.md"), file(to, ".plan.md")).catch((e) => e?.code === "ENOENT" || Promise.reject(e));
+    if (task.command !== "plan") return;
+    // The same rule as for the lines, by when the file was written; and never over one that is there
+    const written = await stat(file(from, ".plan.md")).catch(() => null);
+    if (!written || written.mtime.toISOString() < task.startedAt || (await Bun.file(file(to, ".plan.md")).exists())) return;
+    await rename(file(from, ".plan.md"), file(to, ".plan.md"));
 }

@@ -211,12 +211,14 @@ export async function migrateChats(): Promise<{ converted: number; failed: strin
 
 // Removes what a failed try added, so nothing is half there, and keeps the reason for whoever opens the chat
 async function takeBack(doc: any, reason: string) {
-    const now = await SessionModel.collection.findOne({ _id: doc._id }, { projection: { storage: 1 } });
+    // Only while the chat's own arrays still hold it: a last write that did go through leaves nothing to take back
+    const now = await SessionModel.collection.findOne({ _id: doc._id }, { projection: { storage: 1, conversation: { $slice: 1 }, tasks: { $slice: 1 } } });
     if (!now) return;
+    const holds = !!(now.conversation?.length || now.tasks?.length);
     if (now.storage !== 2) {
-        await Promise.all([ChatMessageModel.collection.deleteMany({ s: doc._id }), ChatTaskModel.collection.deleteMany({ s: doc._id })]);
+        if (holds) await Promise.all([ChatMessageModel.collection.deleteMany({ s: doc._id }), ChatTaskModel.collection.deleteMany({ s: doc._id })]);
         await SessionModel.collection.updateOne({ _id: doc._id }, { $set: { convertError: reason } });
-    } else if (doc.conversation?.length || doc.tasks?.length) {
+    } else if (holds) {
         // An append that didn't switch: its numbers are given out again
         await ChatMessageModel.collection.deleteMany({ s: doc._id, seq: { $gt: num(doc.lastSeq) } });
         await ChatTaskModel.collection.deleteMany({ s: doc._id, n: { $gt: num(doc.lastTask) } });
