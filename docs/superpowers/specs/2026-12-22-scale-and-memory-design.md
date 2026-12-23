@@ -100,11 +100,9 @@ What a provider is given, by kind. Nothing here is new storage for the same thin
 1. `services/memory/recall.ts` finds, for a prompt, the entries and the task summaries that fit. Task summaries come from
    this chat (only what the handoff doesn't show already) and from the project's other chats, with chat name, task number,
    date and provider. Never from other projects. Undone tasks are left out; a deleted chat's are gone.
-2. Ranking: words (stems, rare words count more) and, if it is measurably better, the meaning: vectors from the local
-   embedding model already on this computer (`nomic-embed-text`), made in the background when an entry or summary is
-   written, stored once, at most the newest 5,000 per project. When a message is sent only the prompt is embedded, with
-   1 second at most; without Ollama, or when it is slow, words alone. Meaning is kept only if it finds at least 10
-   points more on the retrieval eval than words alone; else it is deleted again.
+2. Ranking: words only (stems, rare words count more, names of files and commands count most). No embedding model is
+   called or stored: that would need the owner's word first. The retrieval eval counts what words alone miss, so the
+   owner can decide on numbers.
 3. A provider that is caught up gets what changed, and also entries and earlier work that fit this prompt and that its
    thread was never given (`given.<agent>`, newest 500, emptied when the thread is new or compacted). Nothing fits: nothing
    is sent. A weak match is not sent: wrong context costs more than none.
