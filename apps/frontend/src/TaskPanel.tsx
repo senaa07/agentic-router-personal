@@ -214,6 +214,12 @@ export function UndoDialog({
     // Conflicts are off unless ticked
     const [overwrite, setOverwrite] = useState<string[]>([]);
     useEffect(() => setOverwrite([]), [preview]);
+    const files = preview?.files ?? [];
+    // Unsure ones share one tick; the others are listed one by one
+    const unsure = files.filter((f) => f.unsure).map((f) => f.path);
+    const unsureTicked = unsure.every((p) => overwrite.includes(p));
+    const nothing = files.length > 0 && files.every((f) => (f.unsure || f.action === "conflict") && !overwrite.includes(f.path));
+    const tick = (paths: string[], on: boolean) => setOverwrite((o) => (on ? [...o, ...paths] : o.filter((p) => !paths.includes(p))));
     return (
         <AlertDialog open={!!preview} onOpenChange={(open) => !open && onClose()}>
             <AlertDialogContent>
@@ -226,7 +232,7 @@ export function UndoDialog({
                     </AlertDialogDescription>
                 </AlertDialogHeader>
                 <ul className="max-h-60 space-y-2 overflow-y-auto text-sm">
-                    {preview?.files.map((f) => (
+                    {files.filter((f) => !f.unsure).map((f) => (
                         <li key={f.path} className="space-y-0.5">
                             <div className="flex flex-wrap items-center gap-2">
                                 <code className="min-w-0 break-all">{f.path}</code>
@@ -241,17 +247,34 @@ export function UndoDialog({
                                         type="checkbox"
                                         className="accent-destructive"
                                         checked={overwrite.includes(f.path)}
-                                        onChange={(e) => setOverwrite((o) => (e.target.checked ? [...o, f.path] : o.filter((p) => p !== f.path)))}
+                                        onChange={(e) => tick([f.path], e.target.checked)}
                                     />
                                     Overwrite anyway (the later changes in this file are lost)
                                 </label>
                             )}
                         </li>
                     ))}
+                    {unsure.length > 0 && (
+                        <li className="space-y-1 rounded-md border border-amber-500/50 p-2">
+                            <p className="text-xs">These files were changed while a command ran and may include your own edits.</p>
+                            {unsure.map((p) => (
+                                <code key={p} className="block break-all">{p}</code>
+                            ))}
+                            <label className="flex items-center gap-2 text-xs">
+                                <input type="checkbox" className="accent-destructive" checked={unsureTicked} onChange={(e) => tick(unsure, e.target.checked)} />
+                                Undo these too
+                            </label>
+                        </li>
+                    )}
                 </ul>
+                {nothing && (
+                    <p role="status" className="text-sm text-muted-foreground">
+                        Nothing would be undone: every file is left as it is unless you tick it.
+                    </p>
+                )}
                 <AlertDialogFooter>
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction variant="destructive" onClick={() => onConfirm(overwrite)}>
+                    <AlertDialogAction variant="destructive" disabled={nothing} onClick={() => onConfirm(overwrite)}>
                         Undo
                     </AlertDialogAction>
                 </AlertDialogFooter>

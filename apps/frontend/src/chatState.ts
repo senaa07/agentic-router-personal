@@ -24,7 +24,7 @@ export type Chat = {
     hasNewer: boolean; // the newest page isn't loaded: nothing new is glued on
     stale?: boolean; // after a reconnect: read the newest page again
     fetching?: boolean; // an older or newer page was asked for
-    failed?: boolean; // a page was refused: not asked for again by itself
+    failed?: string; // why a page was refused: not asked for again by itself
 };
 export type AddMessage = Extract<IncomingMessgageType, { type: "add-message" }>["payload"];
 // ready: the run ended well, send it
@@ -149,8 +149,8 @@ function addPage(state: ChatState, page: Page): ChatState {
     // A page before or after messages that were dropped meanwhile has nowhere to go
     if (!old && (at === "before" || at === "after")) return state;
     let chat: Chat;
-    if (at === "before") chat = bounded({ ...old!, messages: mergeRows(page.messages, old!.messages), tasks: mergeTasks(old!.tasks, page.tasks), hasOlder: page.hasOlder, fetching: false, failed: false }, "oldest");
-    else if (at === "after") chat = bounded({ ...old!, messages: mergeRows(old!.messages, page.messages), tasks: mergeTasks(old!.tasks, page.tasks), hasNewer: page.hasNewer, fetching: false, failed: false }, "newest");
+    if (at === "before") chat = bounded({ ...old!, messages: mergeRows(page.messages, old!.messages), tasks: mergeTasks(old!.tasks, page.tasks), hasOlder: page.hasOlder, fetching: false, failed: undefined }, "oldest");
+    else if (at === "after") chat = bounded({ ...old!, messages: mergeRows(old!.messages, page.messages), tasks: mergeTasks(old!.tasks, page.tasks), hasNewer: page.hasNewer, fetching: false, failed: undefined }, "newest");
     else chat = { messages: page.messages, tasks: mergeTasks([], page.tasks), hasOlder: page.hasOlder, hasNewer: page.hasNewer };
 
     const loading = newest ? state.loading[id] : undefined;
@@ -197,7 +197,7 @@ function server(state: ChatState, data: OutgoingMessageType): ChatState {
                 ...state,
                 // Newest first, so a just-added project shows at the top
                 projects: [...data.workspaces].reverse(),
-                chats: Object.fromEntries(Object.entries(state.chats).map(([k, c]) => [k, { ...c, stale: true, failed: false }])),
+                chats: Object.fromEntries(Object.entries(state.chats).map(([k, c]) => [k, { ...c, stale: true, failed: undefined }])),
                 runs: {},
                 loading: {},
                 sends,
@@ -282,7 +282,7 @@ function server(state: ChatState, data: OutgoingMessageType): ChatState {
             if (request.startsWith("pg")) {
                 if (!id) return state;
                 const chat = state.chats[id] ?? { messages: [], tasks: [], hasOlder: false, hasNewer: false };
-                return { ...state, loading: without(state.loading, id), chats: { ...state.chats, [id]: { ...chat, fetching: false, stale: false, failed: true } } };
+                return { ...state, loading: without(state.loading, id), chats: { ...state.chats, [id]: { ...chat, fetching: false, stale: false, failed: message } } };
             }
             const send = state.sends[request];
             if (send) {

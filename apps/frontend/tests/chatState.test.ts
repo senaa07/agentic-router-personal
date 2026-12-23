@@ -61,7 +61,7 @@ test("after a reconnect the run comes back and what was scrolled up to stays", (
 test("a page that is refused leaves a marked chat, so it isn't asked for in a loop", () => {
     let s = reduce(start(), { type: "opening", sessionId: "a" });
     s = server(s, { type: "error", requestId: "pg1", payload: { sessionId: "a", message: "Session not found" } });
-    expect(s.chats.a).toMatchObject({ failed: true, messages: [] });
+    expect(s.chats.a).toMatchObject({ failed: "Session not found", messages: [] });
     expect(s.loading.a).toBeUndefined();
     expect(page(s, { messages: [msg(1)] }).chats.a!.failed).toBeUndefined();
 });

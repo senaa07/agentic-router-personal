@@ -193,7 +193,7 @@ export const MessageList = memo(function MessageList({ session, chat, run, steps
                 {messages.length === 0 && chat.hasNewer && !chat.failed && <p className="text-center text-sm text-muted-foreground">Loading...</p>}
                 {chat.failed && (
                     <div role="alert" className="flex items-center justify-center gap-2 text-sm text-destructive">
-                        Couldn't load messages.
+                        <span className="min-w-0 break-words">{chat.failed}</span>
                         <Button variant="outline" size="sm" onClick={() => latest(session.id)}>
                             Try again
                         </Button>

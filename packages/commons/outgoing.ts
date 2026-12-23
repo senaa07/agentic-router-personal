@@ -441,7 +441,8 @@ export type UndoPreview = {
     step?: number;
     // restore: back to the state before. merge: only this chat's lines go, later changes stay. conflict: both changed the same lines, so it is left alone unless chosen
     // others: later tasks of other chats in this file
-    files: { path: string; changedSince: boolean; action?: "restore" | "merge" | "conflict"; others?: { sessionId: string; label: string; n: number }[] }[];
+    // unsure: changed while a command ran, so it may hold the user's own edits
+    files: { path: string; changedSince: boolean; unsure?: boolean; action?: "restore" | "merge" | "conflict"; others?: { sessionId: string; label: string; n: number }[] }[];
 };
 export type TaskStep = {
     n: number;
