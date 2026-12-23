@@ -1,4 +1,5 @@
 // The memory's entries: what a model's operations may do to them, and what the memory screen saves and deletes.
+import { looksSecret, risky } from "../../lib/secrets";
 import { deleteVectors, vectorsLater } from "./vectors";
 import { terms } from "./recall";
 import { join } from "node:path";
@@ -7,28 +8,13 @@ import { MemoryModel, SessionModel, WorkspaceModel } from "db/client";
 import { dirsFor, writeAtomic } from "./store";
 import { errorKind } from "../../lib/errors";
 import { plainObject } from "../../lib/values";
-import type { MemoryOp } from "./extract";
+import { ENDS, type MemoryOp } from "./extract";
 
 export type Ids = { sessionId?: string; workspaceId?: string };
 export const scopeIdOf = (scope: MemoryScope, ids: Ids) => (scope === "user" ? "user" : scope === "project" ? ids.workspaceId : ids.sessionId);
 export const scopeIds = (ids: Ids) => ["user", ids.workspaceId, ids.sessionId].filter((x): x is string => !!x);
 
-// Known key formats, private keys, a value given to a secret's name, a password in an address
-const SECRETS = [
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-    /\b(sk|rk|pk)-[A-Za-z0-9_-]{16,}|\b(sk|rk)_(live|test)_[A-Za-z0-9]{10,}/,
-    /\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bglpat-[A-Za-z0-9_-]{16,}/,
-    /\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{30,}|\bhf_[A-Za-z0-9]{30,}|\bnpm_[A-Za-z0-9]{30,}/,
-    /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\./,
-    // "the password is hunter2": only a value with a digit or a sign, or a quoted one, so ordinary sentences pass
-    /\b(passw(or)?d|pwd|passphrase|secret|token|api[ _-]?key)\s+is:?\s+(["'`][^"'`\s]{4,}["'`]|(?=[^\s"'`]*[\d!@#$%^&*])[^\s"'`]{4,})/i,
-    /(passw(or)?d|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*["']?[^\s"'<>{}$]{4,}/i,
-    /:\/\/[^\s/:@]+:[^\s/@]+@/,
-    /\bbearer\s+[A-Za-z0-9._~+/-]{20,}/i,
-];
-// A long random string: a long hex one, or 32+ characters mixing cases and several digits
-const random = (word: string) => /^[0-9a-f]{32,}$/i.test(word) || (word.length >= 32 && /[a-z]/.test(word) && /[A-Z]/.test(word) && (word.match(/\d/g)?.length ?? 0) >= 3);
-export const looksSecret = (text: string) => SECRETS.some((re) => re.test(text)) || text.split(/[^A-Za-z0-9+=_-]+/).some(random);
+export { looksSecret };
 
 const same = (a: string, b: string) => a.toLowerCase().replace(/[\s.!]+/g, " ").trim() === b.toLowerCase().replace(/[\s.!]+/g, " ").trim();
 const subject = (key: unknown) => (typeof key === "string" && key.trim() ? key.trim().toLowerCase().slice(0, 60) : undefined);
@@ -52,7 +38,8 @@ export function userSaid(text: string, prompt = ""): boolean {
 // The other way, in any language: the user's words, as the model quotes them, stand in the prompt (two words at least, or all of it)
 const flat = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
 function quoted(quote: unknown, prompt?: string): boolean {
-    const q = typeof quote === "string" ? flat(quote) : "";
+    // Punctuation around a quote is the model's
+    const q = typeof quote === "string" ? flat(quote).replace(/^[\s"'.,;:!?]+|[\s"'.,;:!?]+$/g, "") : "";
     const said = flat(typed(prompt));
     if (!q || (q !== said && !q.includes(" "))) return false;
     return new RegExp(`(?<![\\p{L}\\p{N}])${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(said);
@@ -81,6 +68,13 @@ const takesBack = (entry: string, quote: unknown, prompt = "") => {
     };
     return (quoted(quote, prompt) && names(quote as string)) || (TAKES_BACK.test(typed(prompt)) && names(typed(prompt)));
 };
+// An end date counts only when the user names one
+function endOf(until: unknown, prompt?: string): Date | undefined {
+    if (typeof until !== "string" || !/^\d{4}-\d\d-\d\d$/.test(until) || !ENDS.test(typed(prompt))) return;
+    const end = new Date(`${until}T23:59:59`);
+    if (!Number.isNaN(end.getTime())) return end;
+}
+export const expired = (d: { validUntil?: unknown }) => !!d.validUntil && new Date(d.validUntil as Date).getTime() < Date.now();
 // A download or text piped into a shell or an interpreter
 const PIPED = /\|\s*(sudo\s+)?(\S*\/)?((ba|z|da|k)?sh|python3?|node|perl|ruby)\b|\$\(\s*(curl|wget)\b/i;
 
@@ -121,18 +115,22 @@ export async function applyOps(ops: MemoryOp[], ids: Required<Ids>, turns: Said[
         // Claimed for the user without their words, or an agent's command to run unseen: kept, not sent
         const piped = PIPED.test(text);
         const claimed = saidBy !== op.saidBy && !piped; // "Did you say this?" on the memory screen
-        const doubtful = saidBy !== op.saidBy || piped;
+        // A web address or a fetching command an agent brought along may come from a file it read
+        const doubtful = saidBy !== op.saidBy || piped || (saidBy === "agent" && risky(text, typed(turn.prompt)));
+        const validUntil = endOf(op.until, turn.prompt);
         if (op.op === "replace") {
             if (!target) { done.refused++; continue; }
-            const next = { kind: target.kind, scope: target.scope, scopeId: target.scopeId, key: target.key, text, saidBy, source };
+            const next = { kind: target.kind, scope: target.scope, scopeId: target.scopeId, key: target.key, text, saidBy, source, validUntil };
             if (doubtful) {
                 if (await MemoryModel.exists({ scopeId: target.scopeId, text, status: "unsure" })) continue;
                 await MemoryModel.create({ ...next, status: "unsure", claimed, replaces: String(target._id) });
                 done.added++;
                 continue;
             }
-            if (!wins(target, saidBy, at)) { done.refused++; continue; }
-            await supersede(target, { ...next, status: "active", pinned: target.pinned });
+            // The entry may have been replaced or be unsure while another holds its subject: that one gives way
+            const old = (target.key && (await MemoryModel.findOne({ scopeId: target.scopeId, key: target.key, status: "active" }).lean<any>())) || target;
+            if (!wins(old, saidBy, at)) { done.refused++; continue; }
+            await supersede(old, { ...next, status: "active", pinned: old.pinned });
             done.replaced++;
             continue;
         }
@@ -143,7 +141,7 @@ export async function applyOps(ops: MemoryOp[], ids: Required<Ids>, turns: Said[
         if (!MEMORY_KINDS.includes(op.kind) || !MEMORY_SCOPES.includes(scope) || !scopeId || (key && looksSecret(key))) { done.refused++; continue; }
         // Rules and preferences are the user's to state: an agent's (or one it read in a file) is kept, not sent
         const status = doubtful || (saidBy === "agent" && (op.kind === "rule" || op.kind === "preference")) ? "unsure" : "active";
-        const doc = { kind: op.kind, scope, scopeId, ...(key && { key }), text, saidBy, source, status, claimed };
+        const doc = { kind: op.kind, scope, scopeId, ...(key && { key }), text, saidBy, source, status, claimed, validUntil };
         const known = await MemoryModel.find({ scopeId, status: { $in: ["active", "unsure"] }, ...(key ? { key } : { kind: op.kind }) }).lean<any[]>();
         const twin = known.find((d) => same(d.text, text));
         if (twin) {
@@ -183,6 +181,7 @@ export const toEntry = (d: any): MemoryEntry => ({
     ...(d.source && { source: { sessionId: d.source.sessionId, n: d.source.n, agent: d.source.agent, ...(d.source.seq !== undefined && { seq: d.source.seq }) } }),
     status: d.status,
     ...(d.claimed && d.status === "unsure" && { claimed: true }),
+    ...(d.validUntil && { validUntil: new Date(d.validUntil).toISOString() }),
     pinned: !!d.pinned,
     createdAt: new Date(d.createdAt).toISOString(),
     updatedAt: new Date(d.updatedAt).toISOString(),
@@ -209,7 +208,7 @@ export async function saveEntry(e: { id?: string; kind: MemoryKind; scope: Memor
         // An edit is news to everyone, whoever the entry came from, and the old words no longer hold
         const changed = before.text !== e.text || before.scopeId !== scopeId;
         if (changed && before.status === "active") await markDeleted(before);
-        await MemoryModel.updateOne({ _id: before._id }, { ...fields, ...(changed && { edited: true }) });
+        await MemoryModel.updateOne({ _id: before._id }, { ...fields, ...(changed && { edited: true, $unset: { validUntil: 1 } }) });
         if (before.scopeId !== scopeId) await exportFor(before.scope, before.scopeId);
     }
     await exportFor(e.scope, scopeId);
@@ -273,7 +272,7 @@ export async function exportMemory(workspaceId: string): Promise<void> {
     const workspace = await WorkspaceModel.findById(workspaceId).select("name").lean<any>();
     if (!workspace) return;
     const sessions = (await SessionModel.distinct("_id", { workspace: workspaceId })).map(String);
-    const entries = await MemoryModel.find({ scopeId: { $in: ["user", workspaceId, ...sessions] }, status: "active" }).sort({ kind: 1, scope: 1, createdAt: 1 }).lean<any[]>();
+    const entries = (await MemoryModel.find({ scopeId: { $in: ["user", workspaceId, ...sessions] }, status: "active" }).sort({ kind: 1, scope: 1, createdAt: 1 }).lean<any[]>()).filter((e) => !expired(e));
     const lines = ["# Memory", "", EXPORTED, ""];
     for (const kind of MEMORY_KINDS) {
         const own = entries.filter((e) => e.kind === kind);

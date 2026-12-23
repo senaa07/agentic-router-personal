@@ -4,7 +4,7 @@ import { MemoryModel, SessionModel, SummaryModel, VectorModel, WorkspaceModel } 
 import { deleteChat } from "../src/services/chat/store";
 import { deleteEntry, listEntries, saveEntry } from "../src/services/memory/entries";
 import { dirsFor } from "../src/services/memory/store";
-import { EMBED_MODEL, fillVectors, forgetVectors, meaningModel } from "../src/services/memory/vectors";
+import { EMBED_MODEL, fillVectors, forgetVectors, meaningModel, nearness } from "../src/services/memory/vectors";
 import { contextFor } from "../src/services/runs/context";
 
 // A stand-in for Ollama: texts about money point one way, everything else another
@@ -108,4 +108,19 @@ test("an edited text gets a new vector; deleted entries and chats lose theirs", 
     expect(await hash()).toBeUndefined();
     await deleteChat(id);
     expect(await VectorModel.countDocuments()).toBe(0);
+});
+
+test("messages waiting at once share one load of the vectors; a doubted or older fact is marked", async () => {
+    await fact("The invoice totals are rounded per line.");
+    await Bun.sleep(5);
+    await fact("Every invoice is rounded once, at the end.");
+    await fillVectors(workspaceId);
+    forgetVectors();
+    let loads = 0;
+    mongoose.set("debug", (collection: string, method: string) => void (collection === "vectors" && method === "find" && loads++));
+    const all = await Promise.all(Array.from({ length: 5 }, () => nearness("how is the invoice rounded?", [workspaceId])));
+    mongoose.set("debug", false);
+    expect([loads, all.every((n) => n?.size === 2)]).toEqual([1, true]);
+    const text = await tell(await chat(), "how is the invoice rounded?");
+    expect(text).toContain("rounded once, at the end.\n- The invoice totals are rounded per line. (may be out of date)");
 });

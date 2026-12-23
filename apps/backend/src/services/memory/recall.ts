@@ -10,7 +10,9 @@ auch nur noch schon mal doch wie was wo warum mache machen neue neuen datei
 el la los las un una unos unas y o pero si de del al en con por para que como cuando donde es son esta este estos no ya muy mas tambien mi tu su se lo le haz hacer archivo nuevo`.split(/\s+/));
 
 const ENDINGS = /(ations?|ungen|ando|iendo|ados?|idos?|ing|ung|ern|ed|es|en|er|as|os|s|e|a|o)$/;
-const stem = (w: string) => (w.length > 3 ? w.replace(ENDINGS, (end) => (w.length - end.length >= 3 ? "" : end)) : w);
+const cut = (w: string) => (w.length > 3 ? w.replace(ENDINGS, (end) => (w.length - end.length >= 3 ? "" : end)) : w);
+// The plural's s goes first, so "reminders" and "reminder" end up the same
+const stem = (w: string) => cut(w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w);
 
 // term -> weight. A file name, path, flag or identifier is kept whole as "=name" (3), with and without its path and
 // extension; its parts are words that count less than a word of their own (0.5). A plain word is also "=word", so that
@@ -52,7 +54,7 @@ export function asking(prompt: string, context = ""): Map<string, number> {
 // Closeness of meaning (cosine) from which an item fits: unneeded ones reach 0.41 to 0.45 at best one time in ten
 const MEANING = 0.45;
 // Earlier tasks need more: on the eval the right one is at 0.63 or above, unneeded ones at 0.57 or below
-const EARLIER = 0.6;
+const EARLIER = 0.55; // chosen on the eval's tune split
 
 // The items that fit the prompt, best first; among equals in the order given. A weak match is left out: wrong context
 // costs more than none. single: one rare word is enough. near: an item's closeness in meaning, if it has a vector;
@@ -98,7 +100,8 @@ export function rank<T extends { text: string }>(prompt: string | Map<string, nu
 export const UNDONE = "(undone) ";
 
 const NEWEST = 5000; // task summaries of one project that are looked at
-const SHOWN = 8;
+const SHOWN = 2; // earlier tasks: a third one was more often noise than help
+const SAME = 0.8; // of the words shared: the same work again, told once
 
 // A summary's project is filled in here, the first time it is looked for: the writer only knows its chat
 async function fillWorkspaces(): Promise<void> {
@@ -125,6 +128,13 @@ function termsOf(d: any) {
     return hit!.terms;
 }
 
+// Numbers count: "port 4000" and "port 5000" are not the same news
+function alike(a: any, b: any): boolean {
+    const [x, y] = [a, b].map((d) => new Set<string>(d.text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []));
+    const shared = [...x!].filter((w) => y!.has(w)).length;
+    return shared >= SAME * (x!.size + y!.size - shared);
+}
+
 export type Related = { id: string; line: string };
 
 // Earlier tasks of the project that fit the prompt, best first. skip: a task the provider knows of
@@ -132,9 +142,24 @@ export async function related(a: { workspaceId: string; asked: Map<string, numbe
     if (!a.asked.size && !a.near) return [];
     await fillWorkspaces();
     const summaries = await SummaryModel.find({ w: a.workspaceId, level: 0 }).sort({ at: -1 }).limit(NEWEST).select("s fromN text asked at").lean<any[]>();
+    // Older than those: only what an exact file name or identifier in the prompt finds through the text index
+    const names = [...a.asked].flatMap(([t, weight]) => (t.startsWith("=") && weight > 1 && !/[./\\]/.test(t) ? [t.slice(1)] : []));
+    if (summaries.length === NEWEST && names.length) {
+        const older = await SummaryModel.find({ w: a.workspaceId, level: 0, at: { $lte: summaries.at(-1).at }, $text: { $search: names.join(" ") } }).limit(50).select("s fromN text asked at").lean<any[]>();
+        const have = new Set(summaries.map((d) => String(d._id)));
+        summaries.push(...older.filter((d) => !have.has(String(d._id))));
+    }
     const open = summaries.filter((d) => !d.text.startsWith(UNDONE) && !a.skip({ id: String(d._id), sessionId: String(d.s), n: d.fromN }));
-    const best = rank(a.asked, open, termsOf, false, a.near && ((d) => a.near!.get(String(d._id))), EARLIER).slice(0, SHOWN);
+    const ranked = rank(a.asked, open, termsOf, false, a.near && ((d) => a.near!.get(String(d._id))), EARLIER);
+    const best: any[] = [];
+    for (const d of ranked) {
+        if (best.length === SHOWN) break;
+        const twin = best.findIndex((b) => alike(b, d));
+        if (twin < 0) best.push(d);
+        else if (d.at > best[twin].at) best[twin] = d; // of two alike the newer one is told
+    }
     if (!best.length) return [];
+    best.sort((x, y) => new Date(y.at).getTime() - new Date(x.at).getTime());
     const chats = await SessionModel.find({ _id: { $in: best.map((d) => d.s) }, workspace: a.workspaceId }).select("name title").lean<any[]>();
     const tasks = await ChatTaskModel.find({ $or: best.map((d) => ({ s: d.s, n: d.fromN })) }).select("s n agent status").lean<any[]>();
     return best.flatMap((d) => {

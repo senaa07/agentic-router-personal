@@ -1,5 +1,6 @@
 // The only thing that writes memory from chats: finished tasks queue up per chat and are read in batches by a small model,
 // in the background, one update at a time in the whole app.
+import { redact, unlinked } from "../../lib/secrets";
 import { meaningModel, vectorsLater } from "./vectors";
 import { UNDONE } from "./recall";
 import type { MemoryStatus } from "commons/types";
@@ -158,7 +159,7 @@ export function makeWriter(extractor: Extractor = real) {
 
     // The handoff still has something of a task the model can't read
     async function skip(sessionId: string, task: StoredTask) {
-        await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: task.n }, { $set: { toN: task.n, text: summaryText(task.prompt, 400) || "(no prompt)", asked: askedBy(task.prompt) } }, { upsert: true });
+        await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: task.n }, { $set: { plain: false, toN: task.n, text: summaryText(task.prompt, 400) || "(no prompt)", asked: askedBy(task.prompt) } }, { upsert: true });
     }
 
     async function readBatch(sessionId: string, workspace: unknown, tasks: StoredTask[], signal: AbortSignal) {
@@ -188,8 +189,8 @@ export function makeWriter(extractor: Extractor = real) {
         await applyOps(got.ops.filter((o) => !undone.has(o.n)), ids, said);
         for (const { n, text } of got.summaries) {
             if (!tasks.some((t) => t.n === n) || typeof text !== "string" || !text.trim()) continue;
-            const line = summaryText(text, 400);
-            await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: n }, { $set: { w: workspaceId, toN: n, text: undone.has(n) ? UNDONE + line : line, asked: askedBy(tasks.find((t) => t.n === n)!.prompt) } }, { upsert: true });
+            const line = unlinked(summaryText(text, 400), tasks.find((t) => t.n === n)!.prompt);
+            await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: n }, { $set: { w: workspaceId, plain: false, toN: n, text: undone.has(n) ? UNDONE + line : line, asked: askedBy(tasks.find((t) => t.n === n)!.prompt) } }, { upsert: true });
         }
         for (const w of scopeIds(ids)) vectorsLater(w);
         await exportMemory(workspaceId).catch((e) => console.error(`Couldn't write memories.md: ${errorKind(e)}`));
@@ -210,11 +211,28 @@ export function makeWriter(extractor: Extractor = real) {
         for (;;) {
             const done = await SummaryModel.findOne({ s: sessionId, level }).sort({ fromN: -1 }).lean<any>();
             const below = await SummaryModel.find({ s: sessionId, level: level - 1, fromN: { $gt: done?.toN ?? 0 } }).sort({ fromN: 1 }).limit(GROUP).lean<any[]>();
-            if (below.length < GROUP) return;
+            // A plain summary of a task the model hasn't read yet waits for it
+            const read = (await SessionModel.findById(sessionId).select("memoryUpTo").lean<any>())?.memoryUpTo ?? 0;
+            if (below.length < GROUP || below.some((d) => d.plain && d.fromN > read)) return;
             const text = summaryText(await ask(signal, (limited) => extractor.condense(below.map((d) => d.text), limited)), 1200);
             if (!text) throw new Error("The model's summary was empty.");
             await SummaryModel.updateOne({ s: sessionId, level, fromN: below[0].fromN }, { $set: { toN: below.at(-1).toN, text } }, { upsert: true });
         }
+    }
+
+    // A finished task can be found and told at once, without a model: what was asked and how the answer ended.
+    // The model's summary takes its place later (the writer goes by memoryUpTo, not by what has a summary)
+    async function plainSummaries(sessionId: string, workspace: unknown, after: number) {
+        const tasks = (await tasksOf(sessionId, { from: after + 1, last: 5 })).filter((t) => t.status !== "running" && t.status !== "undone");
+        if (!tasks.length) return;
+        const messages = await messagesOfTasks(sessionId, tasks.map((t) => t.n));
+        const flat = (text: string) => redact(text).replace(/\s+/g, " ").trim(); // redacted before it is cut
+        for (const t of tasks) {
+            const answer = flat(messages.findLast((m) => m.n === t.n && m.role === "assistant")?.payload.message ?? "");
+            const text = `Asked: ${flat(t.prompt).slice(0, 150)}${t.status === "done" ? "" : ` (${t.status})`}${answer && `. Answer ended: ${answer.slice(-220)}`}`;
+            await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: t.n }, { $setOnInsert: { toN: t.n, text: unlinked(text, t.prompt), asked: askedBy(t.prompt), w: workspace, plain: true } }, { upsert: true });
+        }
+        vectorsLater(String(workspace));
     }
 
     return {
@@ -223,8 +241,9 @@ export function makeWriter(extractor: Extractor = real) {
         async taskFinished(sessionId: string, client?: Client) {
             tabs = client ?? tabs;
             // Never rejects: it runs after the reply, and the next task tries again
-            const session = await SessionModel.findById(sessionId).select("memoryUpTo lastTask").lean<any>().catch((e) => void console.error(`Couldn't read the memory's queue: ${errorKind(e)}`));
+            const session = await SessionModel.findById(sessionId).select("workspace memoryUpTo lastTask").lean<any>().catch((e) => void console.error(`Couldn't read the memory's queue: ${errorKind(e)}`));
             if (!session) return;
+            await plainSummaries(sessionId, session.workspace, session.memoryUpTo ?? 0).catch((e) => console.error(`Couldn't keep a task's summary: ${errorKind(e)}`));
             if ((session.lastTask ?? 0) - (session.memoryUpTo ?? 0) >= BATCH) void update(sessionId);
             else later(sessionId, IDLE_MS);
         },

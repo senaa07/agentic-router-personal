@@ -8,7 +8,7 @@ import { modelsInUse } from "../../lib/running";
 export const EMBED_MODEL = "qwen3-embedding:0.6b";
 const SIZE = 512; // the first numbers of the model's output are a smaller vector of their own
 const NUM_CTX = 2048;
-const BATCH = 32;
+const BATCH = 8; // small, so a message that comes in waits for little
 const NEWEST = 5000; // of one project
 const WAIT_MS = 1000; // what sending waits for the prompt's vector
 const IDLE_MS = 2000;
@@ -38,19 +38,25 @@ async function embed(input: string[], signal?: AbortSignal): Promise<Float32Arra
     });
 }
 
-// Per project (or "user", or a chat): what was stored, until it changes
-const held = new Map<string, Map<string, Float32Array>>();
+// Per project (or "user", or a chat): what was stored. The load itself is held, so all who wait share it
+const held = new Map<string, Promise<Map<string, Float32Array>>>();
 export const forgetVectors = () => held.clear();
 
-async function load(w: string) {
+function load(w: string): Promise<Map<string, Float32Array>> {
     let found = held.get(w);
     if (!found) {
         if (held.size >= 12) held.clear(); // ponytail: a few projects of 10 MB each at most; a real LRU if more are open at once
-        const docs = await VectorModel.find({ w, model: EMBED_MODEL }).select("ref v").lean<any[]>();
         // Lean gives a Binary; copied, as its bytes may not start on a multiple of four
-        held.set(w, (found = new Map(docs.map((d) => [d.ref, new Float32Array(new Uint8Array(d.v.buffer).slice().buffer)]))));
+        found = VectorModel.find({ w, model: EMBED_MODEL }).select("ref v").lean<any[]>()
+            .then((docs) => new Map(docs.map((d) => [d.ref as string, new Float32Array(new Uint8Array(d.v.buffer).slice().buffer)])));
+        held.set(w, found);
+        found.catch(() => held.delete(w)); // the caller gets the error; the next one loads again
     }
     return found;
+}
+
+export async function vectorsOf(ws: string[]): Promise<Map<string, Float32Array>> {
+    return new Map((await Promise.all(ws.map(load))).flatMap((m) => [...m]));
 }
 
 // ref -> how close its vector is to the prompt's (cosine). Undefined: the prompt couldn't be embedded, words decide
@@ -85,12 +91,28 @@ export async function fillVectors(w: string, signal?: AbortSignal): Promise<void
     const gone = [...stored.keys()].filter((ref) => !wanted.has(ref));
     if (gone.length) await VectorModel.deleteMany({ ref: { $in: gone } });
     for (let i = 0; i < stale.length && !signal?.aborted && !modelsInUse.length; i += BATCH) {
+        while (sending) await Bun.sleep(50);
         const batch = stale.slice(i, i + BATCH);
         const vectors = await embed(batch.map((b) => b.text), signal);
         await VectorModel.bulkWrite(batch.map((b, j) => ({ updateOne: { filter: { ref: b.ref }, update: { $set: { w, model: EMBED_MODEL, hash: b.hash, v: Buffer.from(vectors[j]!.buffer) } }, upsert: true } })));
-        held.delete(w);
+        const loaded = await held.get(w); // added to, not loaded anew by the next message
+        batch.forEach((b, j) => loaded?.set(b.ref, vectors[j]!));
     }
-    if (gone.length) held.delete(w);
+    if (gone.length) {
+        const loaded = await held.get(w);
+        for (const ref of gone) loaded?.delete(ref);
+    }
+}
+
+let sending = 0;
+// A message is being put together: indexing stands back
+export async function whileSending<T>(work: () => Promise<T>): Promise<T> {
+    sending++;
+    try {
+        return await work();
+    } finally {
+        sending--;
+    }
 }
 
 const timers = new Map<string, ReturnType<typeof setTimeout>>();

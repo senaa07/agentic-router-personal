@@ -91,7 +91,7 @@ ChatTask.index({ s: 1, continues: 1 }, { partialFilterExpression: { continues: {
 
 // One fact, rule or preference; the fields of MemoryEntry in commons
 export const Memory = new mongoose.Schema(
-    { kind: { type: String, required: true }, scope: { type: String, required: true }, scopeId: { type: String, required: true }, key: String, text: { type: String, required: true }, saidBy: { type: String, required: true }, source: Mixed, status: { type: String, required: true, default: "active" }, statusBefore: String, replacedBy: String, edited: Boolean, claimed: Boolean, replaces: String, waiting: { type: [String], default: undefined }, files: Mixed, pinned: { type: Boolean, default: false }, lastUsedAt: Date },
+    { kind: { type: String, required: true }, scope: { type: String, required: true }, scopeId: { type: String, required: true }, key: String, text: { type: String, required: true }, saidBy: { type: String, required: true }, source: Mixed, status: { type: String, required: true, default: "active" }, statusBefore: String, replacedBy: String, edited: Boolean, claimed: Boolean, replaces: String, validUntil: Date, waiting: { type: [String], default: undefined }, files: Mixed, pinned: { type: Boolean, default: false }, lastUsedAt: Date },
     { timestamps: true, versionKey: false },
 );
 Memory.index({ scopeId: 1, status: 1, kind: 1 });
@@ -100,11 +100,12 @@ Memory.index({ "source.sessionId": 1, "source.n": 1 });
 
 // What happened, short. Level 0: one task; 1: up to 50 tasks; 2: up to 50 of level 1
 export const Summary = new mongoose.Schema(
-    { s: { type: ObjectId, required: true }, level: { type: Number, required: true }, fromN: { type: Number, required: true }, toN: { type: Number, required: true }, text: { type: String, required: true }, at: { type: Date, default: () => new Date() }, w: ObjectId, asked: String }, // w: the chat's project, asked: the start of the prompt; for memory/recall.ts
+    { s: { type: ObjectId, required: true }, level: { type: Number, required: true }, fromN: { type: Number, required: true }, toN: { type: Number, required: true }, text: { type: String, required: true }, at: { type: Date, default: () => new Date() }, w: ObjectId, asked: String, plain: Boolean }, // w: the chat's project, asked: the start of the prompt; for memory/recall.ts
     { versionKey: false },
 );
 Summary.index({ s: 1, level: 1, fromN: 1 }, { unique: true });
 Summary.index({ w: 1, level: 1, at: -1 }); // a project's newest
+Summary.index({ w: 1, text: "text", asked: "text" }, { default_language: "none", partialFilterExpression: { level: 0 } }); // a name in one of the older
 
 // The meaning of an entry or task summary as numbers (binary float32), see services/memory/vectors.ts. w: its scope or project
 export const Vector = new mongoose.Schema(

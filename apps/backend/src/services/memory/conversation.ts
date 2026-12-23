@@ -4,6 +4,7 @@ import { appendFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { allMessages, messagesOfTasks, tasksOf } from "../chat/store";
 import type { ChatMessage, Task } from "commons/types";
+import { redact } from "../../lib/secrets";
 import { stamp } from "./rules";
 import { writeAtomic } from "./store";
 import { errorKind } from "../../lib/errors";
@@ -17,7 +18,7 @@ function text(messages: ChatMessage[], tasks: Task[]): string {
     for (const m of messages) {
         const task = m.n ? byN.get(m.n) : undefined;
         if (m.role === "user") lines.push(task ? `## Task ${task.n} (${task.agent}, ${stamp(task.startedAt)})` : "## Before tasks were recorded", "");
-        lines.push(`**${m.role === "user" ? "User" : `Assistant${task ? ` (${task.agent})` : ""}`}:** ${m.payload.message}`, "");
+        lines.push(`**${m.role === "user" ? "User" : `Assistant${task ? ` (${task.agent})` : ""}`}:** ${redact(m.payload.message)}`, "");
     }
     return lines.join("\n") + "\n";
 }

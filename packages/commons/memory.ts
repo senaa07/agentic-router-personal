@@ -19,6 +19,7 @@ export type MemoryEntry = {
     source?: { sessionId: string; n: number; seq?: number; agent: string }; // where it was said
     status: "active" | "replaced" | "unsure" | "undone"; // undone: an agent's entry from a task that was undone
     pinned: boolean;
+    validUntil?: string; // the user named an end; after it the entry is not sent
     claimed?: boolean; // unsure, and a model says the user said it: "Did you say this?" (confirm-memory)
     createdAt: string;
     updatedAt: string;
