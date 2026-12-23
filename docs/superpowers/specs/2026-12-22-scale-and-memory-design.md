@@ -85,3 +85,35 @@ Claude's own auto memory is off for app runs, so there is one memory.
 ## Limits
 
 No new packages. No downloads. Small code: reuse what is there. Comments say what the code can't.
+
+## F. Finding the right memory (added 2026-12-23)
+
+What a provider is given, by kind. Nothing here is new storage for the same thing; F adds the finding.
+
+| kind | where it lives | when it is given |
+|---|---|---|
+| short-term | last exchanges, open todos, failed commands, files changed | in full to a provider that hasn't seen them (handoff) |
+| preferences and rules | `memories`, kind `preference` / `rule`, scope user or project | always first, to every new or compacted thread; changes at once |
+| long-term facts, decisions, how-tos | `memories`, other kinds | the ones that fit the prompt first |
+| episodic (what was done) | `summaries` level 0 of every chat of the project | the few that fit the prompt: "Related earlier work" |
+
+1. `services/memory/recall.ts` finds, for a prompt, the entries and the task summaries that fit. Task summaries come from
+   this chat (only what the handoff doesn't show already) and from the project's other chats, with chat name, task number,
+   date and provider. Never from other projects. Undone tasks are left out; a deleted chat's are gone.
+2. Ranking: words (stems, rare words count more) and, if it is measurably better, the meaning: vectors from the local
+   embedding model already on this computer (`nomic-embed-text`), made in the background when an entry or summary is
+   written, stored once, at most the newest 5,000 per project. When a message is sent only the prompt is embedded, with
+   1 second at most; without Ollama, or when it is slow, words alone. Meaning is kept only if it finds at least 10
+   points more on the retrieval eval than words alone; else it is deleted again.
+3. A provider that is caught up gets what changed, and also entries and earlier work that fit this prompt and that its
+   thread was never given (`given.<agent>`, newest 500, emptied when the thread is new or compacted). Nothing fits: nothing
+   is sent. A weak match is not sent: wrong context costs more than none.
+4. Room (at most 9,500 characters, less for small windows): note and review; rules and preferences up to 2,500;
+   then the handoff's state and last exchanges; then fitting facts; then related earlier work up to 1,500; then older
+   tasks. What one part doesn't use goes to the next; the context is not padded.
+5. A preference said in passing ("I like short answers", "always use uv", in any language) is saved with scope user when
+   it isn't about this project, and reaches every provider in every project.
+
+Goals (`tests/evals/retrieval.ts`, through `contextFor`): what is needed is in the context ≥ 90%; preferences and rules
+≥ 100% on a fresh thread; unrelated earlier work sent ≤ 10% of the prompts that need none; nothing from another project 0;
+sending waits ≤ 150 ms p95 with 5,000 summaries; the same after claude -> codex -> local with uneven shares.
