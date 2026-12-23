@@ -203,7 +203,7 @@ ollama pull qwen3-embedding:0.6b
 
 - **Marketplace** (top bar): search the official MCP registry and Anthropic's plugin catalogue, install once, and switch on per project. You can also add a server by command or address, or a plugin folder. Read [what works where](docs/marketplace.md) before you trust a server: a server on your computer runs with your rights.
 - **Skills:** right-click a session to choose or create its skills (Claude Code can be limited to the chosen ones; Codex loads all it finds).
-- **Slash commands:** type `/` in the message box. `/stop`, `/continue`, `/undo`, `/redo`, `/switch`, `/status`, `/memory`, `/compact`, `/effort`, `/diff`, `/rename`, `/fork`, `/plan`, `/code-review` and more, plus each provider's own. [Full table](docs/commands.md).
+- **Slash commands:** type `/` in the message box. `/stop`, `/continue`, `/undo`, `/redo`, `/switch`, `/status`, `/memory`, `/compact`, `/effort`, `/diff`, `/metrics`, `/rename`, `/fork`, `/plan`, `/code-review` and more, plus each provider's own. [Full table](docs/commands.md).
 
 ## Configuration
 
