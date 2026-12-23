@@ -68,6 +68,14 @@ const takesBack = (entry: string, quote: unknown, prompt = "") => {
     };
     return (quoted(quote, prompt) && names(quote as string)) || (TAKES_BACK.test(typed(prompt)) && names(typed(prompt)));
 };
+// An end date counts only when the user names one
+const ENDS = /(?<![\p{L}])(until|till|through|for the (next|rest)|this (week|month|sprint|quarter)|end of|expires?|bis|hasta)(?![\p{L}])/iu;
+function endOf(until: unknown, prompt?: string): Date | undefined {
+    if (typeof until !== "string" || !/^\d{4}-\d\d-\d\d$/.test(until) || !ENDS.test(typed(prompt))) return;
+    const end = new Date(`${until}T23:59:59`);
+    if (!Number.isNaN(end.getTime())) return end;
+}
+export const expired = (d: { validUntil?: unknown }) => !!d.validUntil && new Date(d.validUntil as Date).getTime() < Date.now();
 // A download or text piped into a shell or an interpreter
 const PIPED = /\|\s*(sudo\s+)?(\S*\/)?((ba|z|da|k)?sh|python3?|node|perl|ruby)\b|\$\(\s*(curl|wget)\b/i;
 
@@ -110,9 +118,10 @@ export async function applyOps(ops: MemoryOp[], ids: Required<Ids>, turns: Said[
         const claimed = saidBy !== op.saidBy && !piped; // "Did you say this?" on the memory screen
         // A web address or a fetching command an agent brought along may come from a file it read
         const doubtful = saidBy !== op.saidBy || piped || (saidBy === "agent" && risky(text, typed(turn.prompt)));
+        const validUntil = endOf(op.until, turn.prompt);
         if (op.op === "replace") {
             if (!target) { done.refused++; continue; }
-            const next = { kind: target.kind, scope: target.scope, scopeId: target.scopeId, key: target.key, text, saidBy, source };
+            const next = { kind: target.kind, scope: target.scope, scopeId: target.scopeId, key: target.key, text, saidBy, source, validUntil };
             if (doubtful) {
                 if (await MemoryModel.exists({ scopeId: target.scopeId, text, status: "unsure" })) continue;
                 await MemoryModel.create({ ...next, status: "unsure", claimed, replaces: String(target._id) });
@@ -131,7 +140,7 @@ export async function applyOps(ops: MemoryOp[], ids: Required<Ids>, turns: Said[
         if (!MEMORY_KINDS.includes(op.kind) || !MEMORY_SCOPES.includes(scope) || !scopeId || (key && looksSecret(key))) { done.refused++; continue; }
         // Rules and preferences are the user's to state: an agent's (or one it read in a file) is kept, not sent
         const status = doubtful || (saidBy === "agent" && (op.kind === "rule" || op.kind === "preference")) ? "unsure" : "active";
-        const doc = { kind: op.kind, scope, scopeId, ...(key && { key }), text, saidBy, source, status, claimed };
+        const doc = { kind: op.kind, scope, scopeId, ...(key && { key }), text, saidBy, source, status, claimed, validUntil };
         const known = await MemoryModel.find({ scopeId, status: { $in: ["active", "unsure"] }, ...(key ? { key } : { kind: op.kind }) }).lean<any[]>();
         const twin = known.find((d) => same(d.text, text));
         if (twin) {
@@ -171,6 +180,7 @@ export const toEntry = (d: any): MemoryEntry => ({
     ...(d.source && { source: { sessionId: d.source.sessionId, n: d.source.n, agent: d.source.agent, ...(d.source.seq !== undefined && { seq: d.source.seq }) } }),
     status: d.status,
     ...(d.claimed && d.status === "unsure" && { claimed: true }),
+    ...(d.validUntil && { validUntil: new Date(d.validUntil).toISOString() }),
     pinned: !!d.pinned,
     createdAt: new Date(d.createdAt).toISOString(),
     updatedAt: new Date(d.updatedAt).toISOString(),
@@ -197,7 +207,7 @@ export async function saveEntry(e: { id?: string; kind: MemoryKind; scope: Memor
         // An edit is news to everyone, whoever the entry came from, and the old words no longer hold
         const changed = before.text !== e.text || before.scopeId !== scopeId;
         if (changed && before.status === "active") await markDeleted(before);
-        await MemoryModel.updateOne({ _id: before._id }, { ...fields, ...(changed && { edited: true }) });
+        await MemoryModel.updateOne({ _id: before._id }, { ...fields, ...(changed && { edited: true, $unset: { validUntil: 1 } }) });
         if (before.scopeId !== scopeId) await exportFor(before.scope, before.scopeId);
     }
     await exportFor(e.scope, scopeId);
@@ -261,7 +271,7 @@ export async function exportMemory(workspaceId: string): Promise<void> {
     const workspace = await WorkspaceModel.findById(workspaceId).select("name").lean<any>();
     if (!workspace) return;
     const sessions = (await SessionModel.distinct("_id", { workspace: workspaceId })).map(String);
-    const entries = await MemoryModel.find({ scopeId: { $in: ["user", workspaceId, ...sessions] }, status: "active" }).sort({ kind: 1, scope: 1, createdAt: 1 }).lean<any[]>();
+    const entries = (await MemoryModel.find({ scopeId: { $in: ["user", workspaceId, ...sessions] }, status: "active" }).sort({ kind: 1, scope: 1, createdAt: 1 }).lean<any[]>()).filter((e) => !expired(e));
     const lines = ["# Memory", "", EXPORTED, ""];
     for (const kind of MEMORY_KINDS) {
         const own = entries.filter((e) => e.kind === kind);

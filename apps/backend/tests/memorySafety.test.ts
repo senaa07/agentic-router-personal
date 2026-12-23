@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 import { MemoryModel, SessionModel, SummaryModel, WorkspaceModel } from "db/client";
 import { looksSecret, redact, risky, unlinked } from "../src/lib/secrets";
 import { addMessage, addTask, setTask } from "../src/services/chat/store";
-import { applyOps } from "../src/services/memory/entries";
+import { applyOps, listEntries } from "../src/services/memory/entries";
 import { dirsFor } from "../src/services/memory/store";
 import { terms } from "../src/services/memory/recall";
 import { makeWriter } from "../src/services/memory/writer";
@@ -90,4 +90,17 @@ test("a finished task has a summary at once, and the model's replaces it later",
     there = true;
     await writer.update(id);
     expect(await summaries()).toEqual([[1, false, "the model on 1"]]);
+});
+
+test("an end the user names ends the entry; one nobody named isn't set", async () => {
+    const id = await chat();
+    const ids = { sessionId: id, workspaceId };
+    const add = (text: string, prompt: string, until: string) => applyOps([{ op: "add", kind: "fact", scope: "project", text, saidBy: "user", n: 1, until }], ids, [{ n: 1, agent: "claude", prompt }]);
+    await add("Use the preview server.", "until the end of January use the preview server", "2020-01-31");
+    await add("The build uses vite.", "the build uses vite", "2020-01-31");
+    await add("Freeze the schema.", "freeze the schema until Friday", "2999-01-01");
+    const text = await contextFor((await SessionModel.findById(id).lean<any>())!, "claude", "which server?", 200_000, { dirs: dirsFor({ id: workspaceId, name: "p" }, id) });
+    expect(text).not.toContain("preview server");
+    expect(text).toContain("vite");
+    expect((await listEntries({ workspaceId })).map((e) => [e.text, e.validUntil?.slice(0, 4)]).sort()).toEqual([["Freeze the schema.", "2999"], ["The build uses vite.", undefined], ["Use the preview server.", "2020"]]);
 });

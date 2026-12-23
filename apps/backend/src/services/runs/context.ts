@@ -6,7 +6,7 @@ import { redact } from "../../lib/secrets";
 import { record } from "../../lib/metrics";
 import { plainObject } from "../../lib/values";
 import { page, tasksOf } from "../chat/store";
-import { scopeIds, TITLES } from "../memory/entries";
+import { expired, scopeIds, TITLES } from "../memory/entries";
 import { meaningModel, nearness, pauseVectors, vectorsLater, vectorsOf, whileSending } from "../memory/vectors";
 import { handoffFor } from "../memory/handoff";
 import { asking, rank, related, saysLittle, terms } from "../memory/recall";
@@ -112,7 +112,7 @@ async function aboutChat(sessionId: string, prompt: string): Promise<string> {
 // (but not what it said itself in this chat), and entries that fit the prompt and that its thread was never given
 async function memoryItems(a: { sessionId: string; workspaceId: string; agent: AgentId; asked: Map<string, number>; near?: Map<string, number>; fresh: boolean; since: Date; given: Set<string>; marks: unknown[] }) {
     const scope = { scopeId: { $in: scopeIds(a) } };
-    const active = await MemoryModel.find({ ...scope, status: "active" }).sort({ updatedAt: -1 }).limit(1000).lean<any[]>();
+    const active = (await MemoryModel.find({ ...scope, status: "active" }).sort({ updatedAt: -1 }).limit(1000).lean<any[]>()).filter((d) => !expired(d));
     const since = a.fresh ? [] : await MemoryModel.find({ ...scope, updatedAt: { $gt: a.since } }).sort({ updatedAt: -1 }).limit(1000).lean<any[]>();
     // Deleted or edited by the user after this provider was told
     const deleted = await MemoryModel.find({ ...scope, status: "deleted", waiting: `${a.sessionId}:${a.agent}` }).limit(100).lean<any[]>();
@@ -120,7 +120,7 @@ async function memoryItems(a: { sessionId: string; workspaceId: string; agent: A
     const holds = new Set(active.map((d) => d.text));
     a.marks.push(...deleted.filter((d) => holds.has(d.text)).map((d) => d._id));
     const own = (d: any) => !a.fresh && !d.edited && d.source?.agent === a.agent && d.source?.sessionId === a.sessionId;
-    const changed = since.filter((d) => d.status === "active" && !own(d));
+    const changed = since.filter((d) => d.status === "active" && !own(d) && !expired(d));
     const told = new Set(changed.map((d) => String(d._id)));
     const unheard = active.filter((d) => !own(d) && !told.has(String(d._id)) && (a.fresh || !a.given.has(String(d._id))));
     const fitting = rank(a.asked, unheard, wordsOf, true, a.near && ((d) => a.near!.get(String(d._id))));

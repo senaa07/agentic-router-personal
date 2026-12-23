@@ -183,6 +183,7 @@ export function MemoryView({ shown, activeSessionId, onOpen }: { shown: boolean;
                                                             <p className={cn("text-sm break-words", (e.status === "replaced" || e.status === "undone") && "text-muted-foreground line-through")}>{e.text}</p>
                                                             <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                                                                 {e.status !== "active" && <Badge variant="secondary">{e.status}</Badge>}
+                                                                {e.validUntil && (new Date(e.validUntil) < new Date() ? <Badge variant="secondary">expired</Badge> : <span>until {new Date(e.validUntil).toLocaleDateString(undefined, { dateStyle: "medium" })}</span>)}
                                                                 {e.key && <span>{e.key}</span>}
                                                                 <span>said by {e.saidBy === "user" ? "you" : (e.source?.agent ?? "an agent")}</span>
                                                                 {e.source ? (

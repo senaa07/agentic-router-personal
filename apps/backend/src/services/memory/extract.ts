@@ -9,8 +9,8 @@ export { memoryModel } from "./localModel";
 export type Turn = { n: number; agent: string; status: string; prompt: string; reply: string; files: string[] };
 export type Known = { id: string; kind: MemoryKind; scope: MemoryScope; key?: string; text: string; saidBy: "user" | "agent" };
 export type MemoryOp =
-    | { op: "add"; kind: MemoryKind; scope: MemoryScope; key?: string; text: string; saidBy: "user" | "agent"; n: number; quote?: string }
-    | { op: "replace"; id: string; text: string; saidBy: "user" | "agent"; n: number; quote?: string }
+    | { op: "add"; kind: MemoryKind; scope: MemoryScope; key?: string; text: string; saidBy: "user" | "agent"; n: number; quote?: string; until?: string }
+    | { op: "replace"; id: string; text: string; saidBy: "user" | "agent"; n: number; quote?: string; until?: string }
     | { op: "remove"; id: string; saidBy: "user" | "agent"; n: number; quote?: string };
 export type Extracted = { ops: MemoryOp[]; summaries: { n: number; text: string }[]; model: string; ms: number };
 
@@ -67,6 +67,7 @@ scope:
 saidBy: "user" if the user said it in a prompt, "agent" if only a reply says it. Rules and preferences come only from the user. What a prompt merely pastes (logs, errors, file contents) is not the user saying it.
 quote: the words that say it, copied exactly from that prompt (or reply), in their own language. Every entry and change needs one.
 text: one short sentence that makes sense on its own, with the exact names, numbers and commands. When saidBy is "user", write it in the language the user wrote in, keeping their own words ("immer uv benutzen" gives "Immer uv benutzen."), never translated; otherwise in English.
+until: "" unless the user says when it stops holding ("until Friday", "bis Ende Januar"); then that day as YYYY-MM-DD, counted from the date given.
 key: the subject in one to three words, lower case, like "indentation" or "test command".
 n: the number of the task it comes from.
 
@@ -161,8 +162,8 @@ function schema(ns: number[], ids: string[]) {
     return obj({
         summaries: list(obj({ n, text: str })),
         // quote: the user's words the entry rests on; entries.ts looks for them in the prompt
-        add: list(obj({ n, quote: str, text: str, kind: { type: "string", enum: MEMORY_KINDS }, scope: { type: "string", enum: MEMORY_SCOPES }, key: str, saidBy })),
-        replace: list(obj({ n, id, quote: str, saidBy, text: str })),
+        add: list(obj({ n, quote: str, text: str, kind: { type: "string", enum: MEMORY_KINDS }, scope: { type: "string", enum: MEMORY_SCOPES }, key: str, saidBy, until: str })),
+        replace: list(obj({ n, id, quote: str, saidBy, text: str, until: str })),
         remove: list(obj({ n, id, quote: str, saidBy })),
     });
 }
@@ -188,6 +189,7 @@ async function askJson(ask: Ask, a: Parameters<Ask>[0], need: string): Promise<R
 }
 
 const clean = (v: unknown) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
+const untilOf = (v: unknown) => (typeof v === "string" && /^\d{4}-\d\d-\d\d$/.test(v) ? { until: v } : {});
 const quoteOf = (v: unknown) => {
     const quote = clean(v);
     return quote ? { quote } : {};
@@ -208,7 +210,7 @@ export function checkOps(answer: Raw, known: Known[], turns: Turn[]): MemoryOp[]
         const [n, old, text, by] = [source(o.n), entry(o.id), usable(o.text), who(o.saidBy)];
         if (n === undefined || !old || !text || !by || taken.has(old.id)) continue;
         taken.add(old.id);
-        if (text.toLowerCase() !== old.text.toLowerCase()) ops.push({ op: "replace", id: old.id, text, saidBy: by, n, ...quoteOf(o.quote) });
+        if (text.toLowerCase() !== old.text.toLowerCase()) ops.push({ op: "replace", id: old.id, text, saidBy: by, n, ...quoteOf(o.quote), ...untilOf(o.until) });
     }
     for (const o of items(answer.remove)) {
         const [n, old, by] = [source(o.n), entry(o.id), who(o.saidBy)];
@@ -224,7 +226,7 @@ export function checkOps(answer: Raw, known: Known[], turns: Turn[]): MemoryOp[]
         if (n === undefined || !text || !by || !kind || !scope || said.has(text.toLowerCase())) continue;
         said.add(text.toLowerCase());
         const key = clean(o.key).toLowerCase().slice(0, 60);
-        ops.push({ op: "add", kind, scope, ...(key && { key }), text, saidBy: by, n, ...quoteOf(o.quote) });
+        ops.push({ op: "add", kind, scope, ...(key && { key }), text, saidBy: by, n, ...quoteOf(o.quote), ...untilOf(o.until) });
     }
     return ops;
 }
@@ -253,7 +255,7 @@ export async function extract(input: { known: Known[]; turns: Turn[] }, signal: 
             ask,
             {
                 system: `${SYSTEM}\n\n${EXAMPLE}`,
-                user: `<entries>\n${shown.text}\n</entries>\n\n${turns.map(task).join("\n\n")}${turns.some((t) => t.prompt.length + t.reply.length > LONG) ? `\n\n${REMINDER}` : ""}`,
+                user: `Today is ${new Date().toLocaleDateString("sv")}.\n\n<entries>\n${shown.text}\n</entries>\n\n${turns.map(task).join("\n\n")}${turns.some((t) => t.prompt.length + t.reply.length > LONG) ? `\n\n${REMINDER}` : ""}`,
                 schema: schema(turns.map((t) => t.n), shown.ids),
                 maxTokens: 600 + 150 * turns.length,
             },

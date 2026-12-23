@@ -91,7 +91,7 @@ ChatTask.index({ s: 1, continues: 1 }, { partialFilterExpression: { continues: {
 
 // One fact, rule or preference; the fields of MemoryEntry in commons
 export const Memory = new mongoose.Schema(
-    { kind: { type: String, required: true }, scope: { type: String, required: true }, scopeId: { type: String, required: true }, key: String, text: { type: String, required: true }, saidBy: { type: String, required: true }, source: Mixed, status: { type: String, required: true, default: "active" }, statusBefore: String, replacedBy: String, edited: Boolean, claimed: Boolean, replaces: String, waiting: { type: [String], default: undefined }, files: Mixed, pinned: { type: Boolean, default: false }, lastUsedAt: Date },
+    { kind: { type: String, required: true }, scope: { type: String, required: true }, scopeId: { type: String, required: true }, key: String, text: { type: String, required: true }, saidBy: { type: String, required: true }, source: Mixed, status: { type: String, required: true, default: "active" }, statusBefore: String, replacedBy: String, edited: Boolean, claimed: Boolean, replaces: String, validUntil: Date, waiting: { type: [String], default: undefined }, files: Mixed, pinned: { type: Boolean, default: false }, lastUsedAt: Date },
     { timestamps: true, versionKey: false },
 );
 Memory.index({ scopeId: 1, status: 1, kind: 1 });
