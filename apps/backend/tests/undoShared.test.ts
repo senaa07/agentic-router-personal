@@ -85,7 +85,7 @@ test("other lines: only this chat's go, the preview names the other, redo gives 
     const m = await edited(B, { "a.txt": lines([2, "A"], [15, "B"]) });
     const [file] = await previewUndo(A, { n });
     expect(file).toMatchObject({ action: "merge", changedSince: true, others: [{ sessionId: B, label: "chat B", n: m }] });
-    expect(await undo(A, { n })).toEqual({ left: [], conflicts: [] });
+    expect(await undo(A, { n })).toEqual({ left: [], conflicts: [], unsure: [] });
     expect(await read("a.txt")).toBe(lines([15, "B"]));
     // the other chat is told to read the file again
     expect((await SessionModel.findById(B))!.pendingNote).toContain("a.txt");
@@ -101,7 +101,9 @@ test("the same lines: a conflict is left alone, unless overwriting is chosen", a
     expect(await actions(A, n)).toEqual({ "a.txt": "conflict" });
     expect((await undo(A, { n })).conflicts).toEqual(["a.txt"]);
     expect(await read("a.txt")).toBe(lines([2, "B"]));
-    await redo(A);
+    // nothing could be done, so nothing was written: no task is marked and there is nothing to redo
+    expect(await statuses(A)).toEqual(["done"]);
+    await expect(redo(A)).rejects.toThrow(/nothing to redo/);
     await undo(A, { n }, ["a.txt"]);
     expect(await read("a.txt")).toBe(lines());
     await redo(A);
@@ -166,14 +168,17 @@ test("a command while another chat works: its edits aren't recorded, other files
     });
     await a.done();
     await b.done();
-    expect(await actions(A, a.n)).toEqual({ "out.txt": "conflict" }); // b.txt isn't A's at all
-    expect((await undo(A, { n: a.n })).conflicts).toEqual(["out.txt"]);
+    expect((await previewUndo(A, { n: a.n })).map((f) => [f.path, f.unsure])).toEqual([["out.txt", true]]); // b.txt isn't A's at all
+    expect(await undo(A, { n: a.n })).toMatchObject({ unsure: ["out.txt"], nothing: true });
     expect([await read("out.txt"), await read("b.txt")]).toEqual(["built\n", "B\n"]);
-    // alone again, a command's file is simply taken back
+    // even alone, a command's file may hold the user's own work: it is only taken back when named
     const later = await start(A);
     await later.command(() => write("late.txt", "x"));
     await later.done();
-    expect(await actions(A, later.n)).toEqual({ "late.txt": "restore" });
+    await undo(A, { n: later.n });
+    expect(exists("late.txt")).toBe(true);
+    await undo(A, { n: later.n }, ["late.txt"]);
+    expect(exists("late.txt")).toBe(false);
 });
 
 test("a binary file another chat changed can't be merged; the task's diff shows only its own part", async () => {

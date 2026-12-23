@@ -43,7 +43,6 @@ export function recorder(repo: Repo, chat: string, base: string) {
     const unsure = new Set<string>(); // paths that changed when it can't be told whose doing it was
 
     return {
-        busy: () => running.size > 0,
         // Right before a tool that can change files. With none of ours at work, whatever differs now was done by the
         // user or another chat, so the next step starts from here.
         // late: the tool may already be writing. What differs and was written just now is taken for the tool's; what was
