@@ -37,7 +37,8 @@ export function useChats(socket: WebSocket | null, open: boolean, activeId: stri
     useEffect(() => {
         if (!activeId) return;
         dispatch({ type: "seen", sessionId: activeId });
-        if (open && ready && !loading && (!chat || chat.stale || gap)) openNewest(activeId);
+        // An old page being read stays: "Jump to latest" reads the newest
+        if (open && ready && !loading && (!chat || ((chat.stale || gap) && !chat.hasNewer))) openNewest(activeId);
     }, [activeId, open, ready, loading, !chat, chat?.stale, gap]);
 
     // The page before the first loaded message, or after the last one
@@ -60,6 +61,8 @@ export function useChats(socket: WebSocket | null, open: boolean, activeId: stri
         const requestId = nextId("am");
         if (!send(sock.current, { type: "add-message", requestId, payload })) return false;
         dispatch({ type: "sending", requestId, payload });
+        // Sent while an old page is shown: go to where it will appear
+        if (latest.current.chats[payload.sessionId]?.hasNewer) openNewest(payload.sessionId);
         return true;
     }, []);
 

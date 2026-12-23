@@ -83,10 +83,13 @@ export const MessageList = memo(function MessageList({ session, chat, run, steps
     const [away, setAway] = useState(false);
     const [marked, setMarked] = useState<number>();
     const jumped = useRef<object>(null);
+    const lastTop = useRef(0);
 
     const hold = () => {
         const el = list.current;
         if (!el) return;
+        // At the bottom the view follows the end: no row to hold, and none to measure on every streamed piece
+        if (atBottom.current && !chat.hasNewer) return void (anchor.current = null);
         const from = el.getBoundingClientRect().top;
         const row = [...el.querySelectorAll("[data-row]")].find((r) => r.getBoundingClientRect().bottom > from);
         anchor.current = row ? { el: row, top: row.getBoundingClientRect().top } : null;
@@ -101,9 +104,15 @@ export const MessageList = memo(function MessageList({ session, chat, run, steps
             jumped.current = jump!;
             atBottom.current = false;
             target.scrollIntoView({ block: "center" });
+            // Rows skipped by content-visibility get their real height once near the view: aim again
+            requestAnimationFrame(() => target.scrollIntoView({ block: "center" }));
             setMarked(jump!.seq);
-        } else if (atBottom.current && !chat.hasNewer) el.scrollTop = el.scrollHeight;
-        else if (anchor.current?.el.isConnected) el.scrollTop += anchor.current.el.getBoundingClientRect().top - anchor.current.top;
+        } else if (atBottom.current && !chat.hasNewer) {
+            el.scrollTop = el.scrollHeight;
+            requestAnimationFrame(() => {
+                if (atBottom.current) el.scrollTop = el.scrollHeight;
+            });
+        } else if (anchor.current?.el.isConnected) el.scrollTop += anchor.current.el.getBoundingClientRect().top - anchor.current.top;
         hold();
     });
 
@@ -152,7 +161,10 @@ export const MessageList = memo(function MessageList({ session, chat, run, steps
                 onScroll={(e) => {
                     const el = e.currentTarget;
                     const below = el.scrollHeight - el.scrollTop - el.clientHeight;
-                    atBottom.current = below < 40;
+                    // Only a scroll upwards leaves the bottom: rows growing under a still view don't
+                    if (below < 40) atBottom.current = true;
+                    else if (el.scrollTop < lastTop.current) atBottom.current = false;
+                    lastTop.current = el.scrollTop;
                     setAway(below > 400);
                     if (ask) setAsk(null); // the selection moved; the button would float in the wrong spot
                     hold();
