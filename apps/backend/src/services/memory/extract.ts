@@ -116,9 +116,10 @@ function schema(ns: number[], ids: string[]) {
     const id = { type: "string", ...(ids.length && { enum: ids }) };
     return obj({
         summaries: list(obj({ n, text: str })),
+        // quote is not read: asked for so the model looks at the words before it writes an entry
         add: list(obj({ n, quote: str, text: str, kind: { type: "string", enum: MEMORY_KINDS }, scope: { type: "string", enum: MEMORY_SCOPES }, key: str, saidBy })),
         replace: list(obj({ n, id, quote: str, saidBy, text: str })),
-        remove: list(obj({ n, id, quote: str })),
+        remove: list(obj({ n, id, quote: str, saidBy })),
     });
 }
 
@@ -148,43 +149,31 @@ const usable = (v: unknown) => {
     const text = clean(v);
     return text && text.length <= MEMORY_TEXT_MAX && !looksSecret(text) && !text.includes("•••") ? text : undefined;
 };
-const words = (s: string) => s.toLowerCase().replace(/['’]/g, "").match(/[\p{L}\p{N}]+/gu) ?? [];
-// Are these the user's words? Most of the quote must be in the prompt, outside what was pasted as a block.
-// "Most", since a model corrects typos when it copies
-export function isFrom(quote: unknown, prompt: string): boolean {
-    const own = new Set(words(prompt.replace(/```[\s\S]*?(```|$)/g, " ")));
-    const said = words(clean(quote));
-    return said.length > 1 && said.filter((w) => own.has(w)).length >= said.length * 0.6;
-}
-
+// Shape and secrets only. Who really said it and what may change what is decided where the ops are applied (entries.ts)
 export function checkOps(answer: Raw, known: Known[], turns: Turn[]): MemoryOp[] {
     const source = (v: unknown) => turns.find((t) => t.n === v)?.n;
-    // "The user said it" holds only if the quote is in that task's prompt: a reply can repeat anything a file says
-    const who = (o: Raw): "user" | "agent" | undefined => (o.saidBy !== "user" && o.saidBy !== "agent" ? undefined : o.saidBy === "user" && isFrom(o.quote, turns.find((t) => t.n === o.n)?.prompt ?? "") ? "user" : "agent");
+    const who = (v: unknown) => (v === "user" || v === "agent" ? v : undefined);
     const entry = (v: unknown) => known.find((k) => k.id === v);
     const ops: MemoryOp[] = [];
     const taken = new Set<string>(); // one change per entry
     for (const o of items(answer.replace)) {
-        const [n, old, text, by] = [source(o.n), entry(o.id), usable(o.text), who(o)];
-        if (n === undefined || !old || !text || !by || taken.has(old.id) || (old.saidBy === "user" && by === "agent")) continue;
+        const [n, old, text, by] = [source(o.n), entry(o.id), usable(o.text), who(o.saidBy)];
+        if (n === undefined || !old || !text || !by || taken.has(old.id)) continue;
         taken.add(old.id);
         if (text.toLowerCase() !== old.text.toLowerCase()) ops.push({ op: "replace", id: old.id, text, saidBy: by, n });
     }
     for (const o of items(answer.remove)) {
-        const [n, old] = [source(o.n), entry(o.id)];
-        // Only the user's own words take out what the user said
-        if (n === undefined || !old || taken.has(old.id) || (old.saidBy === "user" && !isFrom(o.quote, turns.find((t) => t.n === n)!.prompt))) continue;
+        const [n, old, by] = [source(o.n), entry(o.id), who(o.saidBy)];
+        if (n === undefined || !old || !by || taken.has(old.id)) continue;
         taken.add(old.id);
-        ops.push({ op: "remove", id: old.id, n });
+        ops.push({ op: "remove", id: old.id, saidBy: by, n });
     }
     const said = new Set(known.map((k) => k.text.toLowerCase()));
     for (const o of items(answer.add)) {
-        const [n, text, by] = [source(o.n), usable(o.text), who(o)];
+        const [n, text, by] = [source(o.n), usable(o.text), who(o.saidBy)];
         const kind = MEMORY_KINDS.find((k) => k === o.kind);
         const scope = MEMORY_SCOPES.find((s) => s === o.scope);
-        // An agent can report how things are; what must or should be is the user's to say
-        if (n === undefined || !text || !by || !kind || !scope || (by === "agent" && (kind === "rule" || kind === "preference"))) continue;
-        if (said.has(text.toLowerCase())) continue;
+        if (n === undefined || !text || !by || !kind || !scope || said.has(text.toLowerCase())) continue;
         said.add(text.toLowerCase());
         const key = clean(o.key).toLowerCase().slice(0, 60);
         ops.push({ op: "add", kind, scope, ...(key && { key }), text, saidBy: by, n });

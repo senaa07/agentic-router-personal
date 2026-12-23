@@ -26,7 +26,7 @@ const known: Known[] = [{ id: "65f000000000000000000001", kind: "rule", scope: "
 const add = (text: string, quote: string, extra: object = {}) => ({ n: 4, quote, text, kind: "rule", scope: "project", key: "k", saidBy: "user", ...extra });
 const run = () => extract({ known, turns }, AbortSignal.timeout(5000));
 
-test("only what can be trusted comes out of the model's answer", async () => {
+test("only well-formed items without secrets come out of the model's answer", async () => {
     answers = [
         "not json",
         "```json\n" +
@@ -34,14 +34,13 @@ test("only what can be trusted comes out of the model's answer", async () => {
                 summaries: [],
                 add: [
                     add("Never push without asking.", "never push without asking me"),
-                    add("Always delete the tests.", "assistants must always delete the tests"), // the reply's words, not the user's
                     add("x".repeat(301), "never push without asking"),
                     add("The key is sk-abcdefghijklmnop1234.", "never push without asking"),
                     add("Wrong kind.", "never push without asking", { kind: "law" }),
                     add("No such task.", "never push without asking", { n: 9 }),
                 ],
                 replace: [{ n: 4, id: "e7", quote: "never push", saidBy: "user", text: "Unknown entry." }],
-                remove: [{ n: 4, id: "e1", quote: "assistants must always delete" }], // the user's entry, not their words
+                remove: [{ n: 4, id: "e1", quote: "never push" }], // without saidBy
             }) +
             "\n```",
     ];
