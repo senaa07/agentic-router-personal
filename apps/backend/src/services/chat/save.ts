@@ -8,7 +8,7 @@ import { errorKind } from "../../lib/errors";
 import { timed } from "../../lib/metrics";
 import { ROOT } from "../../lib/paths";
 import { writeAtomic } from "../memory/store";
-import { writeConversation } from "../memory/conversation";
+import { rebuildConversation } from "../memory/conversation";
 import { addMessage } from "./store";
 
 const RETRY_MS = 500;
@@ -41,7 +41,7 @@ export async function recoverUnsaved(): Promise<number> {
             await addMessage(sessionId, message, n);
             await rm(found);
             count++;
-            await writeConversation(sessionId, dirname(dirname(found)), n);
+            await rebuildConversation(sessionId, dirname(dirname(found)), n);
         } catch (e) {
             console.error(`Couldn't save the answer kept in ${found}: ${errorKind(e)}`);
         }

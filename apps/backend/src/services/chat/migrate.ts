@@ -3,8 +3,12 @@
 // the arrays stay the truth: a stop anywhere means the next start does the chat again from the beginning.
 import { isDeepStrictEqual } from "node:util";
 import mongoose from "mongoose";
-import { ChatMessageModel, ChatTaskModel, MemoryModel, SessionModel, SummaryModel } from "db/client";
+import { ChatMessageModel, ChatTaskModel, MemoryModel, SessionModel, SummaryModel, WorkspaceModel } from "db/client";
 import { errorKind } from "../../lib/errors";
+import { dirsFor, writeCheckpoint, writeSessionFile } from "../memory/store";
+import { PART_TASKS, rebuildConversation } from "../memory/conversation";
+import { repair, type OldMessage } from "./repair";
+import { moveSteps } from "./splitLogs";
 
 const BATCH = 1000;
 const LIMIT = 16 * 1024 * 1024; // the largest document MongoDB takes
@@ -15,10 +19,28 @@ const v1 = () => mongoose.connection.collection("sessions_v1");
 const inBatches = async (collection: typeof ChatMessageModel.collection, docs: object[]) => {
     for (let i = 0; i < docs.length; i += BATCH) await collection.insertMany(docs.slice(i, i + BATCH).map((d) => ({ ...d })));
 };
+const toDoc = (s: unknown, m: OldMessage, seq: number, n: number | undefined, at: Date) => ({ ...(m.extra && { extra: m.extra }), s, seq, mid: m.id, ...(n && { n }), role: m.role, payload: m.payload, at });
+const asOld = (d: any) => ({ id: d.mid, role: d.role, payload: d.payload, ...(d.extra && { extra: d.extra }) });
 const stored = async (s: unknown) => ({
-    messages: (await ChatMessageModel.collection.find({ s: s as never }).sort({ seq: 1 }).toArray()).map((d) => ({ id: d.mid, role: d.role, payload: d.payload })),
+    messages: (await ChatMessageModel.collection.find({ s: s as never }).sort({ seq: 1 }).toArray()).map(asOld),
     tasks: (await ChatTaskModel.collection.find({ s: s as never }).sort({ n: 1 }).toArray()).map(({ _id, s, ...t }) => t),
 });
+
+async function dirsOf(doc: any) {
+    const workspace = await WorkspaceModel.findById(doc.workspace);
+    return workspace && dirsFor({ id: String(workspace._id), name: workspace.name }, String(doc._id));
+}
+
+// The task of each message: the one of the prompt before it. A message is as old as its task; the ones before tasks, as the chat
+function placed(messages: OldMessage[], tasks: any[], doc: any) {
+    const byMessage = new Map(tasks.map((t) => [t.messageId, t]));
+    let task: any;
+    return messages.map((m) => {
+        if (m.role === "user") task = byMessage.get(m.id);
+        const at = new Date(task?.startedAt ?? NaN);
+        return { m, n: task?.n as number | undefined, at: Number.isNaN(at.getTime()) ? (doc._id.getTimestamp() as Date) : at };
+    });
+}
 
 // What the page shows of a chat, and what the app needs without loading it
 function summary(doc: any, messages: any[], tasks: any[]) {
@@ -57,64 +79,148 @@ function summary(doc: any, messages: any[], tasks: any[]) {
 }
 
 async function convert(doc: any): Promise<void> {
-    const conversation: any[] = doc.conversation ?? [];
-    const tasks: any[] = doc.tasks ?? [];
     await v1().updateOne({ _id: doc._id }, { $setOnInsert: doc }, { upsert: true });
+    const { messages, tasks, renumbered, notes } = repair(doc.conversation, doc.tasks);
+    const done = { $unset: { conversation: "", tasks: "", convertError: "" } };
     // Nothing in either: whatever the collections hold for this chat is its history
-    if (!conversation.length && !tasks.length) {
-        await SessionModel.collection.updateOne({ _id: doc._id, "conversation.0": { $exists: false }, "tasks.0": { $exists: false } }, { $set: { storage: 2 }, $unset: { conversation: "", tasks: "" } });
+    if (!messages.length && !tasks.length && !notes.length) {
+        await SessionModel.collection.updateOne({ _id: doc._id, "conversation.0": { $exists: false }, "tasks.0": { $exists: false } }, { $set: { storage: 2 }, ...done });
         return;
     }
-    const taskOfMessage = new Map(tasks.map((t) => [t.messageId, t.n]));
-    let n: number | undefined; // the task of the prompt before
-    const messages = conversation.map((m, i) => {
-        if (typeof m?.id !== "string" || (m.role !== "user" && m.role !== "assistant") || !m.payload) throw new Error(`message ${i + 1} is damaged`);
-        if (m.role === "user") n = taskOfMessage.get(m.id);
-        return { s: doc._id, seq: i + 1, mid: m.id, ...(n && { n }), role: m.role, payload: m.payload, at: new Date() };
-    });
-    if (tasks.some((t) => !Number.isInteger(t?.n))) throw new Error("a task is damaged");
     // What an earlier try left is made again from the arrays
     await ChatMessageModel.collection.deleteMany({ s: doc._id });
     await ChatTaskModel.collection.deleteMany({ s: doc._id });
-    // A message is as old as its task; the ones before tasks, as the chat
-    const started = new Map(tasks.map((t) => [t.n, new Date(t.startedAt)]));
-    for (const m of messages) {
-        const at = m.n ? started.get(m.n) : undefined;
-        m.at = at && !Number.isNaN(at.getTime()) ? at : doc._id.getTimestamp();
-    }
-    await inBatches(ChatMessageModel.collection, messages);
+    await inBatches(ChatMessageModel.collection, placed(messages, tasks, doc).map(({ m, n, at }, i) => toDoc(doc._id, m, i + 1, n, at)));
     await inBatches(ChatTaskModel.collection as never, tasks.map((t) => ({ ...t, s: doc._id })));
 
     const back = await stored(doc._id);
-    if (!isDeepStrictEqual(back.messages, conversation)) throw new Error("the copied messages differ from the chat's");
+    if (!isDeepStrictEqual(back.messages, messages)) throw new Error("the copied messages differ from the chat's");
     if (!isDeepStrictEqual(back.tasks, [...tasks].sort((a, b) => a.n - b.n))) throw new Error("the copied tasks differ from the chat's");
 
-    const unchanged = { _id: doc._id, ...(doc.conversation && { conversation }), ...(doc.tasks && { tasks }) };
-    const r = await SessionModel.collection.updateOne(unchanged, { $set: { storage: 2, ...summary(doc, conversation, tasks) }, $unset: { conversation: "", tasks: "" } });
+    // A second task of one number has no steps of its own to undo: they leave the first one's log
+    const dirs = renumbered.length ? await dirsOf(doc) : null;
+    if (dirs) for (const r of [...renumbered].reverse()) await moveSteps(dirs.session, r.task, r.from, r.task.n, false);
+
+    const unchanged = { _id: doc._id, ...(doc.conversation !== undefined && { conversation: doc.conversation }), ...(doc.tasks !== undefined && { tasks: doc.tasks }) };
+    const r = await SessionModel.collection.updateOne(unchanged, { $set: { storage: 2, ...summary(doc, messages, tasks) }, ...done });
     if (!r.matchedCount) throw new Error("the chat changed while it was converted");
+    if (notes.length) console.warn(`Repaired chat ${doc._id} while converting it: ${notes.join("; ")}`);
+}
+
+// A converted chat on which the older version ran: it wrote new arrays, numbering its tasks from 1 again, and logged
+// their steps under those numbers. Messages and tasks get the next free numbers, and the logs move with them.
+// Done again after a stop, what is already there is found by its id and left.
+async function append(doc: any): Promise<void> {
+    const s = doc._id;
+    await v1().updateOne({ _id: `${s}:${num(doc.lastSeq)}` as never }, { $setOnInsert: { chat: s, conversation: doc.conversation, tasks: doc.tasks } }, { upsert: true });
+    const { messages, tasks, notes } = repair(doc.conversation, doc.tasks, `repaired-after-${num(doc.lastSeq)}`);
+    const known = new Map((await ChatMessageModel.collection.find({ s, mid: { $in: messages.map((m) => m.id) } }, { projection: { mid: 1, seq: 1 } }).toArray()).map((d) => [d.mid as string, d.seq as number]));
+    const there = new Map((await ChatTaskModel.collection.find({ s, messageId: { $in: tasks.map((t) => t.messageId) } }, { projection: { messageId: 1, n: 1 } }).toArray()).map((d) => [d.messageId as string, d.n as number]));
+    const highest = async (c: typeof ChatMessageModel.collection, key: string) => num((await c.find({ s }).sort({ [key]: -1 }).limit(1).next())?.[key]);
+    let n = Math.max(num(doc.lastTask), await highest(ChatTaskModel.collection as never, "n"));
+    let seq = Math.max(num(doc.lastSeq), await highest(ChatMessageModel.collection, "seq"));
+
+    const numbers = new Map<number, number>(); // the older version's number -> ours
+    const renamed = [...tasks]
+        .sort((a, b) => a.n - b.n)
+        .map((t) => {
+            const to = there.get(t.messageId) ?? ++n;
+            numbers.set(t.n, to);
+            return { from: t.n as number, task: { ...t, n: to, ...(t.continues && { continues: numbers.get(t.continues) }) } };
+        });
+    const all = placed(messages, renamed.map((r) => r.task), doc);
+    const missing = all.filter((p) => !known.has(p.m.id)).map((p) => toDoc(s, p.m, ++seq, p.n, p.at));
+    await inBatches(ChatMessageModel.collection, missing);
+    await inBatches(ChatTaskModel.collection as never, renamed.filter((r) => !there.has(r.task.messageId)).map((r) => ({ ...r.task, s })));
+
+    // New to the chat's totals: not there at all, or put there by a try that stopped before the switch
+    const fresh = all.filter((p) => !known.has(p.m.id) || known.get(p.m.id)! > num(doc.lastSeq)).map((p) => p.m);
+    const wanted = new Map(fresh.map((m) => [m.id, m]));
+    const copied = (await ChatMessageModel.collection.find({ s, mid: { $in: [...wanted.keys()] } }).toArray()).map(asOld);
+    if (copied.length !== wanted.size || !copied.every((m) => isDeepStrictEqual(m, wanted.get(m.id)))) throw new Error("the copied messages differ from the chat's");
+
+    const dirs = await dirsOf(doc);
+    // Highest first: a new number may be an older one still to be moved
+    if (dirs) for (const r of [...renamed].reverse()) await moveSteps(dirs.session, r.task, r.from, r.task.n, true);
+
+    const more = summary(doc, fresh, renamed.map((r) => r.task));
+    const totals: Record<string, number> = { ...doc.totals };
+    for (const [k, v] of Object.entries(more.totals)) totals[k] = k.startsWith("context") ? (v as number) : num(totals[k]) + (v as number);
+    const seen = Object.fromEntries(
+        Object.entries(doc.seen ?? {}).flatMap(([agent, m]) => {
+            const moved = renamed.find((r) => r.from === m && r.task.agent === agent);
+            return moved ? [[`seen.${agent}`, moved.task.n]] : [];
+        }),
+    );
+    const r = await SessionModel.collection.updateOne(
+        { _id: s, ...(doc.conversation !== undefined && { conversation: doc.conversation }), ...(doc.tasks !== undefined && { tasks: doc.tasks }) },
+        {
+            $set: {
+                count: num(doc.count) + fresh.length,
+                lastSeq: seq,
+                lastTask: n,
+                totals,
+                updatedAt: new Date(Math.max(more.updatedAt.getTime(), doc.updatedAt?.getTime() ?? 0)),
+                ...(!doc.title && more.title && { title: more.title }),
+                ...seen,
+            },
+            // The redo record names the older version's numbers
+            $unset: { conversation: "", tasks: "", redo: "" },
+        },
+    );
+    if (!r.matchedCount) throw new Error("the chat changed while it was converted");
+    console.warn(`Chat ${s}: added ${fresh.length} message(s) and ${renamed.length} task(s) the older version wrote${notes.length ? `; repaired: ${notes.join("; ")}` : ""}`);
+    if (!dirs) return;
+    // The files named after tasks are made again; a failure only leaves them stale
+    try {
+        const now = (await ChatTaskModel.collection.find({ s }).sort({ n: 1 }).toArray()) as any[];
+        const touched = new Set(renamed.flatMap((r) => [r.from, r.task.n]));
+        for (const t of now.filter((t) => touched.has(t.n))) await writeCheckpoint(dirs.session, t, doc.threads?.[t.agent]);
+        await writeSessionFile(dirs.session, now, doc.threads ?? {});
+        const parts = new Map(renamed.map((r) => [Math.ceil(r.task.n / PART_TASKS), r.task.n]));
+        for (const last of parts.values()) await rebuildConversation(String(s), dirs.session, last);
+    } catch (e) {
+        console.error(`Couldn't rewrite the files of chat ${s}: ${errorKind(e)}`);
+    }
 }
 
 // At start. A chat that fails is left as it was and reported; the others go on
 export async function migrateChats(): Promise<{ converted: number; failed: string[] }> {
     await Promise.all([ChatMessageModel, ChatTaskModel, SessionModel, MemoryModel, SummaryModel].map((m) => m.init()));
-    const ids = await SessionModel.collection.find({ storage: { $ne: 2 } }, { projection: { _id: 1 } }).toArray();
+    // Also converted chats with arrays again: the version before storage 2 was used on them
+    const old = { $or: [{ storage: { $ne: 2 } }, { "conversation.0": { $exists: true } }, { "tasks.0": { $exists: true } }] };
+    const ids = await SessionModel.collection.find(old, { projection: { _id: 1 } }).toArray();
     let converted = 0;
     const failed: string[] = [];
     for (const { _id } of ids) {
+        let doc: any;
         try {
-            const doc = await SessionModel.collection.findOne({ _id });
+            doc = await SessionModel.collection.findOne({ _id });
             if (!doc) continue;
-            await convert(doc);
+            await (doc.storage === 2 ? append(doc) : convert(doc));
             converted++;
         } catch (e) {
             failed.push(String(_id));
-            // Takes back a half-made copy, only while the chat still holds everything itself
-            const still = await SessionModel.collection.findOne({ _id, storage: { $ne: 2 }, "conversation.0": { $exists: true } }, { projection: { _id: 1 } }).catch(() => null);
-            if (still) await Promise.all([ChatMessageModel.collection.deleteMany({ s: _id }), ChatTaskModel.collection.deleteMany({ s: _id })]).catch((err) => console.error(`Couldn't remove the half-made copy: ${errorKind(err)}`));
-            console.error(`Couldn't convert chat ${_id} to the new storage, it is left as it was: ${e instanceof Error && !("code" in e) ? e.message : errorKind(e)}`);
+            const reason = e instanceof Error && !("code" in e) ? e.message : errorKind(e);
+            console.error(`Couldn't convert chat ${_id} to the new storage, it is left as it was: ${reason}`);
+            await takeBack(doc ?? { _id }, reason).catch((err) => console.error(`Couldn't remove the half-made copy: ${errorKind(err)}`));
         }
     }
     return { converted, failed };
+}
+
+// Removes what a failed try added, so nothing is half there, and keeps the reason for whoever opens the chat
+async function takeBack(doc: any, reason: string) {
+    const now = await SessionModel.collection.findOne({ _id: doc._id }, { projection: { storage: 1 } });
+    if (!now) return;
+    if (now.storage !== 2) {
+        await Promise.all([ChatMessageModel.collection.deleteMany({ s: doc._id }), ChatTaskModel.collection.deleteMany({ s: doc._id })]);
+        await SessionModel.collection.updateOne({ _id: doc._id }, { $set: { convertError: reason } });
+    } else if (doc.conversation?.length || doc.tasks?.length) {
+        // An append that didn't switch: its numbers are given out again
+        await ChatMessageModel.collection.deleteMany({ s: doc._id, seq: { $gt: num(doc.lastSeq) } });
+        await ChatTaskModel.collection.deleteMany({ s: doc._id, n: { $gt: num(doc.lastTask) } });
+    }
 }
 
 // Back to storage 1, for the version before. A chat too large for one document is refused and stays as it is
@@ -134,7 +240,7 @@ export async function chatsToV1(): Promise<{ restored: number; refused: { id: st
             };
             const conversation: object[] = [];
             for await (const d of ChatMessageModel.collection.find({ s: _id }).sort({ seq: 1 })) {
-                const m = { id: d.mid, role: d.role, payload: d.payload };
+                const m = { ...d.extra, ...asOld({ ...d, extra: undefined }) };
                 fit(m);
                 conversation.push(m);
             }
