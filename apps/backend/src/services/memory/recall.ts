@@ -45,9 +45,9 @@ export function rank<T extends { text: string }>(prompt: string, items: T[], ter
     const n = items.length;
     const rare = (t: string) => df.get(t)! <= Math.max(2, n * 0.1);
     const fits = (found: string[]) =>
-        // a name or command, two words that aren't everywhere, or one word hardly anything else has
+        // a name or command, two words of which one isn't everywhere, or one word hardly anything else has
         found.some((t) => asked.get(t) === 3 && rare(t)) ||
-        found.filter(rare).length >= 2 ||
+        (found.length >= 2 && found.some(rare)) ||
         found.some((t) => t.length >= 4 && df.get(t)! <= Math.max(1, n * 0.01));
     return matches
         .map((found, i) => ({ item: items[i]!, fits: fits(found), score: found.reduce((sum, t) => sum + asked.get(t)! * Math.log(1 + n / df.get(t)!), 0) }))
