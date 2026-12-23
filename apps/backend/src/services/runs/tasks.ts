@@ -3,11 +3,11 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SessionModel, WorkspaceModel } from "db/client";
-import type { AgentId, Task, TaskStep, Todo } from "commons/types";
+import type { AgentId, Task, Todo } from "commons/types";
 import { realPath, type RunResult, type Step } from "../../adapters/index";
-import { CURSOR_FILE, diff, ignoredRemovals, openRepo, restore, snapshot } from "../history/history";
+import { diff, openRepo, snapshot } from "../history/history";
 import { recorder } from "../history/live";
-import { appendStep, dirsFor, planUndo, readSteps, writeCheckpoint, writeSessionFile, type Dirs, type StepLine } from "../memory/store";
+import { appendStep, dirsFor, writeCheckpoint, writeSessionFile, type Dirs } from "../memory/store";
 import { ROOT } from "../../lib/paths";
 import { firstLine, plainObject } from "../../lib/values";
 import { dropPending } from "./undo";

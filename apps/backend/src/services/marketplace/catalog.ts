@@ -1,4 +1,4 @@
-import { z, str, registryEntry, registryPage, registryServer, type CatalogServer, type MarketplacePlugin, type RegistryServer } from "commons/types";
+import { z, str, registryEntry, registryPage, type CatalogServer, type MarketplacePlugin, type RegistryServer } from "commons/types";
 
 export type { RegistryServer };
 import { toCatalogServer } from "./registryConfig";
@@ -12,7 +12,6 @@ const PAGE = 30;
 
 // ---- Registry shapes (everything optional is nullish: the registry sends null now and then) ----
 
-const server = registryServer;
 const entry = registryEntry;
 const page = registryPage;
 const statusOf = (meta: unknown): string | undefined =>
