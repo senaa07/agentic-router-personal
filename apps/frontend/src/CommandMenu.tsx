@@ -1,20 +1,26 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
-import { COMMANDS, continuable, parseCommand } from "commons/types";
-import type { AgentId, AgentInfo, OutgoingMessageType, Session } from "commons/types";
+import { TriangleAlert } from "lucide-react";
+import { COMMANDS, EFFORTS, parseCommand, refusedHint } from "commons/types";
+import type { AgentId, AgentInfo, CommandRecord, OutgoingMessageType, SessionInfo, SkillInfo, Task } from "commons/types";
 import { cn } from "@/lib/utils";
 import { continueTask, lastComposerText, previewUndo, redoSession, send, type RunOptions } from "./TaskPanel";
 
-type Command = (typeof COMMANDS)[number];
+// provider: the name of the provider that lists it (the app's own have none)
+type Command = { name: string; args?: string; description: string; provider?: string };
 export const COMMAND_LIST_ID = "command-list";
 
 // The filtered list shown above the input while a "/word" is typed. Returns what the input and list need.
-export function useCommandMenu(text: string, setText: (text: string) => void, running: boolean) {
+// `listed`: what the current provider lists (null while it loads); `provider`: its name. The server decides how each is run.
+export function useCommandMenu(text: string, setText: (text: string) => void, running: boolean, listed: SkillInfo[] | null, provider: string, providerId: string) {
     const [active, setActive] = useState(0);
     const [dismissed, setDismissed] = useState<string | null>(null); // the text Escape closed the list for
-    const word = /^\/([a-z-]*)$/.exec(text)?.[1];
-    // While a task runs only /stop can be sent
-    const matches = word === undefined ? [] : COMMANDS.filter((c) => c.name.startsWith(word) && (!running || c.name === "stop"));
+    const word = /^\/([\w:.-]*)$/.exec(text)?.[1];
+    // The app's own first, then the provider's (refused ones left out). While a task runs only /stop can be sent
+    const all: Command[] = [...COMMANDS, ...(listed ?? []).filter((c) => !COMMANDS.some((a) => a.name === c.name) && !refusedHint(c.name, c.builtin ? providerId : undefined)).map((c) => ({ name: c.name, description: c.description, args: c.argumentHint || undefined, provider }))];
+    // By the start of the name first, then by a part of it
+    const w = word?.toLowerCase();
+    const matches = w === undefined ? [] : running ? all.filter((c) => c.name === "stop" && c.name.startsWith(w)) : [...all.filter((c) => c.name.toLowerCase().startsWith(w)), ...all.filter((c) => !c.name.toLowerCase().startsWith(w) && c.name.toLowerCase().includes(w))];
     const open = matches.length > 0 && dismissed !== text;
     const current = matches[Math.min(active, matches.length - 1)];
     useEffect(() => setActive(0), [word]);
@@ -67,14 +73,28 @@ export function CommandList({ matches, active, onPick }: { matches: readonly Com
                     onClick={() => onPick(c)}
                     className={cn("flex cursor-pointer items-baseline gap-2 rounded-sm px-2 py-1.5 text-sm", i === active && "bg-accent text-accent-foreground")}
                 >
-                    <span className="shrink-0 font-mono">
+                    <span className="max-w-[65%] shrink-0 truncate font-mono">
                         /{c.name}
                         {c.args && <span className="text-muted-foreground"> {c.args}</span>}
                     </span>
                     <span className="truncate text-xs text-muted-foreground">{c.description}</span>
+                    {c.provider && <span className="ml-auto shrink-0 rounded border px-1 text-[10px] text-muted-foreground">{c.provider}</span>}
                 </li>
             ))}
         </ul>
+    );
+}
+
+// Under a command's reply: what the provider really ran, from the task's record. Not confirmed is a warning with an icon and words.
+export function CommandLine({ run, provider }: { run: CommandRecord; provider: string }) {
+    const what = run.route === "prompt" ? "No built-in command: sent as a prompt" : run.route === "mode" ? `${provider} ${run.name} mode` : `${provider}'s own /${run.name}`;
+    return run.confirmed || run.route === "prompt" ? (
+        <p className="mt-1 px-1 text-xs text-muted-foreground">{what}</p>
+    ) : (
+        <p className="mt-1 flex items-center gap-1 px-1 text-xs text-amber-600 dark:text-amber-400">
+            <TriangleAlert className="size-3 shrink-0" />
+            {what}: not confirmed. The provider gave no sign that it ran.
+        </p>
     );
 }
 
@@ -121,14 +141,16 @@ export function runCommand(
     text: string,
     ctx: {
         socket: WebSocket | null;
-        session: Session;
+        session: SessionInfo;
+        tasks: Task[]; // the loaded ones
         agents: AgentInfo[];
         running: boolean;
         runOptions: RunOptions;
         requestSwitch(agent: AgentId): void;
+        skills: SkillInfo[] | null; // what the provider lists: a skill of the user's named like an alias is theirs
     },
 ): boolean | "send" {
-    const cmd = parseCommand(text);
+    const cmd = parseCommand(text, (name) => !!ctx.skills?.some((c) => c.name.toLowerCase() === name && !c.builtin));
     if (!cmd) return "send";
     const { socket, session, running } = ctx;
     const fail = (message: string) => (toast.error(message), false);
@@ -140,12 +162,11 @@ export function runCommand(
         case "stop":
             return running ? send(socket, { type: "stop-run", payload: { sessionId } }) : fail("Nothing is running.");
         case "continue": {
-            const task = continuable(session.tasks);
-            return task ? continueTask(socket, session, task, ctx.runOptions) : fail("There is no interrupted task to continue.");
+            return session.continuable ? continueTask(socket, session, session.continuable, ctx.runOptions) : fail("There is no interrupted task to continue.");
         }
         case "undo": {
             // The browser doesn't know which tasks changed files; n 0 lets the server pick the latest that did
-            return session.tasks.some((t) => t.status !== "undone") ? previewUndo(socket, sessionId, 0) : fail("There is nothing to undo.");
+            return ctx.tasks.some((t) => t.status !== "undone") ? previewUndo(socket, sessionId, 0) : fail("There is nothing to undo.");
         }
         case "redo":
             return session.canRedo ? redoSession(socket, sessionId) : fail("There is nothing to redo.");
@@ -163,6 +184,18 @@ export function runCommand(
             return send(socket, { type: "session-info", payload: { sessionId, what: cmd.name } });
         case "compact":
             return send(socket, { type: "compact-session", payload: { sessionId } });
+        case "effort": {
+            const effort = cmd.arg.toLowerCase();
+            if (effort && effort !== "auto" && !(EFFORTS as readonly string[]).includes(effort)) return fail(`Use /effort with one of: ${EFFORTS.join(", ")}, auto`);
+            return send(socket, { type: "set-effort", payload: { sessionId, ...(effort && { effort: effort as (typeof EFFORTS)[number] | "auto" }) } });
+        }
+        case "diff":
+        case "metrics":
+            return send(socket, { type: "session-info", payload: { sessionId, what: cmd.name } });
+        case "rename":
+            return cmd.arg ? send(socket, { type: "rename-session", payload: { sessionId, name: cmd.arg } }) : fail("Give the session a name: /rename <name>");
+        case "fork":
+            return send(socket, { type: "fork-session", payload: { sessionId } });
         case "plan":
         case "code-review":
             if (cmd.name === "plan" && !cmd.arg) return fail("Give the plan a task: /plan <task>");

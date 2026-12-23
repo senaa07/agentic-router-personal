@@ -1,72 +1,42 @@
-import type { IncomingMessage } from "node:http";
-import { WebSocketServer } from "ws";
 import mongoose from "mongoose";
 import { migrate } from "db/client";
-import { UserManager } from "./UserManager";
-import { recoverTasks } from "./tasks";
-import { originAllowed } from "./origin";
+import { startSockets } from "./src/server/start";
+import { broadcast } from "./src/server/tabs";
+import { recoverTasks } from "./src/services/runs/tasks";
+import { pruneSnapshots } from "./src/services/runs/undo";
+import { syncAllCursor } from "./src/services/cursor/sync";
+import { upgradePlugins } from "./src/services/marketplace/upgrade";
+import { clearPluginTemp } from "./src/services/marketplace/plugins/install";
+import { sweepMarks } from "./src/services/memory/entries";
+import { migrateChats } from "./src/services/chat/migrate";
+import { recoverUnsaved } from "./src/services/chat/save";
+import { markDatabaseFailed, markDatabaseReady } from "./src/lib/database";
 
 const processStart = new Date();
-
-const rejected = new Set<string>();
-const options = {
-    port: 8080,
-    verifyClient: (
-        info: { req: IncomingMessage },
-        done: (ok: boolean, code?: number, message?: string) => void,
-    ) => {
-        const origin = info.req.headers.origin;
-        if (originAllowed(origin)) return done(true);
-        const shown = String(origin).slice(0, 200);
-        if (!rejected.has(shown)) {
-            rejected.add(shown);
-            console.warn(
-                `Rejected a connection from origin ${shown}. To allow it, add it to APP_ORIGINS (comma-separated).`,
-            );
-        }
-        done(false, 403, "Forbidden");
-    },
-};
-
-// Loopback only. `localhost` may resolve to either address, so listen on both.
-// ponytail: if the machine has no IPv6 loopback, only 127.0.0.1 is served
-const listening = ["127.0.0.1", "::1"].map(
-    (host) =>
-        new Promise<void>((resolve) => {
-            const server = new WebSocketServer({ ...options, host });
-            server.on("listening", resolve);
-            server.on("error", (e: NodeJS.ErrnoException) => {
-                if (host === "::1" && (e.code === "EADDRNOTAVAIL" || e.code === "EAFNOSUPPORT")) {
-                    console.warn("No IPv6 loopback (::1); serving 127.0.0.1 only.");
-                    return resolve();
-                }
-                console.error(
-                    e.code === "EADDRINUSE"
-                        ? `Port ${options.port} is already in use. Is AgenticRouter already running?`
-                        : `WebSocket server error on ${host}:`,
-                    ...(e.code === "EADDRINUSE" ? [] : [e]),
-                );
-                process.exit(1);
-            });
-            server.on("connection", (ws) => {
-                UserManager.getInstance().addUser(ws);
-
-                ws.on("close", () => {
-                    console.log("User disconnected");
-                });
-            });
-        }),
-);
+const listening = startSockets();
 
 // Only a process that holds the port may touch the database: recovery would otherwise
 // mark the running backend's tasks as interrupted. processStart (top of file) is earlier than
 // any task this process can start, since runs only start from a connection.
-await Promise.all(listening);
+await listening;
 await mongoose
     .connect(process.env.DB_URL!)
     .then(() => console.log("MongoDB connected"))
     .then(migrate)
     .then((r) => console.log("Migrations:", r))
+    .then(migrateChats) // messages and tasks into their own collections
+    .then((r) => console.log("Chats converted:", r.converted, r.failed.length ? `(not converted: ${r.failed.join(", ")})` : ""))
+    .then(recoverUnsaved) // answers that couldn't be saved; before the tasks, so those don't get a second reply
+    .then((n) => console.log("Unsaved answers recovered:", n))
     .then(() => recoverTasks(processStart))
     .then((n) => console.log("Interrupted tasks recovered:", n))
-    .catch((err) => console.error("MongoDB connection/migration error:", err));
+    .then(clearPluginTemp) // folders a crash left half-built
+    .then(upgradePlugins) // plugins added before the marketplace get their installed copy
+    .then(() => void syncAllCursor((m) => broadcast(m)).catch((e) => console.error("Cursor repair failed:", e))) // repairs what a crash left half-written; not waited for, a stuck disk must not keep the app from starting
+    .then(markDatabaseReady)
+    .then(() => void sweepMarks().catch((e) => console.error("Couldn't clear old memory marks:", e)))
+    .then(() => void pruneSnapshots().catch((e) => console.error("Couldn't drop old snapshots:", e)))
+    .catch((err) => {
+        console.error("MongoDB connection/migration error:", err);
+        markDatabaseFailed();
+    });
