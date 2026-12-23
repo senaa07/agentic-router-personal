@@ -3,7 +3,7 @@ import { handleIntegration } from "./marketplace";
 import type { Client } from "../lib/client";
 import { createWorkspace, deleteWorkspace } from "./workspaces";
 import { compactSession, createSession, forkSessionMessage, deleteSession, renameSession, sessionInfo, setEffort, switchAgent, updateSessionTools } from "./sessions";
-import { addMessage, stopRun } from "./chat";
+import { addMessage, readChats, stopRun } from "./chat";
 import { permissionResponse } from "./approvals";
 import { undoMessage } from "./undo";
 import { createSkill, listSkills } from "./skills";
@@ -26,6 +26,9 @@ function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMess
         case "create-workspace": return createWorkspace(msg);
         case "create-session": return createSession(msg);
         case "add-message": return addMessage(client, msg);
+        case "open-session":
+        case "list-sessions":
+        case "search-chats": return readChats(msg);
         case "switch-agent": return switchAgent(msg);
         case "compact-session": return compactSession(msg);
         case "session-info": return sessionInfo(msg);

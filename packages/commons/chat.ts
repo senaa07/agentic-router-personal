@@ -33,6 +33,8 @@ export type SessionInfo = {
     waiting: boolean; // an approval card is open
     continuable?: number; // the task that can be continued
 };
+// A project as `init` sends it: its newest PAGE_SIZE chats. next: more of them, for list-sessions' before
+export type ProjectInfo = { id: string; name: string; path: string; integrations: string[]; sessions: SessionInfo[]; next?: string };
 // A run in progress, for a tab that opens or reloads the chat. text-delta's `at` continues from text.length
 export type LiveState = { text: string; tools: ToolUse[]; approvals: PermissionRequest[]; stopping: boolean; startedAt: string };
 export type SearchHit = { sessionId: string; workspaceId: string; label: string; seq?: number; text: string; at: string }; // no seq: the chat's name matched

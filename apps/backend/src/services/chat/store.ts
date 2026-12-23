@@ -125,6 +125,9 @@ export async function setTask(sessionId: string, n: number, fields: { [K in keyo
 }
 export const runningTasks = async (): Promise<(StoredTask & { sessionId: string })[]> => (await Tasks.find({ status: "running" }).lean()).map((d) => ({ ...toTask(d), sessionId: String(d.s) }));
 
+// Which of these chats have an interrupted task, without reading their tasks
+export const interruptedChats = async (sessionIds: string[]): Promise<string[]> => (sessionIds.length ? (await Tasks.distinct("s", { s: { $in: sessionIds }, status: "interrupted" })).map(String) : []);
+
 // The latest interrupted task that no later task, not undone, continues
 export async function continuableTask(sessionId: string): Promise<StoredTask | undefined> {
     for await (const d of Tasks.find({ s: sessionId, status: "interrupted" }).sort({ n: -1 }).lean().cursor()) {
