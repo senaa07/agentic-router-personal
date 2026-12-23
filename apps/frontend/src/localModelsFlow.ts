@@ -40,8 +40,8 @@ export function fmtBytes(n: number): string {
     return `${Math.round(n / 1e3)} KB`;
 }
 
-// The context sizes a model can be given
-export const sizesFor = (max?: number): number[] => CONTEXT_SIZES.filter((n) => !max || n <= max);
+// The context sizes a model can be given; with tools, only those an agent can work in
+export const sizesFor = (max?: number, tools?: boolean): number[] => CONTEXT_SIZES.filter((n) => (!max || n <= max) && (!tools || n >= 16_384));
 
 export type Search = { models: HubModel[]; next?: string; status: "loading" | "ok" | "error"; error: string; flight: { id: string; more: boolean } | null };
 export const emptySearch: Search = { models: [], status: "loading", error: "", flight: null };

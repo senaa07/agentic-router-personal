@@ -306,7 +306,7 @@ function Versions({ details: d }: { details: HubModelDetails }) {
 
 // The model card is a stranger's text: no HTML, no images from elsewhere, https links only
 function ModelCard({ text }: { text: string }) {
-    const body = clean(text.slice(0, 100_000).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, ""), 100_000);
+    const body = clean(text.slice(0, 100_000), 100_000);
     return (
         <div className="prose prose-sm max-w-none border-t pt-4 break-words dark:prose-invert prose-pre:overflow-x-auto [&_table]:block [&_table]:overflow-x-auto">
             <Markdown

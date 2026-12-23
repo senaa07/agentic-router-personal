@@ -157,7 +157,8 @@ function Installed({ model: m, onDelete }: { model: InstalledModel; onDelete: ()
     const send = useSend();
     const { chooseModel } = useContext(AppContext);
     const loaded = m.loadedBytes != null || m.loadedContext != null;
-    const small = m.capabilities.includes("tools") && (m.context ?? m.loadedContext ?? Infinity) < 32768; // chat only: no agent work anyway
+    const tools = m.capabilities.includes("tools");
+    const context = tools ? (m.context ?? m.loadedContext ?? Infinity) : Infinity; // chat only: no agent work anyway
     return (
         <div className="space-y-3 rounded-md border bg-card p-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -194,7 +195,7 @@ function Installed({ model: m, onDelete }: { model: InstalledModel; onDelete: ()
                             </SelectTrigger>
                             <SelectContent>
                                 <SelectItem value="own">Context: Ollama's own</SelectItem>
-                                {sizesFor(m.maxContext).map((n) => (
+                                {sizesFor(m.maxContext, tools).map((n) => (
                                     <SelectItem key={n} value={String(n)}>
                                         Context: {tokens(n)}
                                     </SelectItem>
@@ -210,7 +211,8 @@ function Installed({ model: m, onDelete }: { model: InstalledModel; onDelete: ()
                     <Trash2 /> Delete
                 </Button>
             </div>
-            {small && <p className="text-xs text-destructive">This context size is too small for agent work: choose 32k or more.</p>}
+            {context < 16_384 && <p className="text-xs text-destructive">This context size is too small for agent work: choose 32k or more.</p>}
+            {context >= 16_384 && context < 32_768 && <p className="text-xs text-muted-foreground">Small for agent work: 32k or more works better.</p>}
         </div>
     );
 }

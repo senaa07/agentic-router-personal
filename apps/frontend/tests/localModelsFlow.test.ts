@@ -32,6 +32,7 @@ test("time left", () => {
 
 test("context sizes stop at the model's maximum", () => {
     expect(sizesFor(40_000)).toEqual([8192, 16384, 32768]);
+    expect(sizesFor(40_000, true)).toEqual([16384, 32768]);
 });
 
 test("an old search answer changes nothing; Load more adds", () => {
