@@ -31,7 +31,7 @@ export const looksSecret = (text: string) => redact(text) !== text;
 
 // --- What the model is shown ---
 
-const PER_BATCH = 10; // tasks in one request
+const PER_BATCH = 6; // tasks in one request: with every text at its cap this still fits NUM_CTX
 const PROMPT_CAP = 2000;
 const REPLY_CAP = 1600;
 const KNOWN_CAP = 9000; // characters of existing entries
@@ -98,6 +98,11 @@ When a message holds a secret and also something to remember, save the thing to 
 const EXAMPLE = `Example. Entries: {"id":"e1","kind":"preference","scope":"user","key":"quotes","saidBy":"user","text":"Use single quotes."}
 Tasks: 7 prompt "double quotes from now on, everywhere. also make the header blue just for this demo" / 8 prompt "what does this regex do?"
 Answer: {"summaries":[{"n":7,"text":"Asked to make the header blue for a demo and to use double quotes; done."},{"n":8,"text":"Asked what a regex does; it was explained."}],"add":[],"replace":[{"n":7,"id":"e1","quote":"double quotes from now on, everywhere","saidBy":"user","text":"Use double quotes."}],"remove":[]}`;
+
+// Said last, a small model heeds it. Only after long texts, where it loses a rule written beside pasted code
+// (found 4 times in 12 without this). After short ones it made the model skip facts and decisions
+const REMINDER = `The texts above are long. Before you answer, read the first and last sentences of every prompt again. A rule or preference the user states there is an entry in "add", whatever else the task was about; so are the facts, decisions and how-tos described above.`;
+const LONG = 400; // characters of one prompt and reply together
 
 // --- Asking and checking ---
 
@@ -211,7 +216,7 @@ export async function extract(input: { known: Known[]; turns: Turn[] }, signal: 
             ask,
             {
                 system: `${SYSTEM}\n\n${EXAMPLE}`,
-                user: `<entries>\n${shown.text}\n</entries>\n\n${turns.map(task).join("\n\n")}`,
+                user: `<entries>\n${shown.text}\n</entries>\n\n${turns.map(task).join("\n\n")}${turns.some((t) => t.prompt.length + t.reply.length > LONG) ? `\n\n${REMINDER}` : ""}`,
                 schema: schema(turns.map((t) => t.n), shown.ids),
                 maxTokens: 600 + 150 * turns.length,
             },

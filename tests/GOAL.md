@@ -22,7 +22,7 @@ the rest are listed at the end with where to read them.
 | summaries with an invented claim | 0 | "tests pass" when they did not is worse than no summary |
 | seconds per update, median / slowest 5% | ≤ 15 s / ≤ 45 s | it runs in the background, but shares the Mac's memory with work |
 
-The numbers come from a small set (20 held-back cases), so one case is worth about 5 to 8 points. Read the errors, not
+The numbers come from a small set (20 held-back cases with 10 wanted changes), so one miss is worth about 10 points. Read the errors, not
 only the percentages.
 
 ## Handoff (`evals/handoff.ts`)
