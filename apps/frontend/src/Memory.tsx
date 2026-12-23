@@ -132,6 +132,9 @@ export function MemoryView({ shown, activeSessionId, onOpen }: { shown: boolean;
                             <p className="text-xs text-muted-foreground">
                                 {status.pending} {status.pending === 1 ? "task" : "tasks"} waiting{status.model ? ` · written by ${status.model}` : ""}
                             </p>
+                            <p className="text-xs text-muted-foreground">
+                                {status.meaning ? `Found by meaning (${status.meaning})` : "By words: install qwen3-embedding:0.6b under Models for search by meaning"}
+                            </p>
                         </div>
                         <Button
                             size="sm"

@@ -1,5 +1,6 @@
 // The only place that reads and writes the messages and tasks of a chat. One document each, ordered by a number per chat,
 // so no read or write depends on how long the chat is.
+import { deleteVectors } from "../memory/vectors";
 import { ChatMessageModel as Messages, ChatTaskModel as Tasks, MemoryModel, SessionModel, SummaryModel } from "db/client";
 import { PAGE_SIZE, type ChatMessage, type Message, type SearchHit, type Task } from "commons/types";
 
@@ -169,6 +170,8 @@ export async function deleteChat(sessionId: string): Promise<void> {
         await Messages.deleteMany({ _id: { $in: ids.map((d) => d._id) } });
     }
     await Tasks.deleteMany({ s: sessionId });
+    const vectors = [...(await SummaryModel.find({ s: sessionId }).distinct("_id")), ...(await MemoryModel.find({ scope: "session", scopeId: sessionId }).distinct("_id"))];
+    await deleteVectors({ ref: vectors });
     await SummaryModel.deleteMany({ s: sessionId });
     await MemoryModel.deleteMany({ scope: "session", scopeId: sessionId });
     // Deleted memories waiting to be told to this chat's providers
