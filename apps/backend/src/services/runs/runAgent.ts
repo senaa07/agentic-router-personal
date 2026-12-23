@@ -7,16 +7,16 @@ import type { Client } from "../../lib/client";
 import { askUser } from "./approvals";
 import type { TaskRun } from "./tasks";
 
-// The checkTool() of a run: the workspace, the project memory and the session's rules/ are the places it may write
-export async function runPolicy(adapter: AgentAdapter, run: TaskRun, a: { cwd: string; integrations: RunIntegration[]; memoryDir?: string; notesDir?: string; mode: EditMode; onPlan?: (plan: string) => void; review?: boolean; ask: Parameters<typeof createPolicy>[0]["ask"] }) {
+// The checkTool() of a run: the workspace is the only place it may write
+export async function runPolicy(adapter: AgentAdapter, run: TaskRun, a: { cwd: string; integrations: RunIntegration[]; mode: EditMode; onPlan?: (plan: string) => void; review?: boolean; ask: Parameters<typeof createPolicy>[0]["ask"] }) {
     const root = await realPath(a.cwd);
     return {
         root,
         checkTool: createPolicy({
             root,
             readOnlyRoots: await Promise.all([...adapter.readOnlyPaths(a.integrations), run.dirs.session].map(realPath)),
-            writableRoots: [a.memoryDir, a.notesDir].filter((d): d is string => !!d),
-            // When AgenticRouter itself is the workspace, its history and checkpoints are inside it; rules/ and the memory stay writable
+            writableRoots: [],
+            // When AgenticRouter itself is the workspace, its history and checkpoints are inside it
             protectedRoots: isInside(root, await realPath(ROOT)) ? [await realPath(ROOT)] : [],
             mode: a.mode,
             planDir: adapter.planDir,
@@ -50,13 +50,11 @@ export async function runAgent(
         note?: string; // servers left out for lack of a sign-in; shown at the start of the reply
         limits: { maxTurns?: number; maxBudgetUsd?: number };
         context?: string;
-        memoryDir: string; // canonical
-        notesDir?: string; // canonical: the session's rules/; missing if the rules can't be used
         onPlan?: (plan: string) => void;
         command?: RunContext["command"];
         review?: boolean; // a /code-review: git reads run in plan mode
         costBefore?: number; // the thread's running total cost before this run
-        started: { value: boolean; thread?: string; total?: number; proof?: string; route?: "prompt"; delivered?: boolean }; // value: set when adapter.run was really called; thread: the id the adapter reported for a new thread; total: the thread's running total cost after the run
+        started: { value: boolean; thread?: string; total?: number; proof?: string; route?: "prompt"; delivered?: boolean; compacted?: boolean }; // value: set when adapter.run was really called; thread: the id the adapter reported for a new thread; total: the thread's running total cost after the run
     },
     controller: AbortController,
 ): Promise<Message> {
@@ -116,6 +114,7 @@ export async function runAgent(
         opts.started.proof = result.proof;
         opts.started.route = result.route;
         opts.started.delivered = result.delivered;
+        opts.started.compacted = result.compacted;
     } catch (e) {
         // Adapters shouldn't throw; this keeps a buggy one from hanging the UI
         console.error(`${adapter.name} adapter threw: ${errorKind(e)}`);

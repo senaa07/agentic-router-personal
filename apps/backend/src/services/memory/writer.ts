@@ -149,7 +149,8 @@ export function makeWriter(extractor: Extractor = real) {
         // After a run: at once when enough tasks wait, else once the chat has been quiet
         async taskFinished(sessionId: string, client?: Client) {
             tabs = client ?? tabs;
-            const session = await SessionModel.findById(sessionId).select("memoryUpTo lastTask").lean<any>();
+            // Never rejects: it runs after the reply, and the next task tries again
+            const session = await SessionModel.findById(sessionId).select("memoryUpTo lastTask").lean<any>().catch((e) => void console.error(`Couldn't read the memory's queue: ${errorKind(e)}`));
             if (!session) return;
             if ((session.lastTask ?? 0) - (session.memoryUpTo ?? 0) >= BATCH) void update(sessionId);
             else later(sessionId, IDLE_MS);

@@ -164,3 +164,13 @@ export async function exportMemory(workspaceId: string): Promise<void> {
     await writeAtomic(path, lines.join("\n"));
 }
 export const TITLES: Record<MemoryKind, string> = { rule: "Rules", preference: "Preferences", decision: "Decisions", fact: "Facts", howto: "How-tos" };
+
+// /memory: what is kept for this chat, by kind
+export async function memoryNotice(ids: Ids): Promise<string> {
+    const entries = (await listEntries(ids)).filter((e) => e.status === "active" || e.status === "unsure");
+    const note = (e: MemoryEntry) => `- ${e.text.replace(/\s+/g, " ")} (${e.scope === "session" ? "this chat" : e.scope}${e.status === "unsure" ? ", not sent: unsure" : ""})`;
+    return MEMORY_KINDS.flatMap((kind) => {
+        const own = entries.filter((e) => e.kind === kind);
+        return own.length ? [`## ${TITLES[kind]}\n\n${own.map(note).join("\n")}`] : [];
+    }).join("\n\n");
+}

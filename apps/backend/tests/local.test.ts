@@ -16,7 +16,6 @@ const { modelsInUse } = await import("../src/lib/running");
 const { SettingsModel } = await import("db/client");
 const { SessionModel, WorkspaceModel } = await import("db/client");
 const { codexAdapter } = await import("../src/adapters/codex");
-const { buildContext } = await import("../src/services/memory/store");
 const { copyName, ollamaUrl } = await import("../src/lib/ollama");
 
 const GB = 2 ** 30;
@@ -64,19 +63,6 @@ test("the agent gets none of the owner's credentials, and the model's real windo
     const want = { ANTHROPIC_AUTH_TOKEN: "ollama", ANTHROPIC_BASE_URL: ollamaUrl(), ANTHROPIC_DEFAULT_HAIKU_MODEL: "qwen:9b", ANTHROPIC_SMALL_FAST_MODEL: "qwen:9b", CLAUDE_CODE_MAX_CONTEXT_TOKENS: "16384", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "4096", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_ATTRIBUTION_HEADER: "0" };
     expect(Object.fromEntries(Object.keys(want).map((k) => [k, env[k]]))).toEqual(want);
     expect(override.ANTHROPIC_API_KEY).toBe("");
-});
-
-test("a small window gets a small context; without a cap nothing changes", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "ar-cap-"));
-    await Bun.write(join(dir, "MEMORY.md"), "fact ".repeat(2000));
-    const input = { memoryDir: dir, fresh: true, handoff: (room: number) => "h".repeat(room), rulesNote: "rules note" };
-    const full = await buildContext(input);
-    expect(full).toBe(await buildContext({ ...input, cap: 100_000 }));
-    expect(full.length).toBeGreaterThan(8000);
-    const small = await buildContext({ ...input, cap: 4300 });
-    expect(small.length).toBeLessThanOrEqual(4300);
-    expect(small).toContain("Project memory is in");
-    await rm(dir, { recursive: true });
 });
 
 // A stand-in for Ollama and Hugging Face. A pull reports one layer at a time, as Ollama does

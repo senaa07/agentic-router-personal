@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { FALLBACKS, LOCAL_PROOF, continuable, isConfirmed, parseSlash, readOnlyCommand, type AgentId, type CommandRecord, type Message, type OutgoingMessageType, type Task } from "commons/types";
+import { FALLBACKS, continuable, isConfirmed, parseSlash, readOnlyCommand, type AgentId, type CommandRecord, type Message, type OutgoingMessageType, type Task } from "commons/types";
 import type { AddMessageSchemaType } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { resolveRun, skippedNote } from "../marketplace/resolve";
@@ -13,11 +13,10 @@ import { compactThread } from "./compact";
 import { pauseOpenGoal } from "./goal";
 import { dirsFor } from "../memory/store";
 import { argOf, chainOf, firstLine, logCommand, originalPrompt, resolveFor, savePlan } from "./commands";
-import { contextFor, markDelivered, threadCost } from "./context";
+import { contextFor, markCompacted, markDelivered, threadCost, windowOf } from "./context";
+import { memoryWriter } from "../memory/writer";
 import { runAgent } from "./runAgent";
 import { sendSessionState } from "./status";
-import { verifyRules } from "./rulesRun";
-import { ensureRules, rulesDir } from "../memory/rules";
 import { writeConversation } from "../memory/conversation";
 
 // conversation.md, rebuilt from the database; a failure only means a stale file
@@ -208,32 +207,23 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
 
         let reply: Message;
         let note: string | undefined;
-        const adapterStarted: { value: boolean; thread?: string; total?: number; proof?: string; route?: "prompt"; delivered?: boolean } = { value: false };
+        const adapterStarted: { value: boolean; thread?: string; total?: number; proof?: string; route?: "prompt"; delivered?: boolean; compacted?: boolean } = { value: false };
         let planned: string | undefined;
         // The review result the context of this run carries (contextFor adds it); only a run that carried it clears it
         const review = (session.pendingReview ?? {}) as { agent?: string; text?: string };
         const carriedReview = review.agent === agent && typeof review.text === "string" ? review.text : undefined;
         try {
-            // Built from the session as it was before this message's task was added
-            const memoryDir = await realPath(run.dirs.memory);
             // Each provider is told once; see markDelivered
             const told = Array.isArray(session.noteSeenBy) ? session.noteSeenBy : [];
             note = session.pendingNote && !told.includes(agent) ? session.pendingNote : undefined;
-            // A problem with the rules never fails the run: it runs without them
-            const costBefore = threadCost(session, agent);
+            const costBefore = await threadCost(session, agent);
             // 0 is what a crashed start reports, not the thread's total
             const saveTotal = (total: number) =>
                 total > 0 && SessionModel.updateOne({ _id: data.sessionId }, { $set: { [`costTotals.${agent}`]: total } }).catch((e) => console.error(`Couldn't save the thread's cost: ${errorKind(e)}`));
-            let rules: { before: string; notesDir: string } | undefined;
-            try {
-                const before = await ensureRules(run.dirs.session, tasks.reduce((max, t) => Math.max(max, t.n), 0), memoryDir);
-                rules = { before, notesDir: await realPath(rulesDir(run.dirs.session)) };
-            } catch (e) {
-                console.error(`Session rules unavailable: ${errorKind(e)}`);
-            }
             // A failure here (e.g. Ollama not running) is reported by the run itself
             const cap = await adapter.contextCap?.(data.model, controller.signal).catch(() => undefined);
-            const context = await contextFor(session, agent, run.dirs, memoryDir, note, mode === "plan", rules?.before, chain, cap);
+            // Built from the session as it was before this message's task was added
+            const context = await contextFor(session, agent, commandPrompt ?? data.message, windowOf(cap), { dirs: run.dirs, pendingNote: note, chain });
             reply = await runAgent(
                 client,
                 adapter,
@@ -266,8 +256,6 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                             settings.limits.maxBudgetUsd ?? undefined,
                     },
                     context,
-                    memoryDir,
-                    notesDir: rules?.notesDir,
                     costBefore,
                     started: adapterStarted,
                     // /plan records the plan and stops; a review has no plan to keep
@@ -299,10 +287,6 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                     await SessionModel.updateOne({ _id: data.sessionId }, { $set: { pendingReview: { agent, text: reply.payload.message.slice(0, 2000) } } }).catch((e) => console.error(`Couldn't keep the review result: ${errorKind(e)}`));
                 }
             }
-            // The session still counts as running: the follow-up may take a while, and Stop ends it
-            // Not after a side question or a command the provider answered itself (no model turn: a paid call for nothing)
-            const answeredAlone = adapterStarted.proof === "answered" || (adapterStarted.proof === LOCAL_PROOF && !("usage" in reply.payload && reply.payload.usage?.numTurns));
-            if (rules && command !== "side" && !answeredAlone) await verifyRules(adapter, run, reply, { agent, prompt: data.message, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before: rules.before, memoryDir, notesDir: rules.notesDir, readOnly: mode === "plan", costBefore: adapterStarted.total ?? costBefore, onTotal: saveTotal, maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined }, controller.signal);
         } catch (e) {
             // runAgent shouldn't throw; the task must still be closed if it does
             console.error(`runAgent failed: ${errorKind(e)}`);
@@ -337,6 +321,8 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
         if (adapterStarted.value && adapterStarted.delivered !== false && "type" in reply.payload && reply.payload.type !== "error") {
             await markDelivered(data.sessionId, agent, run.n, note, carriedReview).catch((e) => console.error(`Couldn't record what the agent was told: ${errorKind(e)}`));
         }
+        // After markDelivered, which clears the flag
+        if (adapterStarted.compacted) await markCompacted(data.sessionId, agent).catch((e) => console.error(`Couldn't record the compaction: ${errorKind(e)}`));
         // matchedCount is 0 if the session was deleted mid-run; nothing to save then
         await SessionModel.updateOne(
             { _id: data.sessionId },
@@ -344,6 +330,7 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
         );
         await saveConversation(data.sessionId, run.dirs.session);
         await sendSessionState(client, data.sessionId);
+        void memoryWriter.taskFinished(data.sessionId, client);
 
         // Returned to this tab; every other tab gets it here
         const done: OutgoingMessageType = { type: "assistant-message", payload: { sessionId: data.sessionId, message: reply } };

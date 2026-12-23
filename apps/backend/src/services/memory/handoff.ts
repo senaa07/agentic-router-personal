@@ -77,7 +77,7 @@ export async function handoffFor(a: { sessionId: string; dirs: Dirs; agent: Agen
     const undone = unseen.filter((t) => t.status === "undone").map((t) => t.n);
     if (undone.length) state.push(`The user undid task ${undone.slice(-20).join(", ")}: its changes are gone.`);
 
-    const plan = await planFile(dirs.session, unseen.concat(a.chain ?? []));
+    const plan = await planFile(dirs.session, (unseen as Task[]).concat(a.chain ?? []));
     const where = [plan && `Plan: ${plan}`, await conversationFiles(dirs.session), `Checkpoints of each task: ${dirs.session}`].filter(Boolean).join("\n");
 
     // Oldest first, so what has to go for room goes from the old end
