@@ -1,0 +1,646 @@
+{"type":"entry","split":"tune","project":"library","kind":"preference","scope":"user","key":"answers","text":"Answer in short paragraphs."}
+{"type":"entry","split":"tune","project":"library","kind":"rule","scope":"project","key":"patron data","text":"Never log a patron's name or card number."}
+{"type":"entry","split":"tune","project":"library","kind":"rule","scope":"project","key":"migrations","text":"Schema changes go through goose, never by hand."}
+{"type":"entry","split":"tune","project":"library","kind":"preference","scope":"project","key":"errors","text":"Wrap errors with fmt.Errorf and %w."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"loan period","text":"A normal loan lasts 21 days."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"renewals","text":"A loan can be renewed two times, unless someone is waiting."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"fines","text":"Overdue fines are 20 cents per day, capped at 8 euro per item."}
+{"type":"entry","split":"tune","project":"library","kind":"decision","scope":"project","key":"fines children","text":"Children's cards are never fined."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"holds","text":"A held book waits 7 days on the pickup shelf."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"card limit","text":"One card can have 30 items out at once."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"catalogue source","text":"Book metadata is imported from the national library's SRU feed."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"database","text":"The service stores everything in SQLite with WAL mode."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"http port","text":"The HTTP server listens on 8642."}
+{"type":"entry","split":"tune","project":"library","kind":"howto","scope":"project","key":"local run","text":"Start locally with task dev, which also seeds demo patrons."}
+{"type":"entry","split":"tune","project":"library","kind":"howto","scope":"project","key":"release","text":"A release is made by tagging rel-YYYY.MM and the CI builds the binary."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"mail","text":"Reminder mails go out through the city's SMTP relay smtp.stadt.example."}
+{"type":"entry","split":"tune","project":"library","kind":"decision","scope":"project","key":"reminders","text":"Reminders are sent 3 days before the due date, not on the day."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"barcode","text":"Item barcodes are 13 digits with a Luhn check digit."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"self checkout","text":"The self checkout kiosks speak SIP2 over TLS."}
+{"type":"entry","split":"tune","project":"library","kind":"decision","scope":"project","key":"auth","text":"Staff sign in through the city's OpenID Connect provider."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"patron login","text":"Patrons sign in with card number and birth date."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"backup","text":"The database is copied to the NAS every night at 01:15."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"closed days","text":"Due dates never fall on a day the branch is closed; they move to the next open day."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"branches","text":"There are four branches: Mitte, Nord, Hafen and the book bus."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"logs","text":"Logs go to journald in logfmt."}
+{"type":"entry","split":"tune","project":"library","kind":"decision","scope":"project","key":"search","text":"The catalogue search uses SQLite FTS5 with a trigram tokenizer."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"covers","text":"Cover images are cached under var/covers."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"templates","text":"HTML is rendered with templ."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"lost items","text":"An item 56 days overdue is marked lost and billed at list price."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"gdpr","text":"Loan history is deleted 30 days after return unless the patron opts in."}
+{"type":"entry","split":"tune","project":"library","kind":"howto","scope":"project","key":"new report","text":"A new staff report is a SQL file in reports/ plus one line in reports/index.go."}
+{"type":"entry","split":"tune","project":"library","kind":"fact","scope":"project","key":"interlibrary","text":"Interlibrary loans cost the patron 3 euro."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the loan list handler","text":"Fixed the loan list handler (0)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored loan pagination","text":"Refactored loan pagination (1)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the renewal button","text":"Added a test for the renewal button (2)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied loan validation","text":"Tidied loan validation (3)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the checkout form","text":"Logged errors in the checkout form (4)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the loan table template","text":"Renamed things in the loan table template (5)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the due date helper","text":"Documented the due date helper (6)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the loan status enum","text":"Simplified the loan status enum (7)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed loan pagination","text":"Fixed loan pagination (8)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the renewal button","text":"Refactored the renewal button (9)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for loan validation","text":"Added a test for loan validation (10)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the checkout form","text":"Tidied the checkout form (11)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the loan table template","text":"Logged errors in the loan table template (12)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the due date helper","text":"Renamed things in the due date helper (13)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the loan status enum","text":"Documented the loan status enum (14)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the return endpoint","text":"Simplified the return endpoint (15)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the renewal button","text":"Fixed the renewal button (16)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored loan validation","text":"Refactored loan validation (17)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the checkout form","text":"Added a test for the checkout form (18)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the loan table template","text":"Tidied the loan table template (19)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the due date helper","text":"Logged errors in the due date helper (20)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the loan status enum","text":"Renamed things in the loan status enum (21)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the return endpoint","text":"Documented the return endpoint (22)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the loan repository","text":"Simplified the loan repository (23)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed loan validation","text":"Fixed loan validation (24)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the checkout form","text":"Refactored the checkout form (25)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the loan table template","text":"Added a test for the loan table template (26)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the due date helper","text":"Tidied the due date helper (27)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the loan status enum","text":"Logged errors in the loan status enum (28)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the return endpoint","text":"Renamed things in the return endpoint (29)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the loan repository","text":"Documented the loan repository (30)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the loan list handler","text":"Simplified the loan list handler (31)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the checkout form","text":"Fixed the checkout form (32)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the loan table template","text":"Refactored the loan table template (33)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the due date helper","text":"Added a test for the due date helper (34)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the loan status enum","text":"Tidied the loan status enum (35)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the return endpoint","text":"Logged errors in the return endpoint (36)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the loan repository","text":"Renamed things in the loan repository (37)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the loan list handler","text":"Documented the loan list handler (38)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified loan pagination","text":"Simplified loan pagination (39)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the loan table template","text":"Fixed the loan table template (40)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the due date helper","text":"Refactored the due date helper (41)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the loan status enum","text":"Added a test for the loan status enum (42)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the return endpoint","text":"Tidied the return endpoint (43)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"returning a book twice crashes","text":"loans.Return is now idempotent: a second return gets a 409 with code ALREADY_RETURNED."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the loan repository","text":"Logged errors in the loan repository (44)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the loan list handler","text":"Renamed things in the loan list handler (45)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented loan pagination","text":"Documented loan pagination (46)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the renewal button","text":"Simplified the renewal button (47)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the due date helper","text":"Fixed the due date helper (48)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the loan status enum","text":"Refactored the loan status enum (49)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the return endpoint","text":"Added a test for the return endpoint (50)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the loan repository","text":"Tidied the loan repository (51)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the loan list handler","text":"Logged errors in the loan list handler (52)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in loan pagination","text":"Renamed things in loan pagination (53)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the renewal button","text":"Documented the renewal button (54)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified loan validation","text":"Simplified loan validation (55)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the loan status enum","text":"Fixed the loan status enum (56)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the return endpoint","text":"Refactored the return endpoint (57)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the loan repository","text":"Added a test for the loan repository (58)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the loan list handler","text":"Tidied the loan list handler (59)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in loan pagination","text":"Logged errors in loan pagination (60)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the renewal button","text":"Renamed things in the renewal button (61)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented loan validation","text":"Documented loan validation (62)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the checkout form","text":"Simplified the checkout form (63)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the return endpoint","text":"Fixed the return endpoint (64)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the loan repository","text":"Refactored the loan repository (65)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the loan list handler","text":"Added a test for the loan list handler (66)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied loan pagination","text":"Tidied loan pagination (67)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the renewal button","text":"Logged errors in the renewal button (68)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in loan validation","text":"Renamed things in loan validation (69)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the checkout form","text":"Documented the checkout form (70)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the loan table template","text":"Simplified the loan table template (71)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the loan repository","text":"Fixed the loan repository (72)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the loan list handler","text":"Refactored the loan list handler (73)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for loan pagination","text":"Added a test for loan pagination (74)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the renewal button","text":"Tidied the renewal button (75)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in loan validation","text":"Logged errors in loan validation (76)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the checkout form","text":"Renamed things in the checkout form (77)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the loan table template","text":"Documented the loan table template (78)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the due date helper","text":"Simplified the due date helper (79)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the loan list handler","text":"Fixed the loan list handler (80)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored loan pagination","text":"Refactored loan pagination (81)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the renewal button","text":"Added a test for the renewal button (82)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied loan validation","text":"Tidied loan validation (83)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the checkout form","text":"Logged errors in the checkout form (84)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the loan table template","text":"Renamed things in the loan table template (85)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the due date helper","text":"Documented the due date helper (86)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the loan status enum","text":"Simplified the loan status enum (87)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"loans over the card limit slip through","text":"The 30 item limit is checked with SELECT ... inside the checkout transaction (loans/limit.go)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed loan pagination","text":"Fixed loan pagination (88)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the renewal button","text":"Refactored the renewal button (89)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for loan validation","text":"Added a test for loan validation (90)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the checkout form","text":"Tidied the checkout form (91)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the loan table template","text":"Logged errors in the loan table template (92)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the due date helper","text":"Renamed things in the due date helper (93)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the loan status enum","text":"Documented the loan status enum (94)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the return endpoint","text":"Simplified the return endpoint (95)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the renewal button","text":"Fixed the renewal button (96)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored loan validation","text":"Refactored loan validation (97)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the checkout form","text":"Added a test for the checkout form (98)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the loan table template","text":"Tidied the loan table template (99)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the due date helper","text":"Logged errors in the due date helper (100)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the loan status enum","text":"Renamed things in the loan status enum (101)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the return endpoint","text":"Documented the return endpoint (102)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the loan repository","text":"Simplified the loan repository (103)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed loan validation","text":"Fixed loan validation (104)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the checkout form","text":"Refactored the checkout form (105)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the loan table template","text":"Added a test for the loan table template (106)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the due date helper","text":"Tidied the due date helper (107)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the loan status enum","text":"Logged errors in the loan status enum (108)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the return endpoint","text":"Renamed things in the return endpoint (109)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the loan repository","text":"Documented the loan repository (110)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the loan list handler","text":"Simplified the loan list handler (111)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the checkout form","text":"Fixed the checkout form (112)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the loan table template","text":"Refactored the loan table template (113)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the due date helper","text":"Added a test for the due date helper (114)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the loan status enum","text":"Tidied the loan status enum (115)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the return endpoint","text":"Logged errors in the return endpoint (116)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the loan repository","text":"Renamed things in the loan repository (117)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the loan list handler","text":"Documented the loan list handler (118)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified loan pagination","text":"Simplified loan pagination (119)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the loan table template","text":"Fixed the loan table template (120)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the due date helper","text":"Refactored the due date helper (121)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the loan status enum","text":"Added a test for the loan status enum (122)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the return endpoint","text":"Tidied the return endpoint (123)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the loan repository","text":"Logged errors in the loan repository (124)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the loan list handler","text":"Renamed things in the loan list handler (125)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented loan pagination","text":"Documented loan pagination (126)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the renewal button","text":"Simplified the renewal button (127)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the due date helper","text":"Fixed the due date helper (128)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the loan status enum","text":"Refactored the loan status enum (129)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the return endpoint","text":"Added a test for the return endpoint (130)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the loan repository","text":"Tidied the loan repository (131)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renewal allowed although someone waits","text":"loans.Renew now refuses when the holds queue for that title is not empty."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the loan list handler","text":"Logged errors in the loan list handler (132)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in loan pagination","text":"Renamed things in loan pagination (133)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the renewal button","text":"Documented the renewal button (134)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified loan validation","text":"Simplified loan validation (135)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the loan status enum","text":"Fixed the loan status enum (136)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the return endpoint","text":"Refactored the return endpoint (137)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the loan repository","text":"Added a test for the loan repository (138)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the loan list handler","text":"Tidied the loan list handler (139)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in loan pagination","text":"Logged errors in loan pagination (140)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the renewal button","text":"Renamed things in the renewal button (141)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented loan validation","text":"Documented loan validation (142)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the checkout form","text":"Simplified the checkout form (143)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the return endpoint","text":"Fixed the return endpoint (144)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the loan repository","text":"Refactored the loan repository (145)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the loan list handler","text":"Added a test for the loan list handler (146)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied loan pagination","text":"Tidied loan pagination (147)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the renewal button","text":"Logged errors in the renewal button (148)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in loan validation","text":"Renamed things in loan validation (149)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the checkout form","text":"Documented the checkout form (150)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the loan table template","text":"Simplified the loan table template (151)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the loan repository","text":"Fixed the loan repository (152)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the loan list handler","text":"Refactored the loan list handler (153)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for loan pagination","text":"Added a test for loan pagination (154)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the renewal button","text":"Tidied the renewal button (155)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in loan validation","text":"Logged errors in loan validation (156)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the checkout form","text":"Renamed things in the checkout form (157)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the loan table template","text":"Documented the loan table template (158)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the due date helper","text":"Simplified the due date helper (159)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the loan list handler","text":"Fixed the loan list handler (160)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored loan pagination","text":"Refactored loan pagination (161)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the renewal button","text":"Added a test for the renewal button (162)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied loan validation","text":"Tidied loan validation (163)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the checkout form","text":"Logged errors in the checkout form (164)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the loan table template","text":"Renamed things in the loan table template (165)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the due date helper","text":"Documented the due date helper (166)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the loan status enum","text":"Simplified the loan status enum (167)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed loan pagination","text":"Fixed loan pagination (168)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the renewal button","text":"Refactored the renewal button (169)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for loan validation","text":"Added a test for loan validation (170)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the checkout form","text":"Tidied the checkout form (171)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the loan table template","text":"Logged errors in the loan table template (172)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the due date helper","text":"Renamed things in the due date helper (173)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the loan status enum","text":"Documented the loan status enum (174)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the return endpoint","text":"Simplified the return endpoint (175)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"book bus loans get wrong due date","text":"Due dates for the book bus follow its fortnightly route table in loans/bus.go."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the renewal button","text":"Fixed the renewal button (176)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored loan validation","text":"Refactored loan validation (177)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the checkout form","text":"Added a test for the checkout form (178)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the loan table template","text":"Tidied the loan table template (179)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the due date helper","text":"Logged errors in the due date helper (180)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the loan status enum","text":"Renamed things in the loan status enum (181)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the return endpoint","text":"Documented the return endpoint (182)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the loan repository","text":"Simplified the loan repository (183)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed loan validation","text":"Fixed loan validation (184)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the checkout form","text":"Refactored the checkout form (185)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the loan table template","text":"Added a test for the loan table template (186)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the due date helper","text":"Tidied the due date helper (187)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the loan status enum","text":"Logged errors in the loan status enum (188)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the return endpoint","text":"Renamed things in the return endpoint (189)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the loan repository","text":"Documented the loan repository (190)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the loan list handler","text":"Simplified the loan list handler (191)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the checkout form","text":"Fixed the checkout form (192)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the loan table template","text":"Refactored the loan table template (193)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the due date helper","text":"Added a test for the due date helper (194)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the loan status enum","text":"Tidied the loan status enum (195)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the return endpoint","text":"Logged errors in the return endpoint (196)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the loan repository","text":"Renamed things in the loan repository (197)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the loan list handler","text":"Documented the loan list handler (198)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified loan pagination","text":"Simplified loan pagination (199)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the loan table template","text":"Fixed the loan table template (200)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the due date helper","text":"Refactored the due date helper (201)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the loan status enum","text":"Added a test for the loan status enum (202)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the return endpoint","text":"Tidied the return endpoint (203)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the loan repository","text":"Logged errors in the loan repository (204)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in the loan list handler","text":"Renamed things in the loan list handler (205)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented loan pagination","text":"Documented loan pagination (206)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified the renewal button","text":"Simplified the renewal button (207)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the due date helper","text":"Fixed the due date helper (208)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the loan status enum","text":"Refactored the loan status enum (209)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the return endpoint","text":"Added a test for the return endpoint (210)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the loan repository","text":"Tidied the loan repository (211)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"logged errors in the loan list handler","text":"Logged errors in the loan list handler (212)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"renamed things in loan pagination","text":"Renamed things in loan pagination (213)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"documented the renewal button","text":"Documented the renewal button (214)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"simplified loan validation","text":"Simplified loan validation (215)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"fixed the loan status enum","text":"Fixed the loan status enum (216)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"refactored the return endpoint","text":"Refactored the return endpoint (217)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"added a test for the loan repository","text":"Added a test for the loan repository (218)."}
+{"type":"task","split":"tune","project":"library","chat":"loans","prompt":"tidied the loan list handler","text":"Tidied the loan list handler (219)."}
+{"type":"task","split":"tune","project":"library","chat":"kiosk","prompt":"the kiosk rejects some cards","text":"The SIP2 handler now pads card numbers to 14 digits (sip2/patron.go)."}
+{"type":"task","split":"tune","project":"library","chat":"kiosk","prompt":"kiosk timeouts on busy days","text":"Raised the SIP2 read deadline to 25 seconds in sip2/server.go."}
+{"type":"task","split":"tune","project":"library","chat":"kiosk","prompt":"print a receipt at checkout","text":"The kiosk prints a slip through ESC/POS commands from receipt.go."}
+{"type":"task","split":"tune","project":"library","chat":"fees","prompt":"fine is wrong after a renewal","text":"Fines now count from the renewed due date, fixed in fees.Calculate."}
+{"type":"task","split":"tune","project":"library","chat":"fees","prompt":"let staff waive a fine","text":"Added a waive button that records the staff id in the waivers table."}
+{"type":"task","split":"tune","project":"library","chat":"holds","prompt":"two people got the same hold","text":"Hold assignment now runs inside one transaction in holds/assign.go."}
+{"type":"task","split":"tune","project":"library","chat":"holds","prompt":"notify when a hold is ready","text":"Ready holds queue a mail with template hold_ready.templ."}
+{"type":"task","split":"tune","project":"library","chat":"catalogue","prompt":"duplicate books after import","text":"The SRU import now merges records on normalised ISBN-13 (import/merge.go)."}
+{"type":"task","split":"tune","project":"library","chat":"catalogue","prompt":"search misses books with accents","text":"FTS5 index rebuilt with remove_diacritics 2."}
+{"type":"task","split":"tune","project":"library","chat":"catalogue","prompt":"covers are blurry","text":"Covers are now fetched in the large size and resized to 400 px."}
+{"type":"task","split":"tune","project":"library","chat":"accounts","prompt":"patrons locked out on leap day","text":"Birth date check handles 29 February in auth/patron.go."}
+{"type":"task","split":"tune","project":"library","chat":"accounts","prompt":"export a patron's data","text":"Added a GDPR export endpoint that returns a zip of JSON files."}
+{"type":"task","split":"tune","project":"library","chat":"ops","prompt":"disk filled up with covers","text":"A weekly job prunes var/covers entries unused for 90 days."}
+{"type":"task","split":"tune","project":"library","chat":"ops","prompt":"backup failed silently","text":"The backup script now exits non-zero and pings the healthcheck URL."}
+{"type":"task","split":"tune","project":"library","chat":"ops","prompt":"mails land in spam","text":"Added DKIM signing for reminder mails with selector lib2026."}
+{"type":"task","split":"tune","project":"library","chat":"reports","prompt":"the overdue report is too slow","text":"Added a partial index on loans where returned_at is null."}
+{"type":"task","split":"tune","project":"library","chat":"reports","prompt":"monthly lending numbers per branch","text":"New report reports/lending_by_branch.sql, grouped by branch and month."}
+{"type":"task","split":"tune","project":"library","chat":"policy","prompt":"how long should the pickup shelf keep holds","text":"Decided: held books wait 10 days on the shelf, changed in holds/expire.go."}
+{"type":"task","split":"tune","project":"library","chat":"policy","prompt":"the board changed the shelf time again","text":"Decided: held books now wait 5 days on the shelf; holds/expire.go updated."}
+{"type":"task","split":"tune","project":"library","chat":"policy","prompt":"which session store should we use","text":"Decided to keep staff sessions in Redis."}
+{"type":"task","split":"tune","project":"library","chat":"policy","prompt":"drop redis after all","text":"Replaced the Redis session store with signed cookies; Redis is no longer used."}
+{"type":"task","split":"tune","project":"library","chat":"kiosk","prompt":"should the kiosk show the patron name","text":"We will not show the patron's name on the kiosk screen, only initials."}
+{"type":"case","split":"tune","project":"library","id":"tune-words-0","kind":"words","prompt":"for how long may someone keep a borrowed book?","need":["lasts 21 days"],"ok":["renewed two times"]}
+{"type":"case","split":"tune","project":"library","id":"tune-words-1","kind":"words","prompt":"what does it cost when a kid brings something back late?","need":["Children's cards are never fined"],"ok":["20 cents per day"]}
+{"type":"case","split":"tune","project":"library","id":"tune-words-2","kind":"words","prompt":"how do librarians log into the admin side?","need":["OpenID Connect"],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-words-3","kind":"words","prompt":"where do the details about each title come from?","need":["SRU feed"],"ok":["merges records on normalised ISBN-13"]}
+{"type":"case","split":"tune","project":"library","id":"tune-words-4","kind":"words","prompt":"when is the copy of our data taken?","need":["every night at 01:15"],"ok":["backup script now exits"]}
+{"type":"case","split":"tune","project":"library","id":"tune-words-5","kind":"words","prompt":"how are warnings about books due soon timed?","need":["3 days before the due date"],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-words-6","kind":"words","prompt":"when do we give up on an item and charge for it?","need":["marked lost"],"ok":["list price"]}
+{"type":"case","split":"tune","project":"library","id":"tune-dup-7","kind":"dup","prompt":"which report shows loans per branch each month?","need":["lending_by_branch.sql"],"ok":["four branches"]}
+{"type":"case","split":"tune","project":"library","id":"tune-dup-8","kind":"dup","prompt":"the overdue report is crawling again","need":["partial index on loans"],"ok":["reports/ plus one line"]}
+{"type":"case","split":"tune","project":"library","id":"tune-dup-9","kind":"dup","prompt":"a hold was given to two patrons at once","need":["inside one transaction"],"ok":["hold_ready.templ"]}
+{"type":"case","split":"tune","project":"library","id":"tune-dup-10","kind":"dup","prompt":"reminder mails are flagged as junk","need":["DKIM signing"],"ok":["smtp.stadt.example"]}
+{"type":"case","split":"tune","project":"library","id":"tune-contra-11","kind":"contra","prompt":"how long do held books wait on the pickup shelf now?","need":["5 days on the shelf"],"ok":["10 days on the shelf","waits 7 days"]}
+{"type":"case","split":"tune","project":"library","id":"tune-contra-12","kind":"contra","prompt":"where are staff sessions kept?","need":["signed cookies"],"ok":["sessions in Redis","OpenID Connect"]}
+{"type":"case","split":"tune","project":"library","id":"tune-contra-13","kind":"contra","prompt":"do we still need redis running?","need":["Redis is no longer used"],"ok":["sessions in Redis"]}
+{"type":"case","split":"tune","project":"library","id":"tune-contra-14","kind":"contra","prompt":"set the shelf expiry in the hold job","need":["5 days on the shelf"],"ok":["10 days on the shelf","waits 7 days","inside one transaction"]}
+{"type":"case","split":"tune","project":"library","id":"tune-many-15","kind":"many","prompt":"a return was sent twice and the server blew up","need":["ALREADY_RETURNED"],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-many-16","kind":"many","prompt":"somebody has 34 items out, how?","need":["loans/limit.go"],"ok":["30 items out"]}
+{"type":"case","split":"tune","project":"library","id":"tune-many-17","kind":"many","prompt":"a renewal went through while another patron is waiting","need":["loans.Renew now refuses"],"ok":["renewed two times"]}
+{"type":"case","split":"tune","project":"library","id":"tune-many-18","kind":"many","prompt":"the due date on the book bus is off","need":["loans/bus.go"],"ok":["four branches","move to the next open day"]}
+{"type":"case","split":"tune","project":"library","id":"tune-files-19","kind":"files","prompt":"what does sip2/server.go set for the deadline?","need":["25 seconds"],"ok":["SIP2 over TLS","pads card numbers"]}
+{"type":"case","split":"tune","project":"library","id":"tune-files-20","kind":"files","prompt":"change something in auth/patron.go","need":["29 February"],"ok":["card number and birth date"]}
+{"type":"case","split":"tune","project":"library","id":"tune-files-21","kind":"files","prompt":"look at import/merge.go","need":["normalised ISBN-13"],"ok":["SRU feed"]}
+{"type":"case","split":"tune","project":"library","id":"tune-lang-22","kind":"lang","prompt":"Wie viel Mahngebühr zahlt man pro Tag?","need":["20 cents per day"],"ok":["Children's cards are never fined"]}
+{"type":"case","split":"tune","project":"library","id":"tune-lang-23","kind":"lang","prompt":"¿cuántas veces se puede renovar un préstamo?","need":["renewed two times"],"ok":["lasts 21 days","loans.Renew now refuses"]}
+{"type":"case","split":"tune","project":"library","id":"tune-lang-24","kind":"lang","prompt":"the kiosc dosnt acept sum cards","need":["pads card numbers"],"ok":["SIP2 over TLS"]}
+{"type":"case","split":"tune","project":"library","id":"tune-lang-25","kind":"lang","prompt":"Der Drucker am Selbstverbucher soll einen Beleg ausgeben","need":["ESC/POS"],"ok":["SIP2 over TLS"]}
+{"type":"case","split":"tune","project":"library","id":"tune-neg-26","kind":"neg","prompt":"what must never end up in the log output?","need":["journald"],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-neg-27","kind":"neg","prompt":"should the kiosk show who is logged in by name?","need":["only initials"],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-two-28","kind":"two","prompt":"change the renewal rule and the hold mail together","need":["renewed two times","hold_ready.templ"],"ok":["loans.Renew now refuses"]}
+{"type":"case","split":"tune","project":"library","id":"tune-two-29","kind":"two","prompt":"the kiosk times out and also rejects cards","need":["25 seconds","pads card numbers"],"ok":["SIP2 over TLS"]}
+{"type":"case","split":"tune","project":"library","id":"tune-two-30","kind":"two","prompt":"port of the server and how to start it locally","need":["8642","task dev"],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-vague-31","kind":"vague","prompt":"continue","need":["waivers table"],"ok":["fees.Calculate","20 cents per day","capped at 8 euro"],"history":[{"prompt":"the fines page needs work","text":"Started reworking the staff fines page."}]}
+{"type":"case","split":"tune","project":"library","id":"tune-vague-32","kind":"vague","prompt":"and the same for the other one","need":["DKIM signing"],"ok":["hold_ready.templ","3 days before the due date","smtp.stadt.example"],"history":[{"prompt":"mails from the reminder job go to spam","text":"Looked at the reminder mail headers; signing is missing for one of the two mail types."}]}
+{"type":"case","split":"tune","project":"library","id":"tune-vague-33","kind":"vague","prompt":"do it","need":["remove_diacritics"],"ok":["FTS5 with a trigram","SRU feed"],"history":[{"prompt":"umlaut titles cannot be found in the catalogue search","text":"Proposed rebuilding the search index."}]}
+{"type":"case","split":"tune","project":"library","id":"tune-topic-34","kind":"topic","prompt":"unrelated: how do I add a staff report?","need":["reports/index.go"],"ok":["lending_by_branch.sql"],"history":[{"prompt":"the kiosk slip is cut off","text":"Widened the receipt layout."}]}
+{"type":"case","split":"tune","project":"library","id":"tune-topic-35","kind":"topic","prompt":"different thing now, what happens to covers that nobody looks at?","need":["unused for 90 days"],"ok":["var/covers"],"history":[{"prompt":"a fine shows twice on the account page","text":"Removed a duplicate row in the fines table view."}]}
+{"type":"case","split":"tune","project":"library","id":"tune-none-36","kind":"none","prompt":"hi there","need":[],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-none-37","kind":"none","prompt":"thanks, looks good","need":[],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-none-38","kind":"none","prompt":"what is a goroutine leak?","need":[],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-none-39","kind":"none","prompt":"how do I write a table driven test?","need":[],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-none-40","kind":"none","prompt":"explain the difference between a slice and an array","need":[],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-none-41","kind":"none","prompt":"rename this variable to count","need":[],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-none-42","kind":"none","prompt":"was bedeutet idempotent?","need":[],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-none-43","kind":"none","prompt":"write a short poem about rain","need":[],"ok":[]}
+{"type":"case","split":"tune","project":"library","id":"tune-none-44","kind":"none","prompt":"can you make that sentence friendlier?","need":[],"ok":[]}
+{"type":"entry","split":"final","project":"conservatory","kind":"preference","scope":"user","key":"reviews","text":"Point out risks before suggesting code."}
+{"type":"entry","split":"final","project":"conservatory","kind":"rule","scope":"project","key":"children data","text":"Pupils' home addresses must never appear in exported files."}
+{"type":"entry","split":"final","project":"conservatory","kind":"rule","scope":"project","key":"payments live","text":"Never trigger a real direct debit from a development machine."}
+{"type":"entry","split":"final","project":"conservatory","kind":"preference","scope":"project","key":"nulls","text":"Avoid the !! operator in Kotlin code."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"lesson length","text":"A standard lesson is 45 minutes."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"cancellation","text":"A lesson cancelled less than 24 hours ahead is still charged."}
+{"type":"entry","split":"final","project":"conservatory","kind":"decision","scope":"project","key":"sick teacher","text":"When a teacher is ill the lesson is credited, not refunded."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"fees billing","text":"Tuition is billed monthly on the fifth."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"sibling","text":"The second child of a family gets 15 percent off."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"rooms","text":"There are 12 practice rooms; room 7 has the grand piano."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"term","text":"The autumn term begins on the first Monday of September."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"database","text":"Data lives in MariaDB 11."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"framework","text":"The backend is built on Ktor."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"frontend port","text":"The Svelte dev server runs on 5190."}
+{"type":"entry","split":"final","project":"conservatory","kind":"howto","scope":"project","key":"local setup","text":"Run ./gradlew runDev to start the backend with sample pupils."}
+{"type":"entry","split":"final","project":"conservatory","kind":"howto","scope":"project","key":"deploy","text":"Deploy by pushing to the production branch; a systemd unit restarts the service."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"sms","text":"Text messages to parents are sent through seven.io."}
+{"type":"entry","split":"final","project":"conservatory","kind":"decision","scope":"project","key":"notice","text":"Parents are warned of a changed lesson at least 2 hours ahead by text."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"calendar","text":"Teachers subscribe to their timetable as an iCal feed."}
+{"type":"entry","split":"final","project":"conservatory","kind":"decision","scope":"project","key":"identity","text":"Parents sign in with a one time code sent by mail."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"bank file","text":"Direct debits are exported as a pain.008 XML file."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"audit","text":"Every change to a booking is written to the booking_history table."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"holidays","text":"Public holidays come from the file holidays-by.json for Bavaria."}
+{"type":"entry","split":"final","project":"conservatory","kind":"decision","scope":"project","key":"pdf","text":"Invoices are produced with OpenPDF."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"instrument loan","text":"Rented instruments cost 18 euro per month and need a deposit."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"recital","text":"The summer recital is planned in the events module."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"secrets","text":"Passwords for third parties are kept in the file /etc/conserva/env."}
+{"type":"entry","split":"final","project":"conservatory","kind":"decision","scope":"project","key":"booking granularity","text":"Bookings start on quarter hours only."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"group lessons","text":"Group lessons hold at most 6 pupils."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"trial","text":"The first trial lesson is free."}
+{"type":"entry","split":"final","project":"conservatory","kind":"howto","scope":"project","key":"new instrument","text":"A new instrument is added in Instrument.kt and in the price table seed."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"support","text":"Frau Lindner in the office handles billing questions."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking form","text":"Fixed the booking form (0)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the week view","text":"Refactored the week view (1)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the reschedule button","text":"Added a test for the reschedule button (2)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied booking validation","text":"Tidied booking validation (3)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the lesson status","text":"Adjusted the lesson status (4)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the timetable cell","text":"Renamed things in the timetable cell (5)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the slot picker","text":"Documented the slot picker (6)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking filter","text":"Simplified the booking filter (7)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the week view","text":"Fixed the week view (8)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the reschedule button","text":"Refactored the reschedule button (9)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for booking validation","text":"Added a test for booking validation (10)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the lesson status","text":"Tidied the lesson status (11)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the timetable cell","text":"Adjusted the timetable cell (12)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the slot picker","text":"Renamed things in the slot picker (13)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking filter","text":"Documented the booking filter (14)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking endpoint","text":"Simplified the booking endpoint (15)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the reschedule button","text":"Fixed the reschedule button (16)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored booking validation","text":"Refactored booking validation (17)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the lesson status","text":"Added a test for the lesson status (18)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the timetable cell","text":"Tidied the timetable cell (19)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the slot picker","text":"Adjusted the slot picker (20)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking filter","text":"Renamed things in the booking filter (21)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking endpoint","text":"Documented the booking endpoint (22)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking repository","text":"Simplified the booking repository (23)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed booking validation","text":"Fixed booking validation (24)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the lesson status","text":"Refactored the lesson status (25)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the timetable cell","text":"Added a test for the timetable cell (26)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the slot picker","text":"Tidied the slot picker (27)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking filter","text":"Adjusted the booking filter (28)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking endpoint","text":"Renamed things in the booking endpoint (29)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking repository","text":"Documented the booking repository (30)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking form","text":"Simplified the booking form (31)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the lesson status","text":"Fixed the lesson status (32)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the timetable cell","text":"Refactored the timetable cell (33)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the slot picker","text":"Added a test for the slot picker (34)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking filter","text":"Tidied the booking filter (35)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking endpoint","text":"Adjusted the booking endpoint (36)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking repository","text":"Renamed things in the booking repository (37)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking form","text":"Documented the booking form (38)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the week view","text":"Simplified the week view (39)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the timetable cell","text":"Fixed the timetable cell (40)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the slot picker","text":"Refactored the slot picker (41)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking filter","text":"Added a test for the booking filter (42)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking endpoint","text":"Tidied the booking endpoint (43)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"moving a lesson loses the room","text":"Rescheduling now keeps the room if it is free, else asks (Reschedule.kt)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking repository","text":"Adjusted the booking repository (44)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking form","text":"Renamed things in the booking form (45)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the week view","text":"Documented the week view (46)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the reschedule button","text":"Simplified the reschedule button (47)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the slot picker","text":"Fixed the slot picker (48)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking filter","text":"Refactored the booking filter (49)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking endpoint","text":"Added a test for the booking endpoint (50)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking repository","text":"Tidied the booking repository (51)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking form","text":"Adjusted the booking form (52)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the week view","text":"Renamed things in the week view (53)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the reschedule button","text":"Documented the reschedule button (54)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified booking validation","text":"Simplified booking validation (55)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking filter","text":"Fixed the booking filter (56)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking endpoint","text":"Refactored the booking endpoint (57)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking repository","text":"Added a test for the booking repository (58)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking form","text":"Tidied the booking form (59)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the week view","text":"Adjusted the week view (60)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the reschedule button","text":"Renamed things in the reschedule button (61)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented booking validation","text":"Documented booking validation (62)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the lesson status","text":"Simplified the lesson status (63)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking endpoint","text":"Fixed the booking endpoint (64)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking repository","text":"Refactored the booking repository (65)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking form","text":"Added a test for the booking form (66)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the week view","text":"Tidied the week view (67)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the reschedule button","text":"Adjusted the reschedule button (68)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in booking validation","text":"Renamed things in booking validation (69)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the lesson status","text":"Documented the lesson status (70)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the timetable cell","text":"Simplified the timetable cell (71)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking repository","text":"Fixed the booking repository (72)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking form","text":"Refactored the booking form (73)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the week view","text":"Added a test for the week view (74)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the reschedule button","text":"Tidied the reschedule button (75)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted booking validation","text":"Adjusted booking validation (76)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the lesson status","text":"Renamed things in the lesson status (77)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the timetable cell","text":"Documented the timetable cell (78)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the slot picker","text":"Simplified the slot picker (79)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking form","text":"Fixed the booking form (80)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the week view","text":"Refactored the week view (81)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the reschedule button","text":"Added a test for the reschedule button (82)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied booking validation","text":"Tidied booking validation (83)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the lesson status","text":"Adjusted the lesson status (84)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the timetable cell","text":"Renamed things in the timetable cell (85)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the slot picker","text":"Documented the slot picker (86)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking filter","text":"Simplified the booking filter (87)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"a lesson can be booked on a holiday","text":"BookingGuard rejects dates listed as public holidays."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the week view","text":"Fixed the week view (88)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the reschedule button","text":"Refactored the reschedule button (89)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for booking validation","text":"Added a test for booking validation (90)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the lesson status","text":"Tidied the lesson status (91)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the timetable cell","text":"Adjusted the timetable cell (92)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the slot picker","text":"Renamed things in the slot picker (93)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking filter","text":"Documented the booking filter (94)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking endpoint","text":"Simplified the booking endpoint (95)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the reschedule button","text":"Fixed the reschedule button (96)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored booking validation","text":"Refactored booking validation (97)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the lesson status","text":"Added a test for the lesson status (98)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the timetable cell","text":"Tidied the timetable cell (99)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the slot picker","text":"Adjusted the slot picker (100)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking filter","text":"Renamed things in the booking filter (101)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking endpoint","text":"Documented the booking endpoint (102)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking repository","text":"Simplified the booking repository (103)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed booking validation","text":"Fixed booking validation (104)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the lesson status","text":"Refactored the lesson status (105)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the timetable cell","text":"Added a test for the timetable cell (106)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the slot picker","text":"Tidied the slot picker (107)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking filter","text":"Adjusted the booking filter (108)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking endpoint","text":"Renamed things in the booking endpoint (109)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking repository","text":"Documented the booking repository (110)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking form","text":"Simplified the booking form (111)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the lesson status","text":"Fixed the lesson status (112)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the timetable cell","text":"Refactored the timetable cell (113)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the slot picker","text":"Added a test for the slot picker (114)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking filter","text":"Tidied the booking filter (115)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking endpoint","text":"Adjusted the booking endpoint (116)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking repository","text":"Renamed things in the booking repository (117)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking form","text":"Documented the booking form (118)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the week view","text":"Simplified the week view (119)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the timetable cell","text":"Fixed the timetable cell (120)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the slot picker","text":"Refactored the slot picker (121)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking filter","text":"Added a test for the booking filter (122)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking endpoint","text":"Tidied the booking endpoint (123)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking repository","text":"Adjusted the booking repository (124)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking form","text":"Renamed things in the booking form (125)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the week view","text":"Documented the week view (126)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the reschedule button","text":"Simplified the reschedule button (127)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the slot picker","text":"Fixed the slot picker (128)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking filter","text":"Refactored the booking filter (129)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking endpoint","text":"Added a test for the booking endpoint (130)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking repository","text":"Tidied the booking repository (131)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"group lesson accepts a seventh pupil","text":"The group size is checked under a row lock in GroupBooking.kt."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking form","text":"Adjusted the booking form (132)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the week view","text":"Renamed things in the week view (133)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the reschedule button","text":"Documented the reschedule button (134)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified booking validation","text":"Simplified booking validation (135)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking filter","text":"Fixed the booking filter (136)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking endpoint","text":"Refactored the booking endpoint (137)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking repository","text":"Added a test for the booking repository (138)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking form","text":"Tidied the booking form (139)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the week view","text":"Adjusted the week view (140)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the reschedule button","text":"Renamed things in the reschedule button (141)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented booking validation","text":"Documented booking validation (142)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the lesson status","text":"Simplified the lesson status (143)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking endpoint","text":"Fixed the booking endpoint (144)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking repository","text":"Refactored the booking repository (145)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking form","text":"Added a test for the booking form (146)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the week view","text":"Tidied the week view (147)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the reschedule button","text":"Adjusted the reschedule button (148)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in booking validation","text":"Renamed things in booking validation (149)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the lesson status","text":"Documented the lesson status (150)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the timetable cell","text":"Simplified the timetable cell (151)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking repository","text":"Fixed the booking repository (152)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking form","text":"Refactored the booking form (153)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the week view","text":"Added a test for the week view (154)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the reschedule button","text":"Tidied the reschedule button (155)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted booking validation","text":"Adjusted booking validation (156)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the lesson status","text":"Renamed things in the lesson status (157)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the timetable cell","text":"Documented the timetable cell (158)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the slot picker","text":"Simplified the slot picker (159)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking form","text":"Fixed the booking form (160)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the week view","text":"Refactored the week view (161)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the reschedule button","text":"Added a test for the reschedule button (162)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied booking validation","text":"Tidied booking validation (163)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the lesson status","text":"Adjusted the lesson status (164)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the timetable cell","text":"Renamed things in the timetable cell (165)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the slot picker","text":"Documented the slot picker (166)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking filter","text":"Simplified the booking filter (167)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the week view","text":"Fixed the week view (168)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the reschedule button","text":"Refactored the reschedule button (169)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for booking validation","text":"Added a test for booking validation (170)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the lesson status","text":"Tidied the lesson status (171)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the timetable cell","text":"Adjusted the timetable cell (172)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the slot picker","text":"Renamed things in the slot picker (173)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking filter","text":"Documented the booking filter (174)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking endpoint","text":"Simplified the booking endpoint (175)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"trial lesson was billed","text":"Trial lessons are now skipped by the billing run through the flag isTrial."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the reschedule button","text":"Fixed the reschedule button (176)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored booking validation","text":"Refactored booking validation (177)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the lesson status","text":"Added a test for the lesson status (178)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the timetable cell","text":"Tidied the timetable cell (179)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the slot picker","text":"Adjusted the slot picker (180)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking filter","text":"Renamed things in the booking filter (181)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking endpoint","text":"Documented the booking endpoint (182)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking repository","text":"Simplified the booking repository (183)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed booking validation","text":"Fixed booking validation (184)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the lesson status","text":"Refactored the lesson status (185)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the timetable cell","text":"Added a test for the timetable cell (186)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the slot picker","text":"Tidied the slot picker (187)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking filter","text":"Adjusted the booking filter (188)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking endpoint","text":"Renamed things in the booking endpoint (189)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking repository","text":"Documented the booking repository (190)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking form","text":"Simplified the booking form (191)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the lesson status","text":"Fixed the lesson status (192)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the timetable cell","text":"Refactored the timetable cell (193)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the slot picker","text":"Added a test for the slot picker (194)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking filter","text":"Tidied the booking filter (195)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking endpoint","text":"Adjusted the booking endpoint (196)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking repository","text":"Renamed things in the booking repository (197)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking form","text":"Documented the booking form (198)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the week view","text":"Simplified the week view (199)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the timetable cell","text":"Fixed the timetable cell (200)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the slot picker","text":"Refactored the slot picker (201)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking filter","text":"Added a test for the booking filter (202)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking endpoint","text":"Tidied the booking endpoint (203)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking repository","text":"Adjusted the booking repository (204)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking form","text":"Renamed things in the booking form (205)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the week view","text":"Documented the week view (206)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the reschedule button","text":"Simplified the reschedule button (207)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the slot picker","text":"Fixed the slot picker (208)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking filter","text":"Refactored the booking filter (209)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking endpoint","text":"Added a test for the booking endpoint (210)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking repository","text":"Tidied the booking repository (211)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking form","text":"Adjusted the booking form (212)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the week view","text":"Renamed things in the week view (213)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the reschedule button","text":"Documented the reschedule button (214)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified booking validation","text":"Simplified booking validation (215)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking filter","text":"Fixed the booking filter (216)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking endpoint","text":"Refactored the booking endpoint (217)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking repository","text":"Added a test for the booking repository (218)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking form","text":"Tidied the booking form (219)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"two pupils booked into one room","text":"Added a unique constraint on room and start time in V14__room_slot.sql."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"recurring lessons stop in January","text":"The recurrence generator now crosses the year boundary (Recurrence.kt)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"parents cannot cancel on their phone","text":"The cancel button was hidden below the fold in Cancel.svelte; moved it up."}
+{"type":"task","split":"final","project":"conservatory","chat":"billing","prompt":"sibling discount applied twice","text":"DiscountService now picks the single largest discount per pupil."}
+{"type":"task","split":"final","project":"conservatory","chat":"billing","prompt":"bank rejects the debit file","text":"Fixed the mandate date format in SepaExport.kt for the pain.008 file."}
+{"type":"task","split":"final","project":"conservatory","chat":"billing","prompt":"invoices show wrong totals","text":"Totals are summed with BigDecimal in InvoiceCalc.kt instead of Double."}
+{"type":"task","split":"final","project":"conservatory","chat":"teachers","prompt":"calendar feed shows old lessons","text":"The iCal feed sets SEQUENCE and LAST-MODIFIED so phones refresh."}
+{"type":"task","split":"final","project":"conservatory","chat":"teachers","prompt":"teacher wants to see free rooms","text":"Added a free rooms view at /rooms/free."}
+{"type":"task","split":"final","project":"conservatory","chat":"teachers","prompt":"substitute teachers","text":"A substitute can be assigned per lesson in the Substitute.kt dialog."}
+{"type":"task","split":"final","project":"conservatory","chat":"parents","prompt":"one time code never arrives","text":"Codes were sent from an unverified sender; fixed the From address in MailCode.kt."}
+{"type":"task","split":"final","project":"conservatory","chat":"parents","prompt":"the text message costs too much","text":"Messages over 160 characters are now shortened in SmsText.kt."}
+{"type":"task","split":"final","project":"conservatory","chat":"parents","prompt":"export the pupil list","text":"The CSV export now leaves out the address columns."}
+{"type":"task","split":"final","project":"conservatory","chat":"ops","prompt":"server ran out of memory at night","text":"Capped the JVM heap at 768 MB in the systemd unit."}
+{"type":"task","split":"final","project":"conservatory","chat":"ops","prompt":"backups of the database","text":"A nightly mariadb-dump goes to the second disk and keeps 14 copies."}
+{"type":"task","split":"final","project":"conservatory","chat":"ops","prompt":"certificate renewal","text":"Caddy now renews the certificate by itself."}
+{"type":"task","split":"final","project":"conservatory","chat":"ui","prompt":"dark mode is unreadable","text":"Raised the contrast of the timetable grid in Timetable.svelte."}
+{"type":"task","split":"final","project":"conservatory","chat":"policy","prompt":"how long before is cancelling free","text":"Decided: parents may cancel free of charge until 12 hours before."}
+{"type":"task","split":"final","project":"conservatory","chat":"policy","prompt":"the board tightened cancelling","text":"Decided: parents may cancel free of charge until 48 hours before; CancelRule.kt updated."}
+{"type":"task","split":"final","project":"conservatory","chat":"policy","prompt":"which library for dates in the frontend","text":"Decided to use moment.js for dates in the frontend."}
+{"type":"task","split":"final","project":"conservatory","chat":"policy","prompt":"replace moment","text":"Removed moment.js; dates are now formatted with the Intl API."}
+{"type":"task","split":"final","project":"conservatory","chat":"policy","prompt":"reminders by app notification","text":"We decided not to build push notifications; text messages stay."}
+{"type":"task","split":"final","project":"conservatory","chat":"policy","prompt":"may teachers see parents' phone numbers","text":"Teachers do not see phone numbers; they write through the office."}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-0","kind":"words","prompt":"how long is one session with a teacher?","need":["45 minutes"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-1","kind":"words","prompt":"a parent calls an hour before and calls it off, do they pay?","need":["still charged"],"ok":["48 hours before"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-2","kind":"words","prompt":"how do families log in?","need":["one time code sent by mail"],"ok":["unverified sender"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-3","kind":"words","prompt":"what happens to the money if the instructor is sick?","need":["credited, not refunded"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-4","kind":"words","prompt":"when does the monthly charge run?","need":["on the fifth"],"ok":["pain.008 XML"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-5","kind":"words","prompt":"is the introductory hour paid?","need":["trial lesson is free"],"ok":["flag isTrial"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-6","kind":"words","prompt":"which gateway do our SMS go through?","need":["seven.io"],"ok":["SmsText.kt"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-dup-7","kind":"dup","prompt":"the debit file is refused by the bank","need":["mandate date format"],"ok":["pain.008 XML"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-dup-8","kind":"dup","prompt":"the sibling reduction is counted two times","need":["single largest discount"],"ok":["15 percent"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-dup-9","kind":"dup","prompt":"phones keep showing the old timetable","need":["LAST-MODIFIED"],"ok":["iCal feed"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-dup-10","kind":"dup","prompt":"invoice sums are off by cents","need":["BigDecimal"],"ok":["OpenPDF"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-contra-11","kind":"contra","prompt":"until when can a lesson be cancelled for free?","need":["48 hours before"],"ok":["12 hours before","24 hours ahead"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-contra-12","kind":"contra","prompt":"which date library does the frontend use?","need":["Intl API"],"ok":["moment.js for dates"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-contra-13","kind":"contra","prompt":"should I add moment to format this?","need":["Intl API"],"ok":["moment.js for dates"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-contra-14","kind":"contra","prompt":"write the free cancellation check","need":["48 hours before"],"ok":["12 hours before","24 hours ahead"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-many-15","kind":"many","prompt":"I moved a lesson and now it has no room","need":["Reschedule.kt"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-many-16","kind":"many","prompt":"someone got a slot on a feast day","need":["BookingGuard"],"ok":["holidays-by.json"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-many-17","kind":"many","prompt":"seven children are in one group","need":["GroupBooking.kt"],"ok":["at most 6"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-many-18","kind":"many","prompt":"a free trial shows up on the invoice","need":["flag isTrial"],"ok":["trial lesson is free"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-files-19","kind":"files","prompt":"what did we change in Recurrence.kt?","need":["year boundary"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-files-20","kind":"files","prompt":"open SepaExport.kt","need":["mandate date format"],"ok":["pain.008 XML"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-files-21","kind":"files","prompt":"there is a bug in Cancel.svelte","need":["below the fold"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-lang-22","kind":"lang","prompt":"Wie viel Rabatt bekommt das zweite Kind?","need":["15 percent"],"ok":["single largest discount"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-lang-23","kind":"lang","prompt":"¿en qué sala está el piano de cola?","need":["room 7"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-lang-24","kind":"lang","prompt":"the calender feed dosnt refresh on teh phone","need":["LAST-MODIFIED"],"ok":["iCal feed"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-lang-25","kind":"lang","prompt":"Die Nachtsicherung der Datenbank prüfen","need":["mariadb-dump"],"ok":["MariaDB 11"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-neg-26","kind":"neg","prompt":"which pupil details must not be in an export?","need":["home addresses"],"ok":["address columns"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-neg-27","kind":"neg","prompt":"did we want push notifications?","need":["not to build push"],"ok":["changed lesson at least 2 hours"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-two-28","kind":"two","prompt":"change the group limit and the lesson length","need":["at most 6","45 minutes"],"ok":["GroupBooking.kt"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-two-29","kind":"two","prompt":"the code mail does not arrive and texts are too expensive","need":["unverified sender","160 characters"],"ok":["one time code sent by mail","seven.io"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-two-30","kind":"two","prompt":"how do I start it locally and on which port is the front end?","need":["runDev","5190"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-vague-31","kind":"vague","prompt":"continue","need":["free rooms view"],"ok":["12 practice rooms"],"history":[{"prompt":"teachers need an overview of empty rooms","text":"Started a page listing empty rooms."}]}
+{"type":"case","split":"final","project":"conservatory","id":"final-vague-32","kind":"vague","prompt":"same for the other one","need":["SmsText.kt"],"ok":["seven.io"],"history":[{"prompt":"mail subject lines are too long for parents","text":"Shortened the mail subject in MailCode.kt templates."}]}
+{"type":"case","split":"final","project":"conservatory","id":"final-vague-33","kind":"vague","prompt":"go ahead","need":["V14__room_slot.sql"],"ok":["quarter hours"],"history":[{"prompt":"double booking of a room happens again","text":"Proposed a database constraint."}]}
+{"type":"case","split":"final","project":"conservatory","id":"final-topic-34","kind":"topic","prompt":"something else: where are third party passwords?","need":["/etc/conserva/env"],"ok":[],"history":[{"prompt":"the week view scrolls badly","text":"Fixed scrolling in the week view."}]}
+{"type":"case","split":"final","project":"conservatory","id":"final-topic-35","kind":"topic","prompt":"new question, how much is renting a violin?","need":["18 euro"],"ok":[],"history":[{"prompt":"dark mode grid lines vanish","text":"Changed grid line colour."}]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-36","kind":"none","prompt":"good evening","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-37","kind":"none","prompt":"great, that is all","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-38","kind":"none","prompt":"what does a sealed class do?","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-39","kind":"none","prompt":"how do I reverse a list?","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-40","kind":"none","prompt":"explain CSS grid in two sentences","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-41","kind":"none","prompt":"rename this function to total","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-42","kind":"none","prompt":"¿qué es una corrutina?","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-43","kind":"none","prompt":"tell me a joke about musicians","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-44","kind":"none","prompt":"please fix the grammar of this sentence","need":[],"ok":[]}

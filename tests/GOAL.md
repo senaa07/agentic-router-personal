@@ -53,6 +53,19 @@ Prompts that use other words than the entry ("deploy" / "release") are counted o
 words misses, and what an embedding model would have to win. Entries are few enough here to all fit a large window, so
 the small windows are where the choosing is tested.
 
+## Finding the right memory, harder cases (`evals/retrieval.ts --hard`)
+
+Set before anything was measured with these cases. An independent review found the first cases too easy.
+
+| goal | number | why |
+|---|---|---|
+| what is needed is in the context (recall), new and caught-up thread | ≥ 85% | the easy cases' 90% on cases meant to be hard |
+| earlier tasks sent that are wanted (precision) | ≥ 60% | more noise than help makes the model trust none of it |
+| prompts needing nothing that get earlier work | ≤ 10% | wrong context costs more than none |
+
+Facts' precision, the order of two contradicting answers and the characters sent are reported without a goal.
+The `tune` split may be used to choose limits; `final` is run once, when nothing is left to tune.
+
 ## Undo (`evals/undo.ts`)
 
 All at 100%: other chats' work survives, this chat's changes are taken back, the preview says what undo does,
