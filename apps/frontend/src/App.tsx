@@ -1734,6 +1734,11 @@ function SettingsDialog({
         <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
             <DialogContent
                 aria-describedby={undefined}
+                // The current section, not the first: the Enter that opened this from a menu also presses what gets focus
+                onOpenAutoFocus={(e) => {
+                    e.preventDefault();
+                    (e.currentTarget as HTMLElement).querySelector<HTMLElement>('nav [aria-current="true"]')?.focus();
+                }}
                 className={cn("flex flex-col gap-0 p-0", section === "local" ? "h-[85vh] sm:max-w-[min(1000px,calc(100%-2rem))]" : "h-[min(560px,85vh)] sm:max-w-2xl")}
             >
                 <DialogHeader className="border-b px-6 py-4">

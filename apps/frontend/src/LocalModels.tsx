@@ -157,7 +157,7 @@ function Installed({ model: m, onDelete }: { model: InstalledModel; onDelete: ()
     const send = useSend();
     const { chooseModel } = useContext(AppContext);
     const loaded = m.loadedBytes != null || m.loadedContext != null;
-    const small = (m.context ?? m.loadedContext ?? Infinity) < 32768;
+    const small = m.capabilities.includes("tools") && (m.context ?? m.loadedContext ?? Infinity) < 32768; // chat only: no agent work anyway
     return (
         <div className="space-y-3 rounded-md border bg-card p-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -210,7 +210,7 @@ function Installed({ model: m, onDelete }: { model: InstalledModel; onDelete: ()
                     <Trash2 /> Delete
                 </Button>
             </div>
-            {m.chat && small && <p className="text-xs text-destructive">This context size is too small for agent work: choose 32k or more.</p>}
+            {small && <p className="text-xs text-destructive">This context size is too small for agent work: choose 32k or more.</p>}
         </div>
     );
 }

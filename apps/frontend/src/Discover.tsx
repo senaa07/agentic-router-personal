@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, CircleAlert, CircleCheck, Download, Loader2, TriangleAlert } from "lucide-react";
-import { useContext, useEffect, useState } from "react";
+import { Fragment, useContext, useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AppContext } from "./context/AppContext";
@@ -96,7 +96,7 @@ export function Discover() {
                                             </span>
                                         )}
                                     </span>
-                                    <span className="block truncate text-xs text-muted-foreground">
+                                    <span className="block text-xs break-words text-muted-foreground">
                                         {[clean(m.author, 100), `${compact.format(m.downloads)} downloads`, `${compact.format(m.likes)} likes`, day(m.updatedAt)].filter(Boolean).join(" · ")}
                                     </span>
                                     {(m.gated || m.capabilities.length > 0) && (
@@ -223,7 +223,7 @@ function Details({ repo }: { repo: string }) {
 const FIT: Record<ModelFit, [string, string, typeof CircleCheck]> = {
     good: ["Runs well", "text-emerald-600 dark:text-emerald-400", CircleCheck],
     tight: ["Tight", "text-amber-600 dark:text-amber-400", TriangleAlert],
-    "too-big": ["Too big for this computer", "text-destructive", CircleAlert],
+    "too-big": ["Too big", "text-destructive", CircleAlert],
 };
 
 function Versions({ details: d }: { details: HubModelDetails }) {
@@ -253,8 +253,9 @@ function Versions({ details: d }: { details: HubModelDetails }) {
                             const dl = localModels?.downloads.find((x) => x.name === f.name);
                             const [fit, color, Icon] = FIT[f.fit];
                             return (
-                                <tr key={f.file} className="border-b last:border-0">
-                                    <td className="px-2 py-1.5" title={clean(f.file, 300)}>
+                                <Fragment key={f.file}>
+                                <tr className={dl?.status === "running" && !installed ? "" : "border-b last:border-0"}>
+                                    <td className="px-2 py-1.5 break-words" title={clean(f.file, 300)}>
                                         <span className="font-medium">{clean(f.tag, 100)}</span>
                                         {f.recommended && (
                                             <Badge variant="secondary" className="ml-1.5">
@@ -265,17 +266,15 @@ function Versions({ details: d }: { details: HubModelDetails }) {
                                     <td className="px-2 py-1.5 whitespace-nowrap">{fmtBytes(f.size)}</td>
                                     <td className="px-2 py-1.5">{f.bits ?? "-"}</td>
                                     <td className={cn("px-2 py-1.5", color)}>
-                                        <span className="flex items-center gap-1">
+                                        <span className="flex items-center gap-1 whitespace-nowrap" title={f.fit === "too-big" ? "Too big for this computer" : undefined}>
                                             <Icon className="size-3.5 shrink-0" aria-hidden /> {fit}
                                         </span>
                                     </td>
-                                    <td className="min-w-32 px-2 py-1.5 text-right">
+                                    <td className="px-2 py-1.5 text-right">
                                         {installed ? (
                                             <span className="text-muted-foreground">Downloaded</span>
                                         ) : dl?.status === "running" ? (
-                                            <div className="w-48 text-left">
-                                                <Progress download={dl} />
-                                            </div>
+                                            <span className="text-muted-foreground">Downloading</span>
                                         ) : f.unsupported ? (
                                             <span className="text-xs text-muted-foreground">{clean(f.unsupported, 200)}</span>
                                         ) : (
@@ -287,6 +286,15 @@ function Versions({ details: d }: { details: HubModelDetails }) {
                                         )}
                                     </td>
                                 </tr>
+                                {/* Its own line, so progress never widens the table */}
+                                {!installed && dl?.status === "running" && (
+                                    <tr className="border-b last:border-0">
+                                        <td colSpan={5} className="px-2 pb-2">
+                                            <Progress download={dl} />
+                                        </td>
+                                    </tr>
+                                )}
+                                </Fragment>
                             );
                         })}
                     </tbody>
