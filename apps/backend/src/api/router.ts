@@ -8,6 +8,7 @@ import { permissionResponse } from "./approvals";
 import { undoMessage } from "./undo";
 import { createSkill, listSkills } from "./skills";
 import { changeSettings, verifyProvider } from "./settings";
+import { handleModels } from "./models";
 
 const SHARED = new Set<string>(["integrations", "workspace-updated", "workspace-created", "workspace-deleted", "session-deleted", "session-renamed", "session-updated"]);
 
@@ -44,6 +45,13 @@ function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMess
         case "create-skill": return createSkill(msg);
         case "update-settings": return changeSettings(msg);
         case "verify-provider": return verifyProvider(msg);
+        case "list-local-models":
+        case "search-models":
+        case "model-details":
+        case "download-model":
+        case "cancel-download":
+        case "delete-model":
+        case "set-model-context": return handleModels(client, msg);
         default: throw new Error(`Unknown message type: ${(msg as any).type}`);
     }
 }
