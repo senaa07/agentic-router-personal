@@ -1,6 +1,6 @@
 // Snapshots a project folder into a separate bare git repo, so file changes by any agent can be undone.
 // The project's own .git is never touched: every command runs with our own GIT_DIR and index.
-import { rm, mkdir, lstat, readdir, mkdtemp, access, constants } from "node:fs/promises";
+import { rm, mkdir, lstat, readdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FileChange } from "commons/types";
@@ -305,7 +305,7 @@ async function blocked(root: string, path: string): Promise<boolean> {
     return false;
 }
 
-// What /code-review sends: the diff text and the changed files. A diff past this many characters is dropped, only the list stays.
+// A diff past this many characters is cut
 export const DIFF_LIMIT = 100_000;
 // Any path part starting with .env: secrets stay out of a prompt. Case-insensitive, at any depth.
 const isEnvPath = (p: string) => p.split("/").some((part) => /^\.env/i.test(part));
@@ -333,76 +333,7 @@ async function capped(cmd: string[], cwd: string, env: Record<string, string>, c
     return { out, cut, code, err: await err };
 }
 
-// The project's uncommitted changes (staged, unstaged and new files) for a review; null if it isn't a git repo or has no commit.
-// Read-only: explicit argument arrays, no shell, no optional index refresh, and none of the repo's external diff, textconv or filter programs.
-// leftOut: staged renames of an .env* file (the new name isn't shown). unreadable: untracked files that can't be opened.
-export async function workingDiff(path: string): Promise<{ diff: string; files: string[]; leftOut: string[]; unreadable: string[] } | null> {
-    if (!Bun.which("git")) return null;
-    const env: Record<string, string> = { GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
-    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("GIT_")) env[k] = v;
-    // Entries of our own environment come first, so the filter list below sees them too
-    const count = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "0", 10) || 0;
-    for (let i = 0; i < count; i++) {
-        for (const k of [`GIT_CONFIG_KEY_${i}`, `GIT_CONFIG_VALUE_${i}`]) if (process.env[k] !== undefined) env[k] = process.env[k]!;
-    }
-    env.GIT_CONFIG_COUNT = String(count);
-    const cmd = (args: string[]) => ["git", "-c", "core.fsmonitor=false", ...args];
-    // Exit 1 = no commit yet; "not a git repository" = no repo. Anything else (a malformed config...) is an error.
-    const probe = await capped(cmd(["rev-parse", "--verify", "--quiet", "HEAD"]), path, env, 1000, null);
-    if (probe.code === 1 || /not a git repository/i.test(probe.err)) return null;
-    if (probe.code !== 0) throw new Error(`git rev-parse failed: ${probe.err.trim().slice(0, 300) || `exit ${probe.code}`}`);
-    // Git runs filter.<name>.clean and .process programs on files it diffs. Switch every configured filter off, through GIT_CONFIG_*
-    // (not -c) so an odd filter name can't break the argument. Ours come after the entries already set.
-    // ponytail: with the filters off, a Git LFS file that was touched shows as changed.
-    const set = (await capped(cmd(["config", "--null", "--name-only", "--get-regexp", "^filter\\."]), path, env, 1_000_000, [0, 1])).out.split("\0").filter(Boolean);
-    let n = count;
-    for (const name of new Set(set.map((k) => k.slice("filter.".length, k.lastIndexOf("."))))) {
-        for (const [key, value] of [["clean", ""], ["process", ""], ["required", "false"]]) {
-            env[`GIT_CONFIG_KEY_${n}`] = `filter.${name}.${key}`;
-            env[`GIT_CONFIG_VALUE_${n}`] = value!;
-            n++;
-        }
-    }
-    env.GIT_CONFIG_COUNT = String(n);
-    const git = (args: string[], cap: number, ok = [0]) => capped(cmd(args), path, env, cap, ok);
-    const common = ["--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--submodule=short"];
-    // Staged renames from an .env* file: git would show the new file whole. Checked over the whole repo, without a rename limit:
-    // the source may lie outside the project folder, or the change may be too big for git's default limit.
-    // ponytail: only staged renames are detected; an unstaged rename shows the old name as a plain deletion
-    const prefix = (await git(["rev-parse", "--show-prefix"], 10_000)).out.replace(/\n$/, ""); // only the final newline: the folder name may start or end with a space
-    const status = (await git(["diff", "--cached", "--name-status", "-z", "--find-renames", "-l0", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "HEAD"], 100_000_000)).out.split("\0");
-    const leftOut: string[] = [];
-    for (let i = 0; i < status.length; i++) {
-        if (/^[RC]/.test(status[i]!)) {
-            const [from, to] = [status[i + 1]!, status[i + 2]!];
-            if (isEnvPath(from) && !isEnvPath(to) && to.startsWith(prefix)) leftOut.push(to.slice(prefix.length));
-            i += 2;
-        } else i += 1;
-    }
-    const tracked = [...common, "--relative", "HEAD", "--", ".", ...ENV_EXCLUDE, ...leftOut.map((f) => `:(exclude,literal)${f}`)];
-    const names = await git(["diff", "--name-only", "-z", ...tracked], 10_000_000);
-    const untracked = await git(["ls-files", "--others", "--exclude-standard", "-z"], 10_000_000);
-    // ponytail: a list past 10 MB of names is cut, so a project with that many changed files gets a partial list
-    // a name ending in "/" is a nested repo, not a file
-    const candidates = untracked.out.split("\0").filter((f) => f && !f.endsWith("/") && !isEnvPath(f));
-    const added: string[] = [];
-    const unreadable: string[] = [];
-    for (const f of candidates) {
-        // A symlink is shown as the link itself (even a dangling one), so only other files need to be readable
-        const link = (await lstat(join(path, f)).catch(() => null))?.isSymbolicLink();
-        (link || (await access(join(path, f), constants.R_OK).then(() => true, () => false)) ? added : unreadable).push(f);
-    }
-    const files = [...names.out.split("\0").filter(Boolean), ...added];
-    let diff = (await git(["diff", ...tracked], DIFF_LIMIT)).out;
-    for (const file of added) {
-        if (diff.length > DIFF_LIMIT) break;
-        // ./name: a file called "-" or "--x" can't be taken for an option; exit 1 = differs
-        diff += (await git(["diff", ...common, "--no-index", "--", "/dev/null", `./${file}`], DIFF_LIMIT, [0, 1])).out;
-    }
-    return { diff: diff.length > DIFF_LIMIT ? diff.slice(0, DIFF_LIMIT + 1) : diff, files, leftOut, unreadable };
-}
-
-// The same for two snapshots (a project without git): this session's changes
+// The diff of two snapshots, without secrets files
 export async function snapshotDiff(repo: Repo, from: string, to: string): Promise<{ diff: string; files: string[] }> {
     const files = (await diff(repo, from, to)).map((f) => f.path).filter((f) => !isEnvPath(f));
     const env = { ...gitEnv(repo, false), GIT_OPTIONAL_LOCKS: "0" };

@@ -103,8 +103,8 @@ export async function writeSessionFile(sessionDir: string, tasks: Task[], thread
 
 export type UndoPlan = {
     // from: the state before our first change; last: after our last one; changes: every change of ours in order;
-    // shared: another chat was working while a command of ours changed it
-    items: { path: string; from: string; last: string; changes: { before: string; after: string }[]; shared?: true }[];
+    // shared: it can't be told whether all of it is ours; unsure: a command (no known paths) changed it
+    items: { path: string; from: string; last: string; changes: { before: string; after: string }[]; shared?: true; unsure?: true }[];
     tasks: { n: number; status: Task["status"]; undoneFrom?: number }[];
 };
 
@@ -118,11 +118,14 @@ export function planUndo(tasks: Task[], steps: Map<number, StepLine[]>, from: { 
             // Steps without a snapshot have nothing to restore.
             if (s.n < first || !s.before || !s.after) continue;
             for (const f of s.files) {
+                // Already put back by an undo that left other files of the task alone
+                if (t.reverted?.some((r) => r.path === f.path && s.n >= r.from)) continue;
                 const item = items.get(f.path) ?? { path: f.path, from: s.before, last: s.after, changes: [] };
                 items.set(f.path, item);
                 item.last = s.after;
                 item.changes.push({ before: s.before, after: s.after });
                 if ((f as { shared?: boolean }).shared) item.shared = true;
+                if (s.kind !== "edit") item.unsure = true;
             }
         }
         // min: undoing from a step past an earlier undoneFrom must not bring undone steps back

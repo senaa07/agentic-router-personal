@@ -43,10 +43,12 @@ export async function undoMessage(
             const files = await holdSession(sessionId, () => previewUndo(sessionId, { n, step }));
             return { type: "undo-preview", payload: { sessionId, n, ...(step && { step }), files } };
         }
-        const { left, conflicts } = await timed("undo", () => holdSession(sessionId, () => undo(sessionId, { n, step }, data.overwrite)));
-        if (conflicts.length) {
-            client.send({ type: "error", payload: { message: `Not undone, because another chat or you changed them too, or that can't be ruled out: ${listPaths(conflicts, 30)}` } });
-        }
+        const { left, conflicts, unsure, nothing } = await timed("undo", () => holdSession(sessionId, () => undo(sessionId, { n, step }, data.overwrite)));
+        const kept = [
+            conflicts.length && `Not undone, because they were changed since by another chat or you, or that can't be ruled out: ${listPaths(conflicts, 30)}`,
+            unsure.length && `Left alone, because they changed while a command ran and may include your own edits: ${listPaths(unsure, 30)}`,
+        ].filter(Boolean);
+        if (kept.length) client.send({ type: "error", payload: { message: [...(nothing ? ["Nothing was undone."] : []), ...kept].join(" ") } });
         return await afterUndo(client, sessionId, left);
     } catch (e) {
         console.error(`${msg.type} failed: ${errorKind(e)}`);

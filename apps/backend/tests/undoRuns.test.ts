@@ -61,6 +61,7 @@ function send(sessionId: string, script: (ctx: Ctx) => Promise<unknown>, onAsk?:
     };
     return sendMessage({ send: answer, broadcast: answer, broadcastOthers() {} } as never, { sessionId, message: "go", mode } as never);
 }
+const unsure = async (session: string) => (await previewUndo(session, { n: 1 })).filter((f) => f.unsure).map((f) => f.path).sort();
 const actions = async (session: string) => Object.fromEntries((await previewUndo(session, { n: 1 })).map((f) => [f.path, f.action]));
 
 test("the user edits between two steps: undo leaves the user's line", async () => {
@@ -105,13 +106,13 @@ test("two chats run commands at once: neither undo removes a file without saying
     bDone.resolve();
     await a;
     // A's command ran over B's file; B started after A's file was there
-    expect(await actions(A)).toEqual({ "a.out": "conflict", "b.out": "conflict" });
-    expect(await actions(B)).toEqual({ "b.out": "conflict" });
-    expect((await undo(A, { n: 1 })).conflicts.sort()).toEqual(["a.out", "b.out"]);
+    expect(await unsure(A)).toEqual(["a.out", "b.out"]);
+    expect(await unsure(B)).toEqual(["b.out"]);
+    expect((await undo(A, { n: 1 })).unsure.sort()).toEqual(["a.out", "b.out"]);
     expect([await read("a.out"), await read("b.out")]).toEqual(["A", "B"]);
 });
 
-test("a command cut off by an error is still undoable", async () => {
+test("a command cut off by an error can still be undone", async () => {
     const A = await newChat();
     claudeAdapter.run = async (ctx) => {
         await ctx.checkTool({ id: "cut", name: "Bash", kind: "command", paths: [], detail: "x" }, ctx.signal);
@@ -121,7 +122,9 @@ test("a command cut off by an error is still undoable", async () => {
     const answer = (m: any) => m.type === "permission-request" && queueMicrotask(() => pendingApproval(m.payload.request.requestId)?.answer(true));
     await sendMessage({ send: answer, broadcast: answer, broadcastOthers() {} } as never, { sessionId: A, message: "go", mode: "acceptEdits" } as never);
     expect((await chat.tasksOf(A))[0]!.status).toBe("interrupted");
-    expect(await actions(A)).toEqual({ "half.txt": "restore" });
+    expect(await unsure(A)).toEqual(["half.txt"]);
+    await undo(A, { n: 1 }, ["half.txt"]);
+    expect(existsSync(join(project, "half.txt"))).toBe(false);
 });
 
 test("the answer to an undo names the files left in conflict", async () => {
@@ -199,15 +202,12 @@ test("Codex adds, deletes and moves are taken back from the patch", async () => 
     expect([existsSync(join(project, "new.txt")), existsSync(join(project, "to.txt")), await read("gone.txt"), await read("from.txt")]).toEqual([false, false, "gone\n", "moved\n"]);
 });
 
-test("Codex command alone: a plain undo, even when it wrote at once. A file the user changed well before it is a conflict", async () => {
-    await write("notes.txt", "n\n");
+test("Codex command: what it changed is left alone unless named", async () => {
     const A = await newChat();
-    await send(A, async (ctx) => {
-        await write("notes.txt", "user\n");
-        old("notes.txt");
-        await codexItem(ctx, shell(), () => write("early.txt", "x"), () => write("late.txt", "y"));
-    });
-    expect(await actions(A)).toEqual({ "early.txt": "restore", "late.txt": "restore", "notes.txt": "conflict" });
+    await send(A, (ctx) => codexItem(ctx, shell(), () => write("early.txt", "x"), () => write("late.txt", "y")));
+    expect(await unsure(A)).toEqual(["early.txt", "late.txt"]);
+    await undo(A, { n: 1 }, ["early.txt", "late.txt"]);
+    expect([existsSync(join(project, "early.txt")), existsSync(join(project, "late.txt"))]).toEqual([false, false]);
 });
 
 test("Codex with another chat at work: without a diff its patch is in doubt, with one it isn't", async () => {
@@ -225,4 +225,56 @@ test("Codex with another chat at work: without a diff its patch is in doubt, wit
     gate.resolve();
     await b;
     expect(await actions(A)).toEqual({ "a.txt": "restore", "b.txt": "conflict" });
+});
+
+test("the user's work during a command stays; a second undo finishes the job and redo gives it all back", async () => {
+    const { redo } = await import("../src/services/runs/undo");
+    const { MemoryModel } = await import("db/client");
+    await write("a.txt", lines());
+    await write("notes.txt", "n\n");
+    const A = await newChat();
+    await send(A, async (ctx) => {
+        await tool(ctx, "edit", "a.txt", () => write("a.txt", lines([2, "A"])));
+        await tool(ctx, "command", "make", async () => {
+            await write("out.txt", "built\n");
+            await write("notes.txt", "user\n"); // the user, meanwhile
+            await write("mine.txt", "mine\n");
+        });
+    });
+    const after = { "a.txt": lines([2, "A"]), "notes.txt": "user\n", "mine.txt": "mine\n", "out.txt": "built\n" };
+    const all = async () => Object.fromEntries(await Promise.all(Object.keys(after).map(async (p) => [p, existsSync(join(project, p)) ? await read(p) : null])));
+    await MemoryModel.create({ kind: "fact", scope: "session", scopeId: A, text: "it is built", saidBy: "agent", source: { sessionId: A, n: 1 } });
+    const memory = async () => (await MemoryModel.findOne({ scopeId: A }))!.status;
+
+    expect(await undo(A, { n: 1 })).toMatchObject({ unsure: ["mine.txt", "notes.txt", "out.txt"], conflicts: [] });
+    expect(await all()).toEqual({ ...after, "a.txt": lines() });
+    expect([(await chat.tasksOf(A))[0]!.status, await memory()]).toEqual(["done", "active"]); // not gone yet
+    await redo(A);
+    expect(await all()).toEqual(after);
+
+    await undo(A, { n: 1 });
+    await write("a.txt", lines([15, "later"])); // what was already put back isn't touched again
+    expect((await previewUndo(A, { n: 1 })).map((f) => f.path).sort()).toEqual(["mine.txt", "notes.txt", "out.txt"]);
+    await undo(A, { n: 1 }, ["out.txt"]);
+    expect([(await chat.tasksOf(A))[0]!.status, existsSync(join(project, "out.txt"))]).toEqual(["done", false]);
+    await undo(A, { n: 1 }, ["notes.txt", "mine.txt"]);
+    expect(await all()).toEqual({ "a.txt": lines([15, "later"]), "notes.txt": "n\n", "mine.txt": null, "out.txt": null });
+    expect([(await chat.tasksOf(A))[0]!.status, await memory()]).toEqual(["undone", "undone"]);
+    await redo(A);
+    expect(await all()).toEqual({ ...after, "a.txt": lines([2, "A"], [15, "later"]) });
+    expect([(await chat.tasksOf(A))[0]!.status, await memory()]).toEqual(["done", "active"]);
+});
+
+test("undoing from a later step leaves the task's memory", async () => {
+    const { MemoryModel } = await import("db/client");
+    const A = await newChat();
+    await send(A, async (ctx) => {
+        await tool(ctx, "edit", "one.txt", () => write("one.txt", "1"));
+        await tool(ctx, "edit", "two.txt", () => write("two.txt", "2"));
+    });
+    await MemoryModel.create({ kind: "fact", scope: "session", scopeId: A, text: "two files", saidBy: "agent", source: { sessionId: A, n: 1 } });
+    await undo(A, { n: 1, step: 2 });
+    expect([existsSync(join(project, "two.txt")), (await chat.tasksOf(A))[0]!.undoneFrom, (await MemoryModel.findOne({ scopeId: A }))!.status]).toEqual([false, 2, "active"]);
+    await undo(A, { n: 1 });
+    expect((await MemoryModel.findOne({ scopeId: A }))!.status).toBe("undone");
 });
