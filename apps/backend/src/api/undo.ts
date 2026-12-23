@@ -1,5 +1,6 @@
 import { ListStepsSchema, RedoSchema, TaskDiffSchema, UndoSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
 import { errorKind } from "../lib/errors";
+import { timed } from "../lib/metrics";
 import { invalid } from "../middleware/validate";
 import { holdSession } from "../middleware/hold";
 import { sessionState } from "../services/runs/tasks";
@@ -42,7 +43,7 @@ export async function undoMessage(
             const files = await holdSession(sessionId, () => previewUndo(sessionId, { n, step }));
             return { type: "undo-preview", payload: { sessionId, n, ...(step && { step }), files } };
         }
-        const { left, conflicts } = await holdSession(sessionId, () => undo(sessionId, { n, step }, data.overwrite));
+        const { left, conflicts } = await timed("undo", () => holdSession(sessionId, () => undo(sessionId, { n, step }, data.overwrite)));
         if (conflicts.length) {
             client.send({ type: "error", payload: { message: `Left these alone because another chat or you changed them too: ${listPaths(conflicts, 10)}` } });
         }
