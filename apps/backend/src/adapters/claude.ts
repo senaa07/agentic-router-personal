@@ -190,6 +190,7 @@ function toStep(
         kind: call.kind,
         file: call.file,
         ok: response.ok,
+        ...(call.kind === "edit" && { paths: call.paths }),
     };
     const str = (v: unknown) => (typeof v === "string" ? v : "");
     if (call.kind === "command") {

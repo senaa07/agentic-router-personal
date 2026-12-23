@@ -118,11 +118,37 @@ export async function snapshot(repo: Repo, extra: string[] = []): Promise<string
             if (!/does not have a commit checked out/.test(String(e))) throw e;
         }
     }
-    const tree = (await git(repo, ["write-tree"])).trim();
+    return commit(repo, (await git(repo, ["write-tree"])).trim());
+}
+
+// A file (or symlink) in a snapshot; null if the snapshot has none at that path
+export type Entry = { mode: string; sha: string } | null;
+export async function entryAt(repo: Repo, commit: string, path: string): Promise<Entry> {
+    const [mode, type, sha] = (await git(repo, ["ls-tree", "-z", commit, "--", path])).split(/[ \t\0]/);
+    return type === "blob" ? { mode: mode!, sha: sha! } : null;
+}
+export const sameEntry = (a: Entry, b: Entry) => a?.sha === b?.sha && a?.mode === b?.mode;
+
+// A commit like `base` with these paths replaced, built in its own index. It goes on the session's chain, so gc keeps it.
+export async function compose(repo: Repo, base: string, sets: { path: string; entry: Entry }[]): Promise<string> {
+    const own = { ...repo, index: `${repo.index}-compose` };
+    try {
+        await git(own, ["read-tree", base]);
+        // Removals first: a file may take the place of a folder, or the other way round
+        for (const { path, entry } of sets) if (!entry) await git(own, ["update-index", "--force-remove", "--", path]);
+        for (const { path, entry } of sets) if (entry) await git(own, ["update-index", "--add", "--replace", "--cacheinfo", `${entry.mode},${entry.sha},${path}`]);
+        return await commit(own, (await git(own, ["write-tree"])).trim());
+    } finally {
+        await rm(own.index, { force: true });
+        await rm(own.index + ".lock", { force: true });
+    }
+}
+
+async function commit(repo: Repo, tree: string): Promise<string> {
     const parent = (await git(repo, ["for-each-ref", "--format=%(objectname)", repo.ref])).trim();
-    const commit = (await git(repo, ["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", "snapshot"])).trim();
-    await git(repo, ["update-ref", repo.ref, commit]);
-    return commit;
+    const id = (await git(repo, ["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", "snapshot"])).trim();
+    await git(repo, ["update-ref", repo.ref, id]);
+    return id;
 }
 
 export async function diff(repo: Repo, from: string, to: string): Promise<FileChange[]> {
