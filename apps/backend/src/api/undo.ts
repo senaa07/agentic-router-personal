@@ -45,7 +45,7 @@ export async function undoMessage(
         }
         const { left, conflicts } = await timed("undo", () => holdSession(sessionId, () => undo(sessionId, { n, step }, data.overwrite)));
         if (conflicts.length) {
-            client.send({ type: "error", payload: { message: `Left these alone because another chat or you changed them too: ${listPaths(conflicts, 10)}` } });
+            client.send({ type: "error", payload: { message: `Not undone, because another chat or you changed them too, or that can't be ruled out: ${listPaths(conflicts, 30)}` } });
         }
         return await afterUndo(client, sessionId, left);
     } catch (e) {

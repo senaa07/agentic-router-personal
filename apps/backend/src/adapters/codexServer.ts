@@ -53,7 +53,7 @@ export function toSdkItem(item: Raw): ThreadItem | undefined {
         case "commandExecution":
             return { id, type: "command_execution", command: String(item.command), aggregated_output: item.aggregatedOutput ?? "", exit_code: item.exitCode ?? undefined, status: status(item.status) } as ThreadItem;
         case "fileChange":
-            return { id, type: "file_change", changes: (item.changes ?? []).map((c: Raw) => ({ path: c.path, kind: c.kind?.type })), status: item.status === "completed" ? "completed" : "failed" } as ThreadItem;
+            return { id, type: "file_change", changes: (item.changes ?? []).map((c: Raw) => ({ path: c.path, kind: c.kind?.type, diff: c.diff, movedTo: c.kind?.move_path ?? undefined })), status: item.status === "completed" ? "completed" : "failed" } as ThreadItem;
         case "mcpToolCall":
             return { id, type: "mcp_tool_call", server: item.server, tool: item.tool, arguments: item.arguments, status: status(item.status) } as ThreadItem;
         case "webSearch":
