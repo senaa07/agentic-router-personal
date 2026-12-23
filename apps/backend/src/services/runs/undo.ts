@@ -244,7 +244,7 @@ const asPatch = (t: StoredTask): TaskPatch => ({ n: t.n, status: t.status, undon
 
 // left: something we never recorded is in the way. conflicts: others changed the same lines. unsure: a command changed it,
 // and the user may have too. All of those stay as they are unless named in overwrite, and their tasks are not marked undone.
-export type Undone = { left: string[]; conflicts: string[]; unsure: string[]; nothing?: true };
+export type Undone = { left: string[]; conflicts: string[]; unsure: string[]; nothing?: true; lost?: string[] };
 
 // Order: work out every result, save the redo record as pending, restore files, then tasks, then the session.
 // A failure at any point leaves the record, which puts every file and task back, and undo can be retried: it works from
@@ -283,16 +283,15 @@ export async function undo(sessionId: string, from: { n: number; step?: number }
 
     // What a redo gives back for a file. For one an earlier partial undo changed, the record's "before" is from then:
     // if the file was edited since, that older change is applied again to the file as it is now, so a redo keeps the edit.
-    // Where that can't be done, the record starts over (and a redo only goes back over this undo).
-    let record = old;
+    // Where that can't be done, that file starts over: a redo only goes back over this undo for it, and the user is told.
+    const record = old;
     const again: { path: string; entry: Entry }[] = [];
-    for (const p of record && !attempt ? names.filter((p) => record!.paths.includes(p)) : []) {
-        const { entry, action } = await takeBack(repo, await entryAt(repo, now, p), [{ before: await entryAt(repo, record!.snapshot, p), after: await leftBy(repo, record!, p) }]);
-        if (action === "conflict") {
-            record = undefined;
-            break;
-        }
-        again.push({ path: p, entry });
+    const lost: string[] = [];
+    for (const p of record && !attempt ? names.filter((p) => record.paths.includes(p)) : []) {
+        const current = await entryAt(repo, now, p);
+        const { entry, action } = await takeBack(repo, current, [{ before: await entryAt(repo, record!.snapshot, p), after: await leftBy(repo, record!, p) }]);
+        if (action === "conflict") lost.push(p);
+        again.push({ path: p, entry: action === "conflict" ? current : entry });
     }
     const fresh = names.filter((p) => !record?.paths.includes(p));
     const pre = record ? await compose(repo, record.snapshot, [...(await Promise.all(fresh.map(async (p) => ({ path: p, entry: await entryAt(repo, now, p) })))), ...again]) : now;
@@ -340,7 +339,7 @@ export async function undo(sessionId: string, from: { n: number; step?: number }
     // Memory hears only of tasks that are gone completely
     const gone = patches.filter((p) => p.status === "undone").map((p) => p.n);
     if (gone.length) await tellMemory(onTasksUndone, sessionId, gone);
-    return { left, conflicts: named("conflict"), unsure: named("unsure") };
+    return { left, conflicts: named("conflict"), unsure: named("unsure"), ...(lost.length && { lost }) };
 }
 
 // The same the other way round: what the undo took out goes back in, and what was changed since stays.

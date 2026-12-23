@@ -1,6 +1,5 @@
 // What of the memory and of earlier tasks fits a prompt. Words only: no model, no vectors.
 import { ChatTaskModel, SessionModel, SummaryModel } from "db/client";
-import { UNDONE } from "./writer";
 
 // English, German and Spanish words that say nothing, and the ones every request to a coding agent has
 const STOP = new Set(`a an the and or but if so to of in on at by for with from as is are was were be been it its this that these those i me my we our you your he she they them there here
@@ -63,6 +62,8 @@ export function rank<T extends { text: string }>(prompt: string | Map<string, nu
         .sort((a, b) => b.score - a.score)
         .map((m) => m.item);
 }
+
+export const UNDONE = "(undone) ";
 
 const NEWEST = 5000; // task summaries of one project that are looked at
 const SHOWN = 8;
