@@ -310,8 +310,25 @@ for (const who of ["the user", "another chat"]) {
 test("an edit between two undos on the undone lines: redo only goes back over the second", async () => {
     const first = await partlyUndone();
     await write("a.txt", lines([2, "A1"], [10, "mine"]));
-    await undo(A, { n: first });
+    expect((await undo(A, { n: first })).lost).toEqual(["a.txt"]);
     expect(await read("a.txt")).toBe(lines([10, "mine"]));
     await redo(A);
     expect(await read("a.txt")).toBe(lines([2, "A1"], [10, "mine"]));
+});
+
+test("one file that can't be redone doesn't take the others' redo with it", async () => {
+    await write("a.txt", lines());
+    await write("c.txt", "c\n");
+    const first = await edited(A, { "a.txt": lines([2, "A1"]) });
+    const t = await start(A);
+    await t.edit("a.txt", lines([2, "A1"], [10, "A2"]));
+    await t.edit("c.txt", "A\n");
+    await t.command(() => write("out.txt", "built\n"));
+    await t.done();
+    await undo(A, { n: t.n });
+    await write("a.txt", lines([2, "A1"], [10, "mine"]));
+    expect((await undo(A, { n: first })).lost).toEqual(["a.txt"]);
+    expect(await redo(A)).toEqual({ left: [], conflicts: [] });
+    expect([await read("a.txt"), await read("c.txt")]).toEqual([lines([2, "A1"], [10, "mine"]), "A\n"]);
+    expect(await statuses(A)).toEqual(["done", "done"]);
 });
