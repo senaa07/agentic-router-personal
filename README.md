@@ -29,7 +29,7 @@ A developer who uses more than one coding agent on the same projects. For exampl
 
 - Plan with one provider, then let another do the work, in the same chat.
 - Carry on with another provider when one reaches its usage limit.
-- Work with a local model when the code should not leave the computer.
+- Work with a local model when the code should not be sent to a cloud model.
 - Try a change, read the diff, and undo it without touching your own Git history.
 
 ## Features
@@ -63,7 +63,7 @@ Press `?` in the app for the keyboard shortcuts.
 - [Node.js](https://nodejs.org) 24 or newer
 - Git (checkpoints and undo use it)
 - MongoDB, installed or in Docker
-- At least one provider: a [Claude Code login or Anthropic key](#claude-code), a [Codex login or OpenAI key](#codex), or [Ollama with a model](#local-models)
+- At least one provider: a [Claude Code login or Anthropic key](#claude-code), a [Codex login or OpenAI key](#codex), or [Ollama with a model](#open-models-ollama)
 
 It is developed on macOS. Claude Code's commands run in an OS sandbox, and a run fails if the computer has none.
 
@@ -129,9 +129,9 @@ It can do code review, plan mode, goals (`/goal`), skills and MCP servers. It ca
 
 Its text arrives message by message, not word by word.
 
-### Local models
+### Open models (Ollama)
 
-No account and no key. Claude Code's agent runs against Ollama on your computer, and your Anthropic login or key is not sent to it. See [Local models](#local-models-1) below for setup.
+No account and no key. Claude Code's agent runs against Ollama on your computer, and your Anthropic login or key is not sent to it. See [Local models](#local-models) for setup.
 
 With a model that supports tools it can read, edit, run commands and use MCP servers, in all three modes. A model without tools can only chat. Local models have no skills, no cost figure and no cost limit, and quality depends a lot on the model and your memory.
 
@@ -253,7 +253,6 @@ apps/
 packages/
   commons/    Zod schemas and message types shared by both
   db/         Mongoose models
-  ui/, eslint-config/, typescript-config/
 tests/        evals, scale tests, results
 docs/         commands, marketplace, design specs
 ```
@@ -276,6 +275,8 @@ bun tests/run.ts unit types   # only these parts
 cd apps/frontend && bun test  # page tests
 ```
 
+`bun tests/evals/retrieval.ts --hard` runs harder retrieval cases, counting what was sent but not wanted too.
+
 The full run writes a report to `tests/results/`. Claude and Codex are never called; stand-ins answer. The memory eval needs Ollama with `qwen3.5:9b`, and the retrieval eval needs `qwen3-embedding:0.6b`. See [tests/README.md](tests/README.md) for each part and [tests/GOAL.md](tests/GOAL.md) for every goal.
 
 ## Measured results
@@ -293,6 +294,8 @@ Measured on one computer with generated or hand-written data. They show that the
 | New tab with 5,000 chats, p95 | `tests/scale/many-chats.ts` | 17.5 ms, 67 KB | ≤ 1 s, ≤ 1 MB | 2026-12-23, 09e3b69 |
 | Streamed text to 50 tabs | `tests/scale/sockets.ts` | all delivered, p95 4 ms | ≤ 250 ms | same |
 | Undo with several chats on one project | `tests/evals/undo.ts` | other chats' work kept, preview matches, redo restores: 100% | 100% | same |
+
+The 1,000,000-message rows come from a run of that one script, which prints its report and saves no file. The others are in `tests/results/`.
 
 Search for a rare word takes a few milliseconds; the slow case is words that match nearly everything.
 
