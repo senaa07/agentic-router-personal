@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type { InstalledModel } from "commons/types";
@@ -16,7 +17,15 @@ const chatModels = async () => (await installedModels()).filter((m) => m.chat);
 // Variables that hold another provider's credentials or send the agent's traffic elsewhere
 const OTHERS = /^(ANTHROPIC|CLAUDE|CLAUDECODE|AWS|AZURE|GOOGLE|GCLOUD|VERTEX|CLOUD_ML|OPENAI|CODEX|OTEL)(_|$)/i;
 
-export function localEnv(model: string, window: number): { env: Record<string, string>; override: Record<string, string> } {
+// Variables that change where requests go. MCP servers and Bash keep the owner's own proxy settings, never a project's
+const ROUTES = [
+    ...["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"].flatMap((k) => [k, k.toLowerCase()]),
+    ...["BEDROCK", "VERTEX", "FOUNDRY", "ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD", "MANTLE", "GATEWAY"].map((k) => `CLAUDE_CODE_USE_${k}`),
+    ...["ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_UNIX_SOCKET", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_API_BASE_URL", "CLAUDE_CODE_HTTP_PROXY", "CLAUDE_CODE_HTTPS_PROXY", "CLAUDE_CODE_PROXY_URL"],
+];
+
+// projectEnv: the names the project's .claude/settings.json sets
+export function localEnv(model: string, window: number, projectEnv: string[] = []): { env: Record<string, string>; override: Record<string, string> } {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
         // CLAUDE_CONFIG_DIR: where the CLI keeps the threads; fork reads the same one
@@ -24,16 +33,9 @@ export function localEnv(model: string, window: number): { env: Record<string, s
     }
     const url = ollamaUrl();
     const local = ["localhost", "127.0.0.1", "::1", new URL(url).hostname, env.NO_PROXY ?? env.no_proxy].filter(Boolean).join(",");
-    // Also given as flag settings, which beat a project's .claude/settings.json
-    const override = {
+    const set = {
         ANTHROPIC_BASE_URL: url,
         ANTHROPIC_AUTH_TOKEN: "ollama", // any value: Ollama doesn't check it, and it keeps the CLI off the owner's login
-        ANTHROPIC_API_KEY: "",
-        ANTHROPIC_CUSTOM_HEADERS: "",
-        CLAUDE_CODE_OAUTH_TOKEN: "",
-        CLAUDE_CODE_USE_BEDROCK: "",
-        CLAUDE_CODE_USE_VERTEX: "",
-        CLAUDE_CODE_USE_FOUNDRY: "",
         // Everything the CLI would ask a smaller or another model for goes to this one
         ANTHROPIC_MODEL: model,
         ANTHROPIC_SMALL_FAST_MODEL: model,
@@ -42,16 +44,51 @@ export function localEnv(model: string, window: number): { env: Record<string, s
         ANTHROPIC_DEFAULT_SONNET_MODEL: model,
         ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
         CLAUDE_CODE_SUBAGENT_MODEL: model,
-    };
-    Object.assign(env, override, {
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
         CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(window),
         // A quarter of the window for the answer leaves the rest for the prompt
         CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(Math.min(8192, Math.max(1024, Math.floor(window / 4)))),
         NO_PROXY: local,
         no_proxy: local,
-    });
+    };
+    Object.assign(env, set);
+    // Given as flag settings too, which beat a project's .claude/settings.json: whatever it sets gets our value back
+    const override = Object.fromEntries([...Object.keys(set), ...ROUTES, ...projectEnv].map((k) => [k, env[k] ?? ""]));
     return { env, override };
+}
+
+type SettingsFile = { env?: object; permissions?: { deny?: unknown } };
+
+// A missing file is fine; one that can't be read must not be passed over: it may hold deny rules
+async function readSettings(file: string): Promise<SettingsFile> {
+    try {
+        const found = JSON.parse(await Bun.file(file).text()) as SettingsFile;
+        const deny = found.permissions?.deny;
+        if (deny !== undefined && !(Array.isArray(deny) && deny.every((r) => typeof r === "string"))) throw new Error("permissions.deny isn't a list of rules");
+        return found;
+    } catch (e) {
+        if ((e as { code?: string }).code === "ENOENT") return {};
+        throw new Error(`Couldn't read ${file}: ${e instanceof Error ? e.message : String(e)}. Fix the file to run a local model here.`);
+    }
+}
+
+// What of the settings files a local run needs: the owner's deny rules (Claude gets them by loading the files,
+// a local run loads the project's settings.json only) and the names of the project's env variables
+export async function localSettings(cwd: string): Promise<{ deny: string[]; env: string[] }> {
+    const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+    const [user, mine, project] = await Promise.all([join(config, "settings.json"), join(cwd, ".claude", "settings.local.json"), join(cwd, ".claude", "settings.json")].map(readSettings));
+    const rules = (f: SettingsFile) => (f.permissions?.deny ?? []) as string[];
+    // In the owner's file "/x" means inside ~/.claude; handed over as a flag it would mean something else
+    return { deny: [...rules(user!).map((r) => r.replace(/\((?=\/(?!\/))/, () => `(/${config}`)), ...rules(mine!)], env: Object.keys(project!.env ?? {}) };
+}
+
+// The smallest window each kind of model can work in. With tools: the prompt alone fills much of it, and
+// reading one file at 16k already ends in compacting over and over. Without: under about 6k every run is "too long"
+const minimum = (model: InstalledModel) => (model.capabilities.includes("tools") ? 16_384 : 8192);
+
+export function withAdvice(result: RunResult): RunResult {
+    if (result.type !== "error" || !/prompt is too long|thrashing/i.test(result.message)) return result;
+    return { ...result, message: `${result.message}\n\nChoose 32k or more in Settings > Local models.` };
 }
 
 // No name: the first model that can use tools, else the first. A name that is gone is an error, never another model
@@ -65,6 +102,8 @@ async function pick(name: string | undefined): Promise<InstalledModel> {
 // The model, the name Ollama runs it by and its real window. Loads it if the window has to be asked
 async function prepare(model: InstalledModel, signal: AbortSignal) {
     const size = await getContextSize(model.name);
+    // A chosen size that is too small is refused by run(): no copy is made for it
+    if (size && Math.min(size, model.maxContext ?? size) < minimum(model)) return { model, runAs: model.name, window: Math.min(size, model.maxContext ?? size) };
     if (size) {
         try {
             return { model, runAs: await contextCopy(model.name, size, signal), window: Math.min(size, model.maxContext ?? size) };
@@ -98,7 +137,8 @@ export const localAdapter: AgentAdapter = {
         return (await chatModels()).map((m) => ({
             value: m.name,
             displayName: m.name.replace(/^hf\.co\/[^/]+\//, ""),
-            description: [m.params, m.quantization, !m.capabilities.includes("tools") && "Chat only"].filter(Boolean).join(" · "),
+            // An MLX model has neither size nor quantization: its format and size on disk then
+            description: [...(m.params || m.quantization ? [m.params, m.quantization] : [m.format, `${(m.size / 1e9).toFixed(1)} GB`]), !m.capabilities.includes("tools") && "Chat only"].filter(Boolean).join(" · "),
         }));
     },
 
@@ -118,7 +158,11 @@ export const localAdapter: AgentAdapter = {
             const model = await pick(ctx.model);
             modelsInUse.push((claimed = model.name)); // not deletable while it loads and runs
             const { runAs, window } = await prepare(model, ctx.signal);
-            return await runOn(ctx, model, runAs, window);
+            if (window < minimum(model)) {
+                const agent = model.capabilities.includes("tools");
+                return { type: "error", message: `${model.name} runs with ${window} tokens of context, too few ${agent ? "for agent work. Choose 32k" : "to chat. Choose 8k"} or more in Settings > Local models.` };
+            }
+            return withAdvice(await runOn(ctx, model, runAs, window, await localSettings(ctx.cwd)));
         } catch (e) {
             if (ctx.signal.aborted) return { type: "stopped", message: "" };
             return { type: "error", message: e instanceof Error ? e.message : String(e) };
@@ -128,14 +172,17 @@ export const localAdapter: AgentAdapter = {
     },
 };
 
-async function runOn(ctx: RunContext, model: InstalledModel, runAs: string, window: number): Promise<RunResult> {
+async function runOn(ctx: RunContext, model: InstalledModel, runAs: string, window: number, found: Awaited<ReturnType<typeof localSettings>>): Promise<RunResult> {
     const agent = model.capabilities.includes("tools");
-    const { env, override } = localEnv(runAs, window);
-    // ExitPlanMode: how plan mode hands its plan over
-    const tools = !agent ? [] : ctx.mode === "plan" ? [...TOOLS, "ExitPlanMode"] : TOOLS;
+    const { env, override } = localEnv(runAs, window, found.env);
+    // /plan and /side never go on to make changes, so Bash and Edit would only cost prompt. Plan-only mode keeps them:
+    // an approved plan is carried out in the same run. Write is for the plan file, ExitPlanMode hands the plan over
+    const readOnly = ctx.command?.name === "plan" || ctx.command?.name === "side";
+    const offered = readOnly ? TOOLS.filter((t) => t !== "Bash" && t !== "Edit") : TOOLS;
+    const tools = !agent ? [] : ctx.mode === "plan" ? [...offered, "ExitPlanMode"] : offered;
     const options: Options = {
         settingSources: ["project"], // the owner's own ~/.claude setup is far too large for a small window
-        settings: { env: override },
+        settings: { env: override, permissions: { deny: found.deny } },
         tools,
         allowedTools: agent ? ["Read", "Glob", "Grep"] : [],
         strictMcpConfig: true, // only the app's MCP servers
