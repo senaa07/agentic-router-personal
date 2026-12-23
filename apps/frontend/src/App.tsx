@@ -529,7 +529,7 @@ export function App() {
                         <ProfileMenu from={settingsFrom} onClosed={() => setSettingsFrom(null)} />
                     </aside>
                     <main className="flex min-w-0 flex-1 flex-col">
-                        <header className="flex items-center justify-end gap-1 border-b p-2">
+                        <header className="flex flex-wrap items-center justify-end gap-1 border-b p-2">
                             {activeSession && (
                                 <ProviderPicker
                                     session={activeSession}
