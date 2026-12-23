@@ -414,12 +414,45 @@ export const claudeAdapter: AgentAdapter = {
     run: (ctx) => runClaude(ctx, { env: claudeEnv }),
 };
 
+type Speed = Pick<Usage, "tokensPerSecond" | "firstTokenMs">;
+
+// The model's speed, from the stream's events. The rate is each request's output tokens over the time from its
+// first to its last token, summed; thinking counts as tokens. A tiny output says nothing, so it gets no rate
+export function speedMeter(now = () => performance.now()) {
+    let sent: number | undefined; // the first request
+    let first: number | undefined; // the first token of the run
+    let from: number | undefined; // this request's first token
+    let to = 0;
+    let tokens = 0;
+    let ms = 0;
+    return {
+        start: () => void (sent ??= now()),
+        event(e: { type: string; usage?: { output_tokens?: number | null } }) {
+            if (e.type === "message_start") from = undefined;
+            else if (e.type === "content_block_delta") {
+                to = now();
+                from ??= to;
+                first ??= to;
+            } else if (e.type === "message_delta" && from !== undefined && to > from) {
+                tokens += e.usage?.output_tokens ?? 0;
+                ms += to - from;
+                from = undefined;
+            }
+        },
+        result: (): Speed => ({
+            ...(tokens >= 16 && ms >= 100 && { tokensPerSecond: Math.round((tokens / ms) * 10_000) / 10 }),
+            ...(sent !== undefined && first !== undefined && { firstTokenMs: Math.round(first - sent) }),
+        }),
+    };
+}
+
 // What differs when Claude's agent runs on another model server (local.ts)
 export type Backend = {
     denyRead?: string[]; // more that commands may not read
     env(): Promise<Options["env"]>;
     options?: Options; // on top of Claude's
-    usage?(usage: Usage): Usage; // corrects what the CLI assumed about the model
+    timed?: boolean; // measure the model's speed
+    usage?(usage: Usage, speed: Speed): Usage; // corrects what the CLI assumed about the model
 };
 
 export async function runClaude(ctx: RunContext, backend: Backend): Promise<RunResult> {
@@ -670,10 +703,13 @@ async function runQuery(ctx: RunContext, found: { proof?: string }, backend: Bac
         // An abort during the awaits above never fires the listener
         if (ctx.signal.aborted) onStop();
         const stopped: RunResult = { type: "stopped", message: "" };
+        const meter = backend.timed ? speedMeter() : undefined;
 
         try {
             for await (const event of q) {
+                if (event.type === "stream_event" && !event.parent_tool_use_id) meter?.event(event.event);
                 if (event.type === "system" && event.subtype === "init") {
+                    meter?.start(); // the CLI is up: the first request goes out now
                     if (!ctx.resume) ctx.onSession(event.session_id);
                     if (side && event.session_id !== ctx.resume) found.proof = "forked thread";
                     if (ctx.command?.route === "mode" && event.permissionMode === "plan") found.proof = "permissionMode plan";
@@ -731,7 +767,7 @@ async function runQuery(ctx: RunContext, found: { proof?: string }, backend: Bac
                     // command with an empty result of its own. The reply comes after it
                     if (event.origin?.kind === "task-notification") continue;
                     const counted = toUsage(event, lastCall, ctx.costBefore);
-                    const usage = backend.usage?.(counted) ?? counted;
+                    const usage = backend.usage?.(counted, meter?.result() ?? {}) ?? counted;
                     const totalCostUsd = event.total_cost_usd;
                     if (ctx.signal.aborted) return { ...stopped, usage, totalCostUsd };
                     // A built-in that Claude Code answers itself makes no model call and fires no hook; its answer is the sign that it ran
