@@ -1,5 +1,5 @@
 import { test, expect, beforeAll, afterAll, beforeEach } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import mongoose from "mongoose";
 
@@ -9,6 +9,8 @@ const { SessionModel, WorkspaceModel } = await import("db/client");
 const chat = await import("../src/services/chat/store");
 const { sendMessage } = await import("../src/services/runs/sendMessage");
 const { claudeAdapter } = await import("../src/adapters/claude");
+const { stepOf, toolStart } = await import("../src/adapters/codex");
+const { toSdkItem } = await import("../src/adapters/codexServer");
 const { pendingApproval } = await import("../src/services/runs/approvals");
 const { previewUndo, undo } = await import("../src/services/runs/undo");
 type Ctx = Parameters<typeof claudeAdapter.run>[0];
@@ -109,21 +111,6 @@ test("two chats run commands at once: neither undo removes a file without saying
     expect([await read("a.out"), await read("b.out")]).toEqual(["A", "B"]);
 });
 
-test("a tool already writing when it is first seen (Codex) leaves a conflict; one not yet writing is exact", async () => {
-    await write("a.txt", "a\n");
-    const A = await newChat();
-    await send(A, async (ctx) => {
-        const step = (id: string) => ctx.onStep({ id, name: "Shell", kind: "command", ok: true });
-        await write("early.txt", "x"); // before the start is noticed
-        await ctx.onToolStart!("one");
-        await write("late.txt", "y");
-        await step("one");
-        await write("unseen.txt", "z");
-        await step("never started");
-    });
-    expect(await actions(A)).toEqual({ "early.txt": "conflict", "late.txt": "restore", "unseen.txt": "conflict" });
-});
-
 test("a command cut off by an error is still undoable", async () => {
     const A = await newChat();
     claudeAdapter.run = async (ctx) => {
@@ -147,4 +134,95 @@ test("the answer to an undo names the files left in conflict", async () => {
     const reply = await undoMessage({ send: (m: unknown) => sent.push(m), broadcast() {}, broadcastOthers() {} } as never, { type: "undo", payload: { sessionId: A, n: 1 } });
     expect(reply.type).toBe("session-updated");
     expect(sent).toEqual([{ type: "error", payload: { message: expect.stringContaining("a.txt") } }]);
+});
+
+// Codex's items as its app server sends them (`codex exec` sends the same without `diff`)
+const fileChange = (cwd: string, ...changes: [string, "add" | "delete" | "update", string?, string?][]) => ({
+    id: crypto.randomUUID(),
+    type: "fileChange",
+    status: "completed",
+    changes: changes.map(([path, type, diff, movedTo]) => ({ path: join(cwd, path), kind: { type, ...(type === "update" && { move_path: movedTo ? join(cwd, movedTo) : null }) }, ...(diff !== undefined && { diff }) })),
+});
+const shell = () => ({ id: crypto.randomUUID(), type: "commandExecution", command: "make", status: "completed", aggregatedOutput: "", exitCode: 0 });
+const HUNK = "@@ -2,3 +2,3 @@\n line 1\n-line 2\n+A\n line 3\n";
+// An item the way the adapter handles it; writes: what Codex does before the app hears of the start
+async function codexItem(ctx: Ctx, raw: object, writes: () => unknown = () => {}, later: () => unknown = () => {}) {
+    const item = toSdkItem(raw as never)!;
+    await writes();
+    await ctx.onToolStart!(item.id, toolStart(item)!.paths);
+    await later();
+    await ctx.onStep(stepOf(item)!);
+}
+const old = (path: string) => utimesSync(join(project, path), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+
+test("Codex, one chat, patch written before its start is heard: a plain undo, with or without the diff", async () => {
+    await write("a.txt", lines());
+    await write("b.txt", "b\n");
+    const A = await newChat();
+    await send(A, async (ctx) => {
+        await codexItem(ctx, fileChange(ctx.cwd, ["a.txt", "update", HUNK]), () => write("a.txt", lines([2, "A"])));
+        await codexItem(ctx, fileChange(ctx.cwd, ["b.txt", "update"]), () => write("b.txt", "B\n"));
+    });
+    expect(await actions(A)).toEqual({ "a.txt": "restore", "b.txt": "restore" });
+    await undo(A, { n: 1 });
+    expect([await read("a.txt"), await read("b.txt")]).toEqual([lines(), "b\n"]);
+});
+
+test("Codex, the user edited the file before the patch: only the patch goes", async () => {
+    await write("a.txt", lines());
+    await write("b.txt", lines());
+    const A = await newChat();
+    await send(A, async (ctx) => {
+        // a.txt: patched before the start is heard, told apart by the diff. b.txt: no diff, patched after it
+        await codexItem(ctx, fileChange(ctx.cwd, ["a.txt", "update", HUNK]), () => write("a.txt", lines([2, "A"], [10, "user"])));
+        await write("b.txt", lines([10, "user"]));
+        old("b.txt");
+        await codexItem(ctx, fileChange(ctx.cwd, ["b.txt", "update"]), undefined, () => write("b.txt", lines([2, "A"], [10, "user"])));
+    });
+    await undo(A, { n: 1 });
+    expect([await read("a.txt"), await read("b.txt")]).toEqual([lines([10, "user"]), lines([10, "user"])]);
+});
+
+test("Codex adds, deletes and moves are taken back from the patch", async () => {
+    await write("gone.txt", "gone\n");
+    await write("from.txt", "moved\n");
+    const A = await newChat();
+    await send(A, (ctx) =>
+        codexItem(ctx, fileChange(ctx.cwd, ["new.txt", "add", "new\n"], ["gone.txt", "delete", "gone\n"], ["from.txt", "update", "", "to.txt"]), async () => {
+            await write("new.txt", "new\n");
+            await write("to.txt", "moved\n");
+            rmSync(join(project, "gone.txt"));
+            rmSync(join(project, "from.txt"));
+        }),
+    );
+    await undo(A, { n: 1 });
+    expect([existsSync(join(project, "new.txt")), existsSync(join(project, "to.txt")), await read("gone.txt"), await read("from.txt")]).toEqual([false, false, "gone\n", "moved\n"]);
+});
+
+test("Codex command alone: a plain undo, even when it wrote at once. A file the user changed well before it is a conflict", async () => {
+    await write("notes.txt", "n\n");
+    const A = await newChat();
+    await send(A, async (ctx) => {
+        await write("notes.txt", "user\n");
+        old("notes.txt");
+        await codexItem(ctx, shell(), () => write("early.txt", "x"), () => write("late.txt", "y"));
+    });
+    expect(await actions(A)).toEqual({ "early.txt": "restore", "late.txt": "restore", "notes.txt": "conflict" });
+});
+
+test("Codex with another chat at work: without a diff its patch is in doubt, with one it isn't", async () => {
+    await write("a.txt", lines());
+    await write("b.txt", "b\n");
+    const [A, B] = [await newChat(), await newChat()];
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const b = send(B, async () => (started.resolve(), await gate.promise));
+    await started.promise;
+    await send(A, async (ctx) => {
+        await codexItem(ctx, fileChange(ctx.cwd, ["a.txt", "update", HUNK]), () => write("a.txt", lines([2, "A"])));
+        await codexItem(ctx, fileChange(ctx.cwd, ["b.txt", "update"]), () => write("b.txt", "B\n"));
+    });
+    gate.resolve();
+    await b;
+    expect(await actions(A)).toEqual({ "a.txt": "restore", "b.txt": "conflict" });
 });

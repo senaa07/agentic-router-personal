@@ -24,7 +24,7 @@ export type TaskRun = {
     n: number;
     dirs: Dirs;
     onStep(step: Step): Promise<void>;
-    onToolStart(id: string, late?: boolean): Promise<void>; // before a tool that can change files; see recorder
+    onToolStart(id: string, late?: boolean, paths?: string[]): Promise<void>; // before a tool that can change files; see recorder
     onTodos(todos: Todo[]): void;
     changed(): Promise<string[]>; // files that differ now from before the task started
     finish(result: RunResult, lastMessage: string): Promise<void>;
@@ -96,11 +96,11 @@ export async function startTask(opts: {
 
     // onlyIfChanged: the step is recorded only if it changed files (the unfinished step of an interrupted task)
     async function doStep(step: Step, onlyIfChanged = false) {
-        const { paths, id, ...logged } = step;
+        const { paths, id, ungated, ...logged } = step;
         const line = { ...logged, n: stepN + 1, at: new Date().toISOString(), files: [] as { path: string; added: number; removed: number }[] } as Parameters<typeof appendStep>[2];
         if (SNAPSHOT_KINDS.has(step.kind)) {
             try {
-                Object.assign(line, await changes.step(id, step.kind === "edit" ? paths : undefined));
+                Object.assign(line, await changes.step(id, step.kind === "edit" ? paths : undefined, ungated));
             } catch (e) {
                 warnOnce(e);
                 if (onlyIfChanged) return;
@@ -130,8 +130,8 @@ export async function startTask(opts: {
             chain = turn;
             return turn as Promise<void>;
         },
-        onToolStart(id, late) {
-            const turn = chain.then(() => changes.before(id, late)).catch((e) => warnOnce(e));
+        onToolStart(id, late, paths) {
+            const turn = chain.then(() => changes.before(id, late, paths)).catch((e) => warnOnce(e));
             chain = turn;
             return turn as Promise<void>;
         },

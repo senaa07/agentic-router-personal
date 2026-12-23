@@ -1,9 +1,11 @@
 // What a step changed, when several chats work in one project at once.
 // ponytail: in-memory, so it only works with a single backend process
+import { lstat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { FileChange } from "commons/types";
 import { realPath } from "../../adapters/index";
 import { compose, diff, entryAt, snapshot, type Repo } from "./history";
+import { unpatch, type Patch } from "./patch";
 
 type Edit = { at: number; chat: string; path: string; after: string };
 type Project = { running: Set<object>; ended: { at: number; chat: string }[]; edits: Edit[] };
@@ -17,6 +19,16 @@ export type StepChange = { before: string; after: string; files: (FileChange & {
 const inTree = async (repo: Repo, path: string) => {
     const full = resolve(repo.workTree, path);
     return relative(repo.workTree, join(await realPath(dirname(full)), basename(full)));
+};
+
+// How long a tool may have been writing before its start is heard of
+const HEARD_WITHIN = 1000;
+// When a path last changed; a deleted one: when its folder did
+const changedAt = async (repo: Repo, path: string): Promise<number> => {
+    for (let at = path; ; at = dirname(at)) {
+        const st = await lstat(join(repo.workTree, at)).catch(() => null);
+        if (st || at === ".") return st?.mtimeMs ?? Date.now();
+    }
 };
 
 // One per run, made right after its base snapshot. end() when the run is over.
@@ -33,17 +45,30 @@ export function recorder(repo: Repo, chat: string, base: string) {
     return {
         busy: () => running.size > 0,
         // Right before a tool that can change files. With none of ours at work, whatever differs now was done by the
-        // user or another chat, so the next step starts from here. late: the tool may already be writing.
-        async before(id: string, late = false): Promise<void> {
+        // user or another chat, so the next step starts from here.
+        // late: the tool may already be writing. What differs and was written just now is taken for the tool's; what was
+        // written before that isn't: left out if the tool is about to patch that very file, else unsure.
+        async before(id: string, late = false, named?: string[]): Promise<void> {
             const mark = ++clock;
+            const heard = Date.now();
             const now = await snapshot(repo);
-            if (late || running.size) for (const f of await diff(repo, prev, now)) unsure.add(f.path);
-            else [prev, since] = [now, mark];
+            const differs = late || running.size ? (await diff(repo, prev, now)).map((f) => f.path) : [];
+            if (running.size) for (const path of differs) unsure.add(path);
+            else if (!late) [prev, since] = [now, mark];
+            else {
+                const paths = new Set(await Promise.all((named ?? []).map((p) => inTree(repo, p))));
+                const theirs = [];
+                for (const path of differs) if ((await changedAt(repo, path)) < heard - HEARD_WITHIN) theirs.push(path);
+                const absorbed = theirs.filter((path) => paths.has(path));
+                if (absorbed.length) prev = await compose(repo, prev, await Promise.all(absorbed.map(async (path) => ({ path, entry: await entryAt(repo, now, path) }))));
+                for (const path of theirs) if (!paths.has(path)) unsure.add(path);
+            }
             running.add(id);
         },
         // paths: what an edit tool wrote (as the agent named them, inside the work tree). Without them, everything that differs.
         // known: false if nobody looked before the tool ran, so any of it may be someone else's.
-        async step(id: string | undefined, named?: string[]): Promise<StepChange> {
+        // ungated: an agent nobody could hold before the tool; patches: what it says its edit did, where it says so
+        async step(id: string | undefined, named?: string[], ungated?: { patches?: Patch[] }): Promise<StepChange> {
             const known = (id !== undefined && running.delete(id)) || (id === undefined && running.size > 0);
             const paths = named?.length ? await Promise.all(named.map((p) => inTree(repo, p))) : undefined;
             const mark = ++clock;
@@ -58,8 +83,28 @@ export function recorder(repo: Repo, chat: string, base: string) {
                     const sets = await Promise.all([...theirs].map(async ([path, commit]) => ({ path, entry: await entryAt(repo, commit, path) })));
                     before = await compose(repo, prev, sets);
                 }
+                const doubt = new Set(paths.filter((p) => (ungated ? false : !known || unsure.has(p))));
+                if (ungated) {
+                    const active = [...project.running].some((r) => (r as typeof run).chat !== chat) || project.ended.some((r) => r.chat !== chat && r.at > since);
+                    const sets = [];
+                    for (const patch of ungated.patches ?? []) {
+                        const path = await inTree(repo, patch.path);
+                        const moved = patch.movedTo ? await inTree(repo, patch.movedTo) : undefined;
+                        const start = await unpatch(repo, await entryAt(repo, after, moved ?? path), patch);
+                        if (!start) doubt.add(path).add(moved ?? path);
+                        else {
+                            sets.push({ path, entry: start.before });
+                            if (moved) sets.push({ path: moved, entry: null });
+                        }
+                    }
+                    // Without the patch there is only who else was around
+                    const told = new Set(sets.map((s) => s.path));
+                    if (active) for (const path of paths) if (!told.has(path)) doubt.add(path);
+                    if (sets.length) before = await compose(repo, before, sets);
+                }
                 files = (await diff(repo, before, after)).filter((f) => paths.includes(f.path));
-                files = files.map((f) => (!known || unsure.has(f.path) ? { ...f, shared: true as const } : f));
+                files = files.map((f) => (doubt.has(f.path) ? { ...f, shared: true as const } : f));
+                for (const path of paths) unsure.delete(path);
                 project.edits.push(...paths.map((path) => ({ at: ++clock, chat, path, after })));
             } else {
                 const taken = new Set(others.map((e) => e.path));

@@ -1,3 +1,4 @@
+import type { Patch } from "../services/history/patch"; // type only
 import type {
     AgentId,
     Effort,
@@ -20,7 +21,7 @@ export type EditMode = "default" | "acceptEdits" | "plan";
 export type Step = Pick<
     StepLine,
     "name" | "kind" | "file" | "command" | "ok" | "exitCode" | "output"
-> & { id?: string; paths?: string[] }; // id: the tool call's, as given to checkTool or onToolStart. paths, for an edit: the files it wrote, so another chat's changes aren't taken for its own
+> & { id?: string; paths?: string[]; ungated?: { patches?: Patch[] } }; // ungated: Codex, which asks nobody before a tool. id: the tool call's, as given to checkTool or onToolStart. paths, for an edit: the files it wrote, so another chat's changes aren't taken for its own
 
 // An MCP server or plugin enabled for a session (agent-neutral; from the DB)
 export type RunIntegration = {
@@ -79,7 +80,7 @@ export type RunContext = {
     // Every tool call that finished (not denied ones: they never ran). Never throws
     onStep(step: Step): Promise<void>;
     // For an agent that can't be gated by checkTool: a tool that can change files has started, and may be writing already
-    onToolStart?(id: string): Promise<void>;
+    onToolStart?(id: string, paths?: string[]): Promise<void>;
     onTodos(todos: Todo[]): void; // the full current list
 };
 

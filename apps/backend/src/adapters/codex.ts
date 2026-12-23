@@ -17,7 +17,8 @@ import { isInside, realPath } from "./policy";
 import { carriesContext, killTree, runServer, withContext } from "./codexServer";
 import { replyText } from "./reply";
 import { errorKind } from "../lib/errors";
-import type { AgentAdapter, RunContext, RunIntegration, RunResult } from "./types";
+import type { Patch } from "../services/history/patch"; // type only
+import type { AgentAdapter, RunContext, RunIntegration, RunResult, Step } from "./types";
 
 // OpenAI Codex, via @openai/codex-sdk (which drives the bundled `codex exec` CLI).
 //
@@ -32,6 +33,26 @@ import type { AgentAdapter, RunContext, RunIntegration, RunResult } from "./type
 //  - MCP tools also run without asking, so only integrations marked trusted are passed.
 //  - Text arrives per message (item.updated/completed), not token by token.
 //  - Usage has tokens but no cost; no turn/budget limits in the SDK.
+
+// A moved file is two paths
+const changedPaths = (changes: { path: string }[]) => (changes as { path: string; movedTo?: string }[]).flatMap((c) => (c.movedTo ? [c.path, c.movedTo] : [c.path]));
+
+// Codex asks nobody before a tool, so its item.started is the closest there is: it may be writing by then
+export function toolStart(item: ThreadItem): { paths?: string[] } | undefined {
+    if (item.type === "file_change") return { paths: changedPaths(item.changes) };
+    if (item.type === "command_execution" || item.type === "mcp_tool_call") return {};
+}
+
+// A finished item that can have changed files, as the step log records it
+export function stepOf(item: ThreadItem): Step | undefined {
+    const id = item.id;
+    if (item.type === "command_execution") return { id, ungated: {}, name: "Shell", kind: "command", command: item.command, ok: item.exit_code === 0, exitCode: item.exit_code, output: item.aggregated_output };
+    if (item.type === "mcp_tool_call") return { id, ungated: {}, name: `mcp__${item.server}__${item.tool}`, kind: "mcp", ok: item.status === "completed" };
+    if (item.type !== "file_change") return;
+    // The app server sends each file's diff; `codex exec` (the SDK) sends only paths and kinds
+    const patches = (item.changes as Partial<Patch>[]).filter((c): c is Patch => typeof c.diff === "string");
+    return { id, ungated: { patches }, name: "Edit", kind: "edit", file: item.changes.map((c) => c.path).join(", "), paths: changedPaths(item.changes), ok: item.status === "completed" };
+}
 
 // ---- The bundled CLI (for models / skills / login status; runs use the SDK) -----------
 
@@ -532,8 +553,8 @@ export const codexAdapter: AgentAdapter = {
             item: ThreadItem,
             phase: "started" | "updated" | "completed",
         ) => {
-            // Codex asks nobody before a tool, so this is the closest there is: it may be writing by now
-            if (phase === "started" && (item.type === "command_execution" || item.type === "file_change" || item.type === "mcp_tool_call")) await ctx.onToolStart?.(item.id);
+            const starts = phase === "started" ? toolStart(item) : undefined;
+            if (starts) await ctx.onToolStart?.(item.id, starts.paths);
             switch (item.type) {
                 case "agent_message": {
                     const already = sentLength.get(item.id);
@@ -553,15 +574,7 @@ export const codexAdapter: AgentAdapter = {
                         reply.tool(item.command);
                     }
                     if (phase === "completed")
-                        await ctx.onStep({
-                            id: item.id,
-                            name: "Shell",
-                            kind: "command",
-                            command: item.command,
-                            ok: item.exit_code === 0,
-                            exitCode: item.exit_code,
-                            output: item.aggregated_output,
-                        });
+                        await ctx.onStep(stepOf(item)!);
                     break;
                 case "file_change":
                     // Codex sends it on item.started and again on item.completed: report once
@@ -590,14 +603,7 @@ export const codexAdapter: AgentAdapter = {
                                 failure = `Codex changed a file outside the workspace (${real}); the run was stopped.`;
                         }
                     if (phase === "completed")
-                        await ctx.onStep({
-                            id: item.id,
-                            name: "Edit",
-                            kind: "edit",
-                            file: item.changes.map((c) => c.path).join(", "),
-                            paths: item.changes.map((c) => c.path),
-                            ok: item.status === "completed",
-                        });
+                        await ctx.onStep(stepOf(item)!);
                     break;
                 case "mcp_tool_call":
                     if (phase === "started") reply.tool();
@@ -606,12 +612,7 @@ export const codexAdapter: AgentAdapter = {
                             name: `mcp__${item.server}__${item.tool}`,
                         });
                     if (phase === "completed")
-                        await ctx.onStep({
-                            id: item.id,
-                            name: `mcp__${item.server}__${item.tool}`,
-                            kind: "mcp",
-                            ok: item.status === "completed",
-                        });
+                        await ctx.onStep(stepOf(item)!);
                     break;
                 case "web_search":
                     if (phase === "started") reply.tool();

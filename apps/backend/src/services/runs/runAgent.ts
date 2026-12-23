@@ -113,7 +113,7 @@ export async function runAgent(
                 if (call.id && decision.decision !== "deny" && call.kind !== "read" && call.kind !== "plan") await run.onToolStart(call.id);
                 return decision;
             },
-            onToolStart: (id) => run.onToolStart(id, true),
+            onToolStart: (id, paths) => run.onToolStart(id, true, paths),
             onStep: run.onStep,
             onTodos: run.onTodos,
         });
