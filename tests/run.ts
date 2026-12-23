@@ -59,13 +59,37 @@ if (unknown.length) {
     console.error(`Unknown part: ${unknown.join(", ")}. Parts: ${Object.keys(PARTS).join(", ")}`);
     process.exit(2);
 }
+// The test database is a container others can restart or replace. A part that ran over that proves nothing either way
+const db = await import("../packages/db/index");
+// When the server started, or null if it isn't there
+async function serverStarted(): Promise<number | null> {
+    const c = db.SessionModel.base.createConnection("mongodb://127.0.0.1:27098/admin", { serverSelectionTimeoutMS: 3000 });
+    try {
+        await c.asPromise();
+        const s = await c.db!.command({ serverStatus: 1 });
+        return new Date(s.localTime).getTime() - s.uptimeMillis;
+    } catch {
+        return null; // not reachable: the part is reported as not run
+    } finally {
+        await c.close();
+    }
+}
+const NEEDS_DATABASE = ["unit", "handoff", "undo", "long-chat", "many-chats", "sockets"];
+
 const names = asked.length ? asked : Object.keys(PARTS);
 const reports: { name: string; status: string; text: string }[] = [];
 // One after the other: the timings would disturb each other, and the model takes one request at a time
 for (const name of names) {
     process.stderr.write(`running ${name}...\n`);
     const started = Date.now();
-    const { code, text } = await PARTS[name]!();
+    const needs = NEEDS_DATABASE.includes(name);
+    const before = needs ? await serverStarted() : 0;
+    let { code, text } = await PARTS[name]!();
+    const after = needs ? await serverStarted() : 0;
+    if (before === null || after === null || Math.abs(after - before) > 5000) {
+        code = SKIPPED;
+        text = `## ${name}\n\nNOT RUN: the test database on 127.0.0.1:27098 ${before === null ? "wasn't there" : after === null ? "went away during this part" : "was restarted or replaced during this part"}. Run it again.`;
+    }
     const status = code === 0 ? "passed" : code === SKIPPED ? "not (fully) run" : "FAILED";
     reports.push({ name, status: `${status} (${Math.round((Date.now() - started) / 1000)} s)`, text });
 }

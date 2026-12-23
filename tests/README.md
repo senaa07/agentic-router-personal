@@ -4,6 +4,8 @@
 
 - MongoDB for tests on `127.0.0.1:27098` (not the app's own database):
   `docker run -d --name agentic-test-mongo -p 127.0.0.1:27098:27017 mongo:7`, if nothing listens there yet.
+  If the database goes away or is replaced during a part, `run.ts` reports that part as not run.
+  `--full` is refused with less than 5 GB of free disk.
   Each script makes its own database (`ar-evals-<name>-<pid>`) and drops it.
 - For the memory eval: Ollama running, with `qwen3.5:9b` installed. Nothing is downloaded and no paid model is called.
 - Claude and Codex are never called: stand-ins answer in their place.

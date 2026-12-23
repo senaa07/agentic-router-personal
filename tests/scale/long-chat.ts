@@ -1,5 +1,6 @@
 // Does anything depend on the length of a chat? One chat with 100,000 messages (--full: 1,000,000) beside one with 100.
 // Own database, under 500 MB. bun tests/scale/long-chat.ts [--full]
+import { statfs } from "node:fs/promises";
 import { db, mongoose, newChat, newProject, onTestDatabase } from "../app";
 import { atLeast, atMost, finish, info, quantile, skip, type Row } from "../lib";
 import * as chat from "../../apps/backend/src/services/chat/store";
@@ -7,6 +8,10 @@ import * as chat from "../../apps/backend/src/services/chat/store";
 const full = process.argv.includes("--full");
 const SIZE = full ? 1_000_000 : 100_000;
 const TITLE = `One chat with ${SIZE.toLocaleString("en")} messages`;
+// The full run writes gigabytes while it fills (journal, indexes): not on a nearly full disk
+const disk = await statfs(import.meta.dir);
+const freeGB = (disk.bavail * disk.bsize) / 1e9;
+if (full && freeGB < 5) skip(TITLE, `--full needs at least 5 GB of free disk, and ${freeGB.toFixed(1)} GB is free. Free some space, or run without --full.`);
 const text = (i: number) => (i % 2 ? `answer ${i}: the change is in place and the tests pass. ` : `prompt ${i}: please look at module${i % 997} and tidy it up `) + "x".repeat(60);
 
 // Straight into the collections: what is measured is reading and adding to a long chat, not how it got long
