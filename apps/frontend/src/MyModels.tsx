@@ -182,7 +182,7 @@ function Row({ model: m, onSettings, onDelete }: { model: InstalledModel; onSett
                     <ChatOnly model={m} />
                 </div>
                 <div className="text-xs text-muted-foreground">{clean(publisher(m), 100)}</div>
-                {error && !loaded && <p className="text-xs break-words text-destructive">{clean(error, 500)}</p>}
+                {error && <p className="text-xs break-words text-destructive">{clean(error, 500)}</p>}
             </td>
             <td className="px-2 py-1.5 max-md:hidden">{m.quantization && <Tag className="font-mono">{clean(m.quantization, 40)}</Tag>}</td>
             <td className="px-2 py-1.5 font-mono text-xs whitespace-nowrap">{fmtBytes(m.size)}</td>

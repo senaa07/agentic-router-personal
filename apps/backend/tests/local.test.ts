@@ -314,6 +314,17 @@ test("eject takes the model and its copies out of memory, but not while a run us
     const after = await request("eject-model", { name: "qwen:9b" });
     expect(generated).toEqual([{ model: copy, keep_alive: 0 }]);
     expect(stateOf(after).installed[0]!.unloadsAt).toBeUndefined();
+    // Deleting takes it out of memory first, and a model at work isn't loaded with other settings
+    installed.push({ name: "gone:1b", size: 1, digest: "d6", details: {} });
+    inMemory = [{ name: "gone:1b", expires_at: soon }];
+    modelsInUse.push("gone:1b");
+    await expect(request("load-model", { name: "gone:1b", settings: { context: 65536, keepAlive: 5 } })).rejects.toThrow(/working with this model/);
+    expect((await getModelSettings("gone:1b")).context).toBeNull();
+    modelsInUse.length = 0;
+    generated.length = 0;
+    await request("delete-model", { name: "gone:1b" });
+    expect(generated).toEqual([{ model: "gone:1b", keep_alive: 0 }]);
+    installed.pop();
     inMemory = undefined;
 });
 

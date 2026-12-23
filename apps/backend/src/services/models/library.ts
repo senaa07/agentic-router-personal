@@ -190,11 +190,10 @@ async function installed(name: string) {
 export async function deleteModel(name: string): Promise<void> {
     const model = await installed(name);
     if (modelsInUse.some((n) => sameModel(n, model.name))) throw new Error("An agent is working with this model. Stop it first.");
-    cancelLoads(model.name);
+    await ejectModel(model.name); // Ollama keeps a deleted model in memory, and nothing could take it out afterwards
     await removeCopies(model.name);
     await ollama("/api/delete", { method: "DELETE", body: { model: model.name } });
     await setModelSettings(model.name, null);
-    forgetPrepared();
 }
 
 // Loads nothing
@@ -208,6 +207,8 @@ const loads = new Map<string, { name: string; stop: AbortController; done: Promi
 export async function startLoad(name: string, settings: LoadSettings | undefined, send: Send): Promise<void> {
     const model = await installed(name);
     if (!model.chat) throw new Error(`${model.name} only makes embeddings, so there is nothing to load it for.`);
+    // Other settings would make Ollama load it again under the agent's hands
+    if (modelsInUse.some((n) => sameModel(n, model.name))) throw new Error("An agent is working with this model. Load it again when the task is done.");
     if (settings) await setModelSettings(model.name, settings);
     const key = JSON.stringify([model.name, await getModelSettings(model.name)]);
     let load = loads.get(key);

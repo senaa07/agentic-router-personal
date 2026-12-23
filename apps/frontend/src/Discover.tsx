@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, Download, Loader2, MessageSquare } from "lucide-react";
-import { useContext, useEffect, useState } from "react";
+import { memo, useContext, useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AppContext } from "./context/AppContext";
@@ -323,7 +323,8 @@ function DownloadBox({ details: d }: { details: HubModelDetails }) {
 }
 
 // The model card is a stranger's text: no HTML, no images from elsewhere, https links only
-function ModelCard({ text }: { text: string }) {
+// memo: the page stays mounted, and App renders with every piece of a reply
+const ModelCard = memo(function ModelCard({ text }: { text: string }) {
     const body = clean(text.slice(0, 100_000), 100_000);
     return (
         <div className="prose prose-sm max-w-none pt-2 break-words dark:prose-invert prose-pre:overflow-x-auto [&_table]:block [&_table]:overflow-x-auto">
@@ -348,4 +349,4 @@ function ModelCard({ text }: { text: string }) {
             </Markdown>
         </div>
     );
-}
+});

@@ -108,7 +108,8 @@ function Form({ model: m, onClose }: { model: InstalledModel; onClose: () => voi
                 </Button>
                 <Button
                     size="sm"
-                    disabled={!local.state?.ollama.running || m.loading}
+                    disabled={!local.state?.ollama.running || m.loading || m.inUse}
+                    title={m.inUse ? "A task is using it: save now, load it when the task is done" : undefined}
                     onClick={() => {
                         local.load(m.name, settings);
                         onClose();

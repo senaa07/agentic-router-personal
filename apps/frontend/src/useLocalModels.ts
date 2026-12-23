@@ -41,10 +41,11 @@ export function useLocalModels(socket: WebSocket | null, connected: boolean) {
         refresh,
         send,
         load,
-        // Loads a model that was just chosen, unless it is in memory already
+        // Loads a model that was just chosen, unless it is in memory already or an agent works with a local model:
+        // with room for one, Ollama would swap the two between the agent's requests
         warm: (name: string) => {
             const m = last.current?.installed.find((x) => x.name === name);
-            if (!inMemory(m) && !m?.loading) load(name);
+            if (!inMemory(m) && !m?.loading && !last.current?.installed.some((x) => x.inUse)) load(name);
         },
         heard: (m: OutgoingMessageType) => {
             if (m.type === "local-models") update(m.payload);

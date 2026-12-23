@@ -26,7 +26,6 @@ export function ModelLoader({ agent, selected, busy }: {
     const [active, setActive] = useState("");
     const keepFocus = useRef(false); // the choice moves focus elsewhere: don't pull it back to the pill
     const pill = useRef<HTMLButtonElement>(null);
-    const list = useRef<HTMLDivElement>(null);
 
     const installed = local.state?.installed ?? [];
     const chosen = agent === "local" ? installed.find((m) => m.name === selected?.value) : undefined;
@@ -123,7 +122,7 @@ export function ModelLoader({ agent, selected, busy }: {
                             e.preventDefault();
                         }}
                     />
-                    <div id="model-list" ref={list} role="listbox" aria-label="Models" className="min-h-0 overflow-y-auto p-1">
+                    <div id="model-list" role="listbox" aria-label="Models" className="min-h-0 overflow-y-auto p-1">
                         {groups.map(({ a, other, options }) => (
                             <div key={a.id} role="group" aria-label={a.name}>
                                 <div className="px-2 pt-2 pb-1 text-xs text-muted-foreground" aria-hidden>
@@ -183,7 +182,7 @@ export function ModelLoader({ agent, selected, busy }: {
                     </div>
                 </DialogContent>
             </Dialog>
-            {chosen && !inMemory(chosen) && local.errors[chosen.name] && (
+            {chosen && local.errors[chosen.name] && (
                 <p role="alert" className="max-w-60 text-xs break-words text-destructive">
                     {clean(local.errors[chosen.name], 300)}
                 </p>
