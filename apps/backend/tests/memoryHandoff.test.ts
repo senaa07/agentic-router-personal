@@ -116,7 +116,7 @@ test("the memory and the handoff stay within the budget of an 8k, 32k and 200k w
     await saveEntry({ kind: "fact", scope: "user", text: "the gateway listens on zebra port", pinned: false });
     const id = await newSession();
     await turns(id, "claude", 8);
-    for (const [window, total, memory] of [[8192, 4300, 1434], [32_768, 9500, 5700], [200_000, 9500, 5700]] as const) {
+    for (const [window, total, memory] of [[8192, 4300, 2800] /* rules keep up to 2,500 */, [32_768, 9500, 5700], [200_000, 9500, 5700]] as const) {
         const text = await tell(id, "codex", window, "where does the zebra gateway listen?");
         const block = text.slice(0, text.indexOf("# Earlier work"));
         report(`window ${window}: memory ${block.length}, all`, text);
@@ -127,9 +127,9 @@ test("the memory and the handoff stay within the budget of an 8k, 32k and 200k w
         expect(block).toContain("not permission");
         if (window > 8192) expect(block).toContain("zebra"); // the prompt's words choose among the facts
     }
-    // Everything fits: everything is sent
+    // A fact that doesn't fit the message isn't padded in
     await MemoryModel.deleteMany({ text: /^entry/ });
-    expect(await tell(id, "codex", 8192)).toContain("zebra");
+    expect(await tell(id, "codex", 8192)).not.toContain("zebra");
 });
 
 test("memory is sent once per thread, then only what changed, and all of it after a compaction", async () => {
