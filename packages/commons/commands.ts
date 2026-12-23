@@ -1,5 +1,5 @@
 // Commands typed in the chat box. Handled by AgenticRouter, so they're the same for every provider.
-export type CommandName = "stop" | "continue" | "undo" | "redo" | "switch" | "status" | "memory" | "compact" | "plan" | "code-review" | "effort" | "diff" | "rename" | "fork";
+export type CommandName = "stop" | "continue" | "undo" | "redo" | "switch" | "status" | "memory" | "compact" | "plan" | "code-review" | "effort" | "diff" | "metrics" | "rename" | "fork";
 
 export const COMMANDS: readonly { name: CommandName; args?: string; description: string }[] = [
     { name: "stop", description: "Stop the running task" },
@@ -14,6 +14,7 @@ export const COMMANDS: readonly { name: CommandName; args?: string; description:
     { name: "code-review", args: "[focus]", description: "Review uncommitted changes. Changes no files" },
     { name: "effort", args: "<low|medium|high|xhigh|max|auto>", description: "Set how hard the model thinks" },
     { name: "diff", description: "Show the uncommitted changes" },
+    { name: "metrics", description: "Show how long the app's own work takes" },
     { name: "rename", args: "<name>", description: "Rename this session" },
     { name: "fork", description: "Copy this session into a new one" },
 ];
@@ -35,7 +36,7 @@ export function parseCommand(text: string, theirs: (name: string) => boolean = (
 // ---- Provider commands: resolved on the server, per message, for the session's provider ----
 
 // The app's own: they work across providers and are never sent to an agent (/compact has a message of its own)
-export const APP_COMMANDS = ["stop", "continue", "undo", "redo", "switch", "status", "memory", "compact", "effort", "diff", "rename", "fork"];
+export const APP_COMMANDS = ["stop", "continue", "undo", "redo", "switch", "status", "memory", "compact", "effort", "diff", "metrics", "rename", "fork"];
 
 // Not run: the app has its own control, or they would change the provider's setup past the approval cards
 const REFUSED_HINTS: Record<string, string> = {

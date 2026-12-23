@@ -190,7 +190,8 @@ export function runCommand(
             return send(socket, { type: "set-effort", payload: { sessionId, ...(effort && { effort: effort as (typeof EFFORTS)[number] | "auto" }) } });
         }
         case "diff":
-            return send(socket, { type: "session-info", payload: { sessionId, what: "diff" } });
+        case "metrics":
+            return send(socket, { type: "session-info", payload: { sessionId, what: cmd.name } });
         case "rename":
             return cmd.arg ? send(socket, { type: "rename-session", payload: { sessionId, name: cmd.arg } }) : fail("Give the session a name: /rename <name>");
         case "fork":

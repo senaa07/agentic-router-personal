@@ -7,7 +7,7 @@ Type `/` in the message box. "App" = AgenticRouter runs it, the same for every p
 | Command | Who runs it | Note |
 |---|---|---|
 | stop, continue, undo, redo, switch, status, memory, compact | App | |
-| effort, diff, rename, fork | App | `/effort low\|medium\|high\|xhigh\|max\|auto` is saved on the session. `/diff`: uncommitted changes plus untracked names, only in the project's own folder, cut at 100,000 characters. `/fork`: a copy with the chat, rules (checked again from task 1), what the thread was told, and the thread; no tasks or undo history |
+| effort, diff, metrics, rename, fork | App | `/effort low\|medium\|high\|xhigh\|max\|auto` is saved on the session. `/diff`: uncommitted changes plus untracked names, only in the project's own folder, cut at 100,000 characters. `/fork`: a copy with the chat, rules (checked again from task 1), what the thread was told, and the thread; no tasks or undo history |
 | plan | Provider | plan mode, read-only |
 | code-review (review) | Provider | read-only unless `--fix` or `--comment` |
 | side (btw) | Provider | answered in a copy of the thread; the thread stays as it was |
