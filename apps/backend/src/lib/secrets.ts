@@ -13,7 +13,7 @@ const SECRETS = [
     /(?<=\b(password|passwd|passwort|contraseña|passphrase|pwd|secret|token|api[ _-]?key)\s+(is|ist|es)(:\s*|\s+)["'`]?)(?:(?<=["'`])[^\s"'`]{4,}|(?=[^\s"'`,;]*[\d!@#$%^&*])[^\s"'`,;]{4,})/gi,
     /\b(?=[\w+=-]*[a-z])(?=[\w+=-]*[A-Z])(?=[\w+=-]*\d)[\w+=-]{32,}/g, // long and random
     // "the wifi password of the office is bluehorsebattery": a value of one word that ends the sentence
-    /(?<=\b(password|passwort|contraseña|passphrase)\b[\p{L} ]{0,30}\b(is|ist|es)\s+["'`]?)[^\s"'`,;.]{8,}(?=["'`]?\s*([.,;!]|$))/giu,
+    /(?<=\b(password|passwort|contraseña|passphrase)\s+(of|for|to|on|für|von|vom|de|del|para)\b[\p{L} ]{0,30}\b(is|ist|es)\s+["'`]?)[^\s"'`,;.]{8,}(?=["'`]?\s*([.,;!]|$))/giu,
 ];
 export const redact = (text: string) => SECRETS.reduce((t, re) => t.replace(re, "•••"), text);
 

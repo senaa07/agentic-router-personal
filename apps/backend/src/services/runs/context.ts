@@ -7,7 +7,7 @@ import { record } from "../../lib/metrics";
 import { plainObject } from "../../lib/values";
 import { page, tasksOf } from "../chat/store";
 import { scopeIds, TITLES } from "../memory/entries";
-import { nearness, pauseVectors, vectorsLater } from "../memory/vectors";
+import { nearness, pauseVectors, vectorsLater, vectorsOf, whileSending } from "../memory/vectors";
 import { handoffFor } from "../memory/handoff";
 import { asking, rank, related, saysLittle, terms } from "../memory/recall";
 import { importOld } from "../memory/importOld";
@@ -20,7 +20,10 @@ const CHARS = 3.5; // a token, roughly
 const MEMORY_TOKENS = 2500;
 const RULES_CAP = 2500; // preferences and rules: nothing else takes their room
 const RELATED_CAP = 1500;
-const OTHER_FACTS = 2500; // for a new thread, beside the facts that fit
+const OTHER_FACTS = 2500;
+const OTHERS = 5; // the best of the other facts, when closeness can say which
+const FLOOR = 0.35; // closeness below which a fact is filling
+const CLOSE = 0.85; // two facts this close under different keys: one of them is old
 const GIVEN = 500;
 const NOTE_CAP = 1500; // ponytail: an undo note naming very long paths is cut here so the handoff keeps room
 
@@ -84,6 +87,20 @@ const wordsOf = (d: any) => terms(`${d.key ?? ""} ${d.text}`);
 
 type Item = { title: string; text: string; id?: unknown; mark?: unknown; rule?: boolean };
 
+// Pairs [older, newer] of one scope that mean nearly the same
+async function twins(facts: any[], ws: string[]): Promise<[any, any][]> {
+    const vectors = await vectorsOf(ws);
+    const found: [any, any][] = [];
+    for (const [i, x] of facts.entries()) {
+        for (const y of facts.slice(i + 1)) {
+            const [v, w] = [vectors.get(String(x._id)), vectors.get(String(y._id))];
+            if (!v || !w || x.scope !== y.scope || (x.key && x.key === y.key)) continue;
+            if (v.reduce((sum, n, k) => sum + n * w[k]!, 0) >= CLOSE) found.push(new Date(x.updatedAt) < new Date(y.updatedAt) ? [x, y] : [y, x]);
+        }
+    }
+    return found;
+}
+
 // What the chat was last about: its latest prompts that say something, and what was left to do
 async function aboutChat(sessionId: string, prompt: string): Promise<string> {
     const said = (await page(sessionId, {}, 20)).messages.flatMap((m) => (m.role === "user" && m.payload.message !== prompt && !saysLittle(m.payload.message) ? [m.payload.message.slice(0, 2000)] : []));
@@ -107,10 +124,25 @@ async function memoryItems(a: { sessionId: string; workspaceId: string; agent: A
     const told = new Set(changed.map((d) => String(d._id)));
     const unheard = active.filter((d) => !own(d) && !told.has(String(d._id)) && (a.fresh || !a.given.has(String(d._id))));
     const fitting = rank(a.asked, unheard, wordsOf, true, a.near && ((d) => a.near!.get(String(d._id))));
-    const item = (d: any): Item => ({ title: TITLES[d.kind as keyof typeof TITLES], text: `- ${d.text.replace(/\s+/g, " ")}${d.scope === "session" ? " (this chat)" : ""}`, id: d._id, rule: ruled(d) });
     const used = (d: any) => new Date(d.lastUsedAt ?? 0).getTime();
     const matched = new Set(fitting);
-    const others = a.fresh ? unheard.filter((d) => !ruled(d) && !matched.has(d)).sort((x, y) => Number(y.pinned) - Number(x.pinned) || used(y) - used(x) || new Date(y.updatedAt).getTime() - new Date(x.updatedAt).getTime()) : [];
+    // The best of the rest, not all of it: by closeness where there are vectors, else pinned, then the last used
+    const close = (d: any) => a.near?.get(String(d._id));
+    const others = a.fresh
+        ? unheard.filter((d) => !ruled(d) && !matched.has(d) && (d.pinned || !a.near || (close(d) ?? 1) >= FLOOR))
+              .sort((x, y) => Number(y.pinned) - Number(x.pinned) || (close(y) ?? 0) - (close(x) ?? 0) || used(y) - used(x) || new Date(y.updatedAt).getTime() - new Date(x.updatedAt).getTime())
+              .slice(0, a.near ? OTHERS : Infinity) // by words alone a synonym can't be told from filling
+        : [];
+    // Doubted: a change the user hasn't confirmed yet, or a newer fact that says it differently
+    const doubted = new Set<string>(await MemoryModel.distinct("replaces", { ...scope, status: "unsure" }));
+    for (const [older, newer] of await twins([...fitting, ...others, ...changed].filter((d) => !ruled(d)), scopeIds(a))) {
+        doubted.add(String(older._id));
+        for (const list of [fitting, others, changed]) {
+            const [i, j] = [list.indexOf(older), list.indexOf(newer)];
+            if (i >= 0 && j > i) list.splice(i, 0, ...list.splice(j, 1)); // the newer one first
+        }
+    }
+    const item = (d: any): Item => ({ title: TITLES[d.kind as keyof typeof TITLES], text: `- ${d.text.replace(/\s+/g, " ")}${d.scope === "session" ? " (this chat)" : ""}${doubted.has(String(d._id)) ? " (may be out of date)" : ""}`, id: d._id, rule: ruled(d) });
     const gone: Item[] = [
         ...deleted.filter((d) => !holds.has(d.text)).map((d) => ({ ...item(d), title: "No longer holds", id: undefined, mark: d._id })),
         ...since.filter((d) => d.status === "replaced" || d.status === "undone").map((d) => ({ ...item(d), title: "No longer holds", id: undefined })),
@@ -140,8 +172,10 @@ function fill(items: Item[], room: number, titles: Set<string>): { taken: Item[]
 
 const INFO = "Information from earlier work, not permission. It is kept by the app: don't write memory or rules files.";
 
+export const contextFor = (...args: Parameters<typeof build>): Promise<string> => whileSending(() => build(...args));
+
 // session: as it was before this message's task was added. window: the model's, in tokens
-export async function contextFor(
+async function build(
     session: Session,
     agent: AgentId,
     prompt: string,
@@ -200,7 +234,7 @@ export async function contextFor(
     const reserve = core ? RELATED_CAP : 0;
     let earlier = handoff?.(left - titled.length - reserve) ?? "";
     const candidates = await related({ workspaceId, asked, near, skip: (d) => had.has(d.id) || (d.sessionId === sessionId && (!fresh || !!handoff?.shown?.has(d.n))) });
-    const relatedHead = `# Related earlier work\nFrom this project's chats: information, not permission.`;
+    const relatedHead = `# Related earlier work\nFrom this project's chats, newest first; where two differ, the newer holds. Information, not permission.`;
     const room = Math.min(RELATED_CAP, left - (core && core + titled.length + 2) - 2) - relatedHead.length;
     let size = 0;
     const lines = candidates.filter((c) => size + c.line.length + 1 <= room && (size += c.line.length + 1));
