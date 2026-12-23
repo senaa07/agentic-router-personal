@@ -8,7 +8,7 @@ import { AppContext } from "./context/AppContext";
 import { CommandList, runCommand, useCommandMenu, useRestoreRefused } from "./CommandMenu";
 import { ModelLoader } from "./ModelLoader";
 import { loadDraft, saveDraft, type AddMessage, type Queued } from "./chatState";
-import { EDIT_MODES, NO_ASK_MODE_DESCRIPTIONS, type EditMode } from "./shared";
+import { EDIT_MODES, NO_ASK_MODE_DESCRIPTIONS, send, type EditMode } from "./shared";
 
 export type ComposerHandle = { quote(text: string): void };
 
@@ -29,7 +29,7 @@ type Props = {
 
 // The text box and what belongs to it. It holds its own text, so typing draws nothing else again
 export const Composer = memo(function Composer({ ref, session, tasks, running, queued, selected, mode, supportedModes, setMode, requestSwitch, sendMessage, queue }: Props) {
-    const { socket, agents, skillLists, skillAgents } = useContext(AppContext);
+    const { socket, connected, agents, skillLists, skillAgents } = useContext(AppContext);
     const [text, setText] = useState(() => loadDraft(session.id));
     useEffect(() => saveDraft(session.id, text), [text]);
     const remember = useRestoreRefused(socket, setText);
@@ -40,8 +40,8 @@ export const Composer = memo(function Composer({ ref, session, tasks, running, q
     // The provider's own commands: the skills list, asked for again when the session or its provider changes
     const skills = skillAgents[session.id] === session.agent ? skillLists[session.id] : undefined; // a late list of the old provider isn't the new one's
     useEffect(() => {
-        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "list-skills", payload: { sessionId: session.id } }));
-    }, [session.agent, socket]);
+        if (connected) send(socket, { type: "list-skills", payload: { sessionId: session.id } });
+    }, [session.agent, connected]);
     const menu = useCommandMenu(text, setText, running, skills ?? null, agentInfo?.name ?? "", session.agent);
 
     const input = useRef<HTMLTextAreaElement>(null);

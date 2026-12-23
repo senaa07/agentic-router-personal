@@ -74,8 +74,8 @@ export function sortModels(list: InstalledModel[], by: Column, down: boolean): I
     return down ? sorted.reverse() : sorted;
 }
 
-export type View = "chat" | "discover" | "models";
-export const viewOf = (hash: string): View => (hash === "#/discover" ? "discover" : hash === "#/models" ? "models" : "chat");
+export type View = "chat" | "discover" | "models" | "memory";
+export const viewOf = (hash: string): View => (hash === "#/discover" ? "discover" : hash === "#/models" ? "models" : hash === "#/memory" ? "memory" : "chat");
 
 export type Search = { models: HubModel[]; next?: string; status: "loading" | "ok" | "error"; error: string; flight: { id: string; more: boolean } | null };
 export const emptySearch: Search = { models: [], status: "loading", error: "", flight: null };

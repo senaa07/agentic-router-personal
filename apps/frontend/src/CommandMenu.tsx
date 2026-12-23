@@ -1,8 +1,8 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 import { TriangleAlert } from "lucide-react";
-import { COMMANDS, EFFORTS, continuable, parseCommand, refusedHint } from "commons/types";
-import type { AgentId, AgentInfo, CommandRecord, OutgoingMessageType, Session, SkillInfo } from "commons/types";
+import { COMMANDS, EFFORTS, parseCommand, refusedHint } from "commons/types";
+import type { AgentId, AgentInfo, CommandRecord, OutgoingMessageType, SessionInfo, SkillInfo, Task } from "commons/types";
 import { cn } from "@/lib/utils";
 import { continueTask, lastComposerText, previewUndo, redoSession, send, type RunOptions } from "./TaskPanel";
 
@@ -141,7 +141,8 @@ export function runCommand(
     text: string,
     ctx: {
         socket: WebSocket | null;
-        session: Session;
+        session: SessionInfo;
+        tasks: Task[]; // the loaded ones
         agents: AgentInfo[];
         running: boolean;
         runOptions: RunOptions;
@@ -161,12 +162,11 @@ export function runCommand(
         case "stop":
             return running ? send(socket, { type: "stop-run", payload: { sessionId } }) : fail("Nothing is running.");
         case "continue": {
-            const task = continuable(session.tasks);
-            return task ? continueTask(socket, session, task, ctx.runOptions) : fail("There is no interrupted task to continue.");
+            return session.continuable ? continueTask(socket, session, session.continuable, ctx.runOptions) : fail("There is no interrupted task to continue.");
         }
         case "undo": {
             // The browser doesn't know which tasks changed files; n 0 lets the server pick the latest that did
-            return session.tasks.some((t) => t.status !== "undone") ? previewUndo(socket, sessionId, 0) : fail("There is nothing to undo.");
+            return ctx.tasks.some((t) => t.status !== "undone") ? previewUndo(socket, sessionId, 0) : fail("There is nothing to undo.");
         }
         case "redo":
             return session.canRedo ? redoSession(socket, sessionId) : fail("There is nothing to redo.");
