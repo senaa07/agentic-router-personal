@@ -10,7 +10,9 @@ auch nur noch schon mal doch wie was wo warum mache machen neue neuen datei
 el la los las un una unos unas y o pero si de del al en con por para que como cuando donde es son esta este estos no ya muy mas tambien mi tu su se lo le haz hacer archivo nuevo`.split(/\s+/));
 
 const ENDINGS = /(ations?|ungen|ando|iendo|ados?|idos?|ing|ung|ern|ed|es|en|er|as|os|s|e|a|o)$/;
-const stem = (w: string) => (w.length > 3 ? w.replace(ENDINGS, (end) => (w.length - end.length >= 3 ? "" : end)) : w);
+const cut = (w: string) => (w.length > 3 ? w.replace(ENDINGS, (end) => (w.length - end.length >= 3 ? "" : end)) : w);
+// The plural's s goes first, so "reminders" and "reminder" end up the same
+const stem = (w: string) => cut(w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w);
 
 // term -> weight. A file name, path, flag or identifier is kept whole as "=name" (3), with and without its path and
 // extension; its parts are words that count less than a word of their own (0.5). A plain word is also "=word", so that

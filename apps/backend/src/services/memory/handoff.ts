@@ -3,6 +3,7 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentId, Task } from "commons/types";
+import { redact } from "../../lib/secrets";
 import { ChatTaskModel, SummaryModel } from "db/client";
 import { messagesOfTasks, page, tasksOf, type StoredTask } from "../chat/store";
 import { readSteps, type Dirs, type StepLine } from "./store";
@@ -13,7 +14,7 @@ const DETAILED = 20; // step logs read, for the files that changed
 const FULL = 2; // exchanges given in full
 
 const flat = (s: string, max: number) => {
-    const t = s.replace(/\s+/g, " ").trim();
+    const t = redact(s).replace(/\s+/g, " ").trim();
     return t.length > max ? t.slice(0, max - 1) + "…" : t;
 };
 const label = (t: Task) => `Task ${t.n} (${t.agent}, ${t.status}${t.reason ? `: ${flat(t.reason, 200)}` : ""})`;
@@ -139,7 +140,7 @@ export async function handoffFor(a: { sessionId: string; dirs: Dirs; agent: Agen
         for (const [i, t] of [...full].reverse().entries()) {
             const each = Math.floor(share / (full.length - i));
             const question = flat(asked(t), Math.max(80, Math.floor(each / 3)));
-            const answer = reply(t).trim();
+            const answer = redact(reply(t)).trim(); // before it is cut: part of a key would pass
             const max = Math.max(80, each - question.length - 80);
             const text = `${label(t)}\nUser: ${question}${answer ? `\nAnswer: ${answer.length > max ? "…" + answer.slice(1 - max) : answer}` : ""}`;
             exchanges.unshift(text);
@@ -182,7 +183,7 @@ async function beforeTasks(sessionId: string, before?: number): Promise<Handoff 
     const messages = (await page(sessionId, before === undefined ? {} : { before }, 4)).messages.filter((m) => !m.n);
     if (!messages.length) return;
     const lines = messages.map((m) => {
-        const text = m.payload.message.replace(/\s+/g, " ").trim();
+        const text = redact(m.payload.message).replace(/\s+/g, " ").trim();
         return m.role === "user" ? `User: ${flat(text, 400)}` : `Answer: ${text.length > 400 ? "…" + text.slice(-400) : text}`;
     });
     return (room) => lines.join("\n").slice(0, room);

@@ -1,5 +1,6 @@
 // What a small model makes of a few finished tasks: memory entries and one-line summaries.
 // See docs/superpowers/specs/2026-12-22-scale-and-memory-design.md. The model proposes; the code below checks every item.
+import { looksSecret, redact } from "../../lib/secrets";
 import { MEMORY_KINDS, MEMORY_SCOPES, MEMORY_TEXT_MAX, type MemoryKind, type MemoryScope } from "commons/types";
 import { openModel, type Ask } from "./localModel";
 
@@ -13,23 +14,7 @@ export type MemoryOp =
     | { op: "remove"; id: string; saidBy: "user" | "agent"; n: number; quote?: string };
 export type Extracted = { ops: MemoryOp[]; summaries: { n: number; text: string }[]; model: string; ms: number };
 
-// --- Secrets ---
-
-const SECRETS = [
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
-    /\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|xox[abprs]-[\w-]{10,}|hf_\w{20,}|[sr]k_(live|test)_\w{16,})/g,
-    /\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+/g, // a signed token
-    /(?<=:\/\/[^\s/:@"']+:)[^\s/@"']{3,}(?=@)/g, // the password in an address
-    // NAME=value and NAME: value, unless the value only says where it comes from
-    /(?<=(password|passwd|passwort|pwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[=:]\s*["']?)(?!process\.env|import\.meta|Bun\.env|os\.environ|string\b|[<${•*])[^\s"',;]{6,}/gi,
-    // "the password is hunter22": only a value with a digit, or every "the token is missing" would count
-    /(?<=\b(password|passwort|contraseña|passphrase|token|api key|secret)\s+(is|ist|es|:)\s+["'`]?)(?=[^\s"'`,;]*\d)[^\s"'`,;]{6,}/gi,
-    /\b(?=[\w+=-]*[a-z])(?=[\w+=-]*[A-Z])(?=[\w+=-]*\d)[\w+=-]{32,}/g, // long and random
-    // "the wifi password of the office is bluehorsebattery": a value of one word that ends the sentence
-    /(?<=\b(password|passwort|contraseña|passphrase)\b[\p{L} ]{0,30}\b(is|ist|es)\s+["'`]?)[^\s"'`,;.]{8,}(?=["'`]?\s*([.,;!]|$))/giu,
-];
-export const redact = (text: string) => SECRETS.reduce((t, re) => t.replace(re, "•••"), text);
-export const looksSecret = (text: string) => redact(text) !== text;
+export { looksSecret, redact };
 
 // --- What the model is shown ---
 

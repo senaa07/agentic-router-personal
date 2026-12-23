@@ -1,5 +1,6 @@
 // The only thing that writes memory from chats: finished tasks queue up per chat and are read in batches by a small model,
 // in the background, one update at a time in the whole app.
+import { unlinked } from "../../lib/secrets";
 import { meaningModel, vectorsLater } from "./vectors";
 import { UNDONE } from "./recall";
 import type { MemoryStatus } from "commons/types";
@@ -188,7 +189,7 @@ export function makeWriter(extractor: Extractor = real) {
         await applyOps(got.ops.filter((o) => !undone.has(o.n)), ids, said);
         for (const { n, text } of got.summaries) {
             if (!tasks.some((t) => t.n === n) || typeof text !== "string" || !text.trim()) continue;
-            const line = summaryText(text, 400);
+            const line = unlinked(summaryText(text, 400), tasks.find((t) => t.n === n)!.prompt);
             await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: n }, { $set: { w: workspaceId, toN: n, text: undone.has(n) ? UNDONE + line : line, asked: askedBy(tasks.find((t) => t.n === n)!.prompt) } }, { upsert: true });
         }
         for (const w of scopeIds(ids)) vectorsLater(w);

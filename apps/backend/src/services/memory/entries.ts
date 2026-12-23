@@ -1,4 +1,5 @@
 // The memory's entries: what a model's operations may do to them, and what the memory screen saves and deletes.
+import { looksSecret, risky } from "../../lib/secrets";
 import { deleteVectors, vectorsLater } from "./vectors";
 import { terms } from "./recall";
 import { join } from "node:path";
@@ -13,22 +14,7 @@ export type Ids = { sessionId?: string; workspaceId?: string };
 export const scopeIdOf = (scope: MemoryScope, ids: Ids) => (scope === "user" ? "user" : scope === "project" ? ids.workspaceId : ids.sessionId);
 export const scopeIds = (ids: Ids) => ["user", ids.workspaceId, ids.sessionId].filter((x): x is string => !!x);
 
-// Known key formats, private keys, a value given to a secret's name, a password in an address
-const SECRETS = [
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-    /\b(sk|rk|pk)-[A-Za-z0-9_-]{16,}|\b(sk|rk)_(live|test)_[A-Za-z0-9]{10,}/,
-    /\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bglpat-[A-Za-z0-9_-]{16,}/,
-    /\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{30,}|\bhf_[A-Za-z0-9]{30,}|\bnpm_[A-Za-z0-9]{30,}/,
-    /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\./,
-    // "the password is hunter2": only a value with a digit or a sign, or a quoted one, so ordinary sentences pass
-    /\b(passw(or)?d|pwd|passphrase|secret|token|api[ _-]?key)\s+is:?\s+(["'`][^"'`\s]{4,}["'`]|(?=[^\s"'`]*[\d!@#$%^&*])[^\s"'`]{4,})/i,
-    /(passw(or)?d|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*["']?[^\s"'<>{}$]{4,}/i,
-    /:\/\/[^\s/:@]+:[^\s/@]+@/,
-    /\bbearer\s+[A-Za-z0-9._~+/-]{20,}/i,
-];
-// A long random string: a long hex one, or 32+ characters mixing cases and several digits
-const random = (word: string) => /^[0-9a-f]{32,}$/i.test(word) || (word.length >= 32 && /[a-z]/.test(word) && /[A-Z]/.test(word) && (word.match(/\d/g)?.length ?? 0) >= 3);
-export const looksSecret = (text: string) => SECRETS.some((re) => re.test(text)) || text.split(/[^A-Za-z0-9+=_-]+/).some(random);
+export { looksSecret };
 
 const same = (a: string, b: string) => a.toLowerCase().replace(/[\s.!]+/g, " ").trim() === b.toLowerCase().replace(/[\s.!]+/g, " ").trim();
 const subject = (key: unknown) => (typeof key === "string" && key.trim() ? key.trim().toLowerCase().slice(0, 60) : undefined);
@@ -52,7 +38,8 @@ export function userSaid(text: string, prompt = ""): boolean {
 // The other way, in any language: the user's words, as the model quotes them, stand in the prompt (two words at least, or all of it)
 const flat = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
 function quoted(quote: unknown, prompt?: string): boolean {
-    const q = typeof quote === "string" ? flat(quote) : "";
+    // Punctuation around a quote is the model's
+    const q = typeof quote === "string" ? flat(quote).replace(/^[\s"'.,;:!?]+|[\s"'.,;:!?]+$/g, "") : "";
     const said = flat(typed(prompt));
     if (!q || (q !== said && !q.includes(" "))) return false;
     return new RegExp(`(?<![\\p{L}\\p{N}])${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(said);
@@ -121,7 +108,8 @@ export async function applyOps(ops: MemoryOp[], ids: Required<Ids>, turns: Said[
         // Claimed for the user without their words, or an agent's command to run unseen: kept, not sent
         const piped = PIPED.test(text);
         const claimed = saidBy !== op.saidBy && !piped; // "Did you say this?" on the memory screen
-        const doubtful = saidBy !== op.saidBy || piped;
+        // A web address or a fetching command an agent brought along may come from a file it read
+        const doubtful = saidBy !== op.saidBy || piped || (saidBy === "agent" && risky(text, typed(turn.prompt)));
         if (op.op === "replace") {
             if (!target) { done.refused++; continue; }
             const next = { kind: target.kind, scope: target.scope, scopeId: target.scopeId, key: target.key, text, saidBy, source };

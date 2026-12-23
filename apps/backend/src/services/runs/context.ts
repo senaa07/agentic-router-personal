@@ -2,6 +2,7 @@
 // Memory is information only: nothing read here reaches the policy.
 import type { AgentId, Task } from "commons/types";
 import { MemoryModel, SessionModel } from "db/client";
+import { redact } from "../../lib/secrets";
 import { record } from "../../lib/metrics";
 import { plainObject } from "../../lib/values";
 import { page, tasksOf } from "../chat/store";
@@ -225,5 +226,6 @@ export async function contextFor(
     // Not a change of the entry: updatedAt stays, or it would be news again
     if (sent.length) await MemoryModel.updateMany({ _id: { $in: sent } }, { lastUsedAt: new Date() }, { timestamps: false });
     record("context build", performance.now() - started);
-    return parts.join("\n\n").slice(0, total);
+    // Whatever it was made from, no secret goes to a provider in it
+    return redact(parts.join("\n\n")).slice(0, total);
 }
