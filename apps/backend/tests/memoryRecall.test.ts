@@ -119,3 +119,12 @@ test("earlier work is found by what was asked too, and thanks bring nothing", as
     expect(await tell(id, "why are the invoice amounts wrong?")).toContain("Changed the rounding");
     expect(await tell(id, "thanks!")).toBe("");
 });
+
+test("work older than the newest 5,000 is still found by an exact name", async () => {
+    await SummaryModel.init();
+    const old = await chat(here, { name: "Long ago" });
+    await did(old, "Split creditNotes.ts into two files.");
+    await SummaryModel.updateMany({ s: old }, { at: new Date("2020-01-01"), w: here });
+    await SummaryModel.insertMany(Array.from({ length: 5000 }, (_, i) => ({ s: new mongoose.Types.ObjectId(), w: here, level: 0, fromN: 1, toN: 1, text: `Restyled row ${i}.` })));
+    expect(await tell(await chat(here), "what happened in creditNotes.ts?")).toContain("Split creditNotes.ts");
+}, 30_000);

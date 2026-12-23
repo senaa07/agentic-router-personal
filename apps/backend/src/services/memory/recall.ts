@@ -142,6 +142,13 @@ export async function related(a: { workspaceId: string; asked: Map<string, numbe
     if (!a.asked.size && !a.near) return [];
     await fillWorkspaces();
     const summaries = await SummaryModel.find({ w: a.workspaceId, level: 0 }).sort({ at: -1 }).limit(NEWEST).select("s fromN text asked at").lean<any[]>();
+    // Older than those: only what an exact file name or identifier in the prompt finds through the text index
+    const names = [...a.asked].flatMap(([t, weight]) => (t.startsWith("=") && weight > 1 && !/[./\\]/.test(t) ? [t.slice(1)] : []));
+    if (summaries.length === NEWEST && names.length) {
+        const older = await SummaryModel.find({ w: a.workspaceId, level: 0, at: { $lte: summaries.at(-1).at }, $text: { $search: names.join(" ") } }).limit(50).select("s fromN text asked at").lean<any[]>();
+        const have = new Set(summaries.map((d) => String(d._id)));
+        summaries.push(...older.filter((d) => !have.has(String(d._id))));
+    }
     const open = summaries.filter((d) => !d.text.startsWith(UNDONE) && !a.skip({ id: String(d._id), sessionId: String(d.s), n: d.fromN }));
     const ranked = rank(a.asked, open, termsOf, false, a.near && ((d) => a.near!.get(String(d._id))), EARLIER);
     const best: any[] = [];

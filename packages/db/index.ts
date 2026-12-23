@@ -105,6 +105,7 @@ export const Summary = new mongoose.Schema(
 );
 Summary.index({ s: 1, level: 1, fromN: 1 }, { unique: true });
 Summary.index({ w: 1, level: 1, at: -1 }); // a project's newest
+Summary.index({ w: 1, text: "text", asked: "text" }, { default_language: "none", partialFilterExpression: { level: 0 } }); // a name in one of the older
 
 // The meaning of an entry or task summary as numbers (binary float32), see services/memory/vectors.ts. w: its scope or project
 export const Vector = new mongoose.Schema(
