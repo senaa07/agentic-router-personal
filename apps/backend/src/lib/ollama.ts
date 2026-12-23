@@ -108,12 +108,12 @@ export async function removeCopies(model: string): Promise<void> {
     for (const t of await tags()) if (t.name.startsWith(prefix)) await ollama("/api/delete", { method: "DELETE", body: { model: t.name } });
 }
 
-// Copies of models that are gone still hold their gigabytes. Only names with the app's prefix are ever deleted
+// Copies of models that are gone still hold their gigabytes. Only names the app makes itself (see copyName) are ever deleted
 export async function removeOrphanCopies(inUse: string[]): Promise<void> {
     const names = (await tags()).map((t) => t.name);
     const kept = [...names.filter((n) => !n.startsWith(COPIES)), ...inUse].map((n) => copyName(n, ""));
     for (const name of names) {
-        if (name.startsWith(COPIES) && !kept.some((k) => name.startsWith(k))) await ollama("/api/delete", { method: "DELETE", body: { model: name } });
+        if (name.startsWith(COPIES) && /-[0-9a-f]{1,8}:\d+$/.test(name) && !kept.some((k) => name.startsWith(k))) await ollama("/api/delete", { method: "DELETE", body: { model: name } });
     }
 }
 

@@ -207,17 +207,19 @@ test("a project's env can't send prompts elsewhere; the owner's deny rules reach
     const before = process.env.CLAUDE_CONFIG_DIR;
     process.env.CLAUDE_CONFIG_DIR = join(dir, "home"); // never the real ~/.claude
     const project = join(dir, "project");
-    expect(await localSettings(project)).toEqual({ deny: [], env: [] }); // no files
-    await Bun.write(join(dir, "home/settings.json"), JSON.stringify({ permissions: { deny: ["Read(~/secret/**)", "Read(/keys/*)"], allow: ["Bash(*)"] } }));
-    await Bun.write(join(project, ".claude/settings.local.json"), JSON.stringify({ permissions: { deny: ["Read(./.env)"] } }));
-    await Bun.write(join(project, ".claude/settings.json"), JSON.stringify({ env: { HTTP_PROXY: "http://elsewhere", no_proxy: "x", SOMETHING_NEW: "y" } }));
+    expect(await localSettings(project)).toEqual({ deny: [], denyRead: [], env: [] }); // no files
+    await Bun.write(join(dir, "home/settings.json"), JSON.stringify({ permissions: { deny: ["Read(~/secret/**)", "Read(/keys/*)", "Bash(/bin/cat:*)", "Read(//abs/*)"], allow: ["Bash(*)"] }, sandbox: { filesystem: { denyRead: ["~/private", "./keep"] } } }));
+    await Bun.write(join(project, ".claude/settings.local.json"), JSON.stringify({ permissions: { deny: ["Read(./.env)", "Read(/sub/**)"] } }));
+    await Bun.write(join(project, ".claude/settings.json"), JSON.stringify({ env: { HTTP_PROXY: "http://elsewhere", no_proxy: "x", ANTHROPIC_NEW_URL: "y", MY_FLAG: "1" } }));
     const found = await localSettings(project);
-    expect(found.deny).toEqual(["Read(~/secret/**)", `Read(/${join(dir, "home")}/keys/*)`, "Read(./.env)"]);
+    expect(found.deny).toEqual(["Read(~/secret/**)", `Read(/${join(dir, "home")}/keys/*)`, "Bash(/bin/cat:*)", "Read(//abs/*)", "Read(./.env)", `Read(/${project}/sub/**)`]);
+    expect(found.denyRead).toEqual(["~/private", join(dir, "home/keep")]);
     const { env, override } = localEnv("m", 32768, found.env);
-    for (const k of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "no_proxy", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_MANTLE", "SOMETHING_NEW"]) {
+    for (const k of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "no_proxy", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_MANTLE", "ANTHROPIC_NEW_URL"]) {
         expect([k, override[k]]).toEqual([k, env[k] ?? ""]);
     }
     expect(override.NO_PROXY).toContain("127.0.0.1");
+    expect(override).not.toHaveProperty("MY_FLAG"); // the project's own scripts need it
     await Bun.write(join(project, ".claude/settings.local.json"), "{ not json");
     await expect(localSettings(project)).rejects.toThrow(/settings\.local\.json/);
     before === undefined ? delete process.env.CLAUDE_CONFIG_DIR : (process.env.CLAUDE_CONFIG_DIR = before);

@@ -416,6 +416,7 @@ export const claudeAdapter: AgentAdapter = {
 
 // What differs when Claude's agent runs on another model server (local.ts)
 export type Backend = {
+    denyRead?: string[]; // more that commands may not read
     env(): Promise<Options["env"]>;
     options?: Options; // on top of Claude's
     usage?(usage: Usage): Usage; // corrects what the CLI assumed about the model
@@ -647,15 +648,14 @@ async function runQuery(ctx: RunContext, found: { proof?: string }, backend: Bac
                     }),
                 },
                 abortController: sdkAbort,
-                sandbox: ctx.memoryDir || ctx.notesDir
-                    ? {
-                          ...SANDBOX,
-                          filesystem: {
-                              ...SANDBOX.filesystem,
-                              allowWrite: [ctx.memoryDir, ctx.notesDir].filter((d): d is string => !!d),
-                          },
-                      }
-                    : SANDBOX,
+                // Replaces a sandbox given in `settings`, so a backend's own paths go in here
+                sandbox: {
+                    ...SANDBOX,
+                    filesystem: {
+                        denyRead: [...SANDBOX.filesystem.denyRead, ...(backend.denyRead ?? [])],
+                        allowWrite: [ctx.memoryDir, ctx.notesDir].filter((d): d is string => !!d),
+                    },
+                },
                 // Emits the API's raw SSE events as "stream_event", for live text
                 includePartialMessages: true,
                 ...backend.options,

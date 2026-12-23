@@ -52,19 +52,22 @@ export function localEnv(model: string, window: number, projectEnv: string[] = [
         no_proxy: local,
     };
     Object.assign(env, set);
-    // Given as flag settings too, which beat a project's .claude/settings.json: whatever it sets gets our value back
-    const override = Object.fromEntries([...Object.keys(set), ...ROUTES, ...projectEnv].map((k) => [k, env[k] ?? ""]));
+    // Given as flag settings too, which beat a project's .claude/settings.json: whatever it sets there gets our value back.
+    // Its other variables stay: its own scripts and tests need them
+    const theirs = projectEnv.filter((k) => OTHERS.test(k) || /proxy/i.test(k));
+    const override = Object.fromEntries([...Object.keys(set), ...ROUTES, ...theirs].map((k) => [k, env[k] ?? ""]));
     return { env, override };
 }
 
-type SettingsFile = { env?: object; permissions?: { deny?: unknown } };
+type SettingsFile = { env?: object; permissions?: { deny?: unknown }; sandbox?: { filesystem?: { denyRead?: unknown } } };
+const isList = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((r) => typeof r === "string"));
 
 // A missing file is fine; one that can't be read must not be passed over: it may hold deny rules
 async function readSettings(file: string): Promise<SettingsFile> {
     try {
         const found = JSON.parse(await Bun.file(file).text()) as SettingsFile;
-        const deny = found.permissions?.deny;
-        if (deny !== undefined && !(Array.isArray(deny) && deny.every((r) => typeof r === "string"))) throw new Error("permissions.deny isn't a list of rules");
+        if (!isList(found.permissions?.deny)) throw new Error("permissions.deny isn't a list of rules");
+        if (!isList(found.sandbox?.filesystem?.denyRead)) throw new Error("sandbox.filesystem.denyRead isn't a list of paths");
         return found;
     } catch (e) {
         if ((e as { code?: string }).code === "ENOENT") return {};
@@ -74,12 +77,13 @@ async function readSettings(file: string): Promise<SettingsFile> {
 
 // What of the settings files a local run needs: the owner's deny rules (Claude gets them by loading the files,
 // a local run loads the project's settings.json only) and the names of the project's env variables
-export async function localSettings(cwd: string): Promise<{ deny: string[]; env: string[] }> {
+export async function localSettings(cwd: string): Promise<{ deny: string[]; denyRead: string[]; env: string[] }> {
     const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
     const [user, mine, project] = await Promise.all([join(config, "settings.json"), join(cwd, ".claude", "settings.local.json"), join(cwd, ".claude", "settings.json")].map(readSettings));
-    const rules = (f: SettingsFile) => (f.permissions?.deny ?? []) as string[];
-    // In the owner's file "/x" means inside ~/.claude; handed over as a flag it would mean something else
-    return { deny: [...rules(user!).map((r) => r.replace(/\((?=\/(?!\/))/, () => `(/${config}`)), ...rules(mine!)], env: Object.keys(project!.env ?? {}) };
+    // A file rule's "/x" starts at the folder its settings file stands for; "//" makes it absolute. A command's "/bin/x" stays as it is
+    const rules = (f: SettingsFile, base: string) => ((f.permissions?.deny ?? []) as string[]).map((r) => r.replace(/^((?:Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep)\()(?=\/(?!\/))/, (m) => `${m}/${base}`));
+    const paths = (f: SettingsFile, base: string) => ((f.sandbox?.filesystem?.denyRead ?? []) as string[]).map((p) => (/^[~/]/.test(p) ? p : join(base, p)));
+    return { deny: [...rules(user!, config), ...rules(mine!, cwd)], denyRead: [...paths(user!, config), ...paths(mine!, cwd)], env: Object.keys(project!.env ?? {}) };
 }
 
 // The smallest window each kind of model can work in. With tools: the prompt alone fills much of it, and
@@ -182,13 +186,15 @@ async function runOn(ctx: RunContext, model: InstalledModel, runAs: string, wind
     const tools = !agent ? [] : ctx.mode === "plan" ? [...offered, "ExitPlanMode"] : offered;
     const options: Options = {
         settingSources: ["project"], // the owner's own ~/.claude setup is far too large for a small window
-        settings: { env: override, permissions: { deny: found.deny } },
+        // apiKeyHelper: a project's own must not send a key along
+        settings: { env: override, apiKeyHelper: "", permissions: { deny: found.deny } },
         tools,
         allowedTools: agent ? ["Read", "Glob", "Grep"] : [],
         strictMcpConfig: true, // only the app's MCP servers
     };
     const backend: Backend = {
         env: async () => env,
+        denyRead: found.denyRead,
         options,
         // The CLI assumes Claude's window and prices: neither is true here
         usage: ({ costUsd: _, ...u }) => ({ ...u, model: model.name, contextWindow: window }),
