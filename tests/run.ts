@@ -49,6 +49,7 @@ const PARTS: Record<string, () => Promise<Done>> = {
     memory: script("evals/memory.ts", "--errors", ...pick("--split"), ...pick("--model")),
     handoff: script("evals/handoff.ts"),
     retrieval: script("evals/retrieval.ts"),
+    "retrieval-words": script("evals/retrieval.ts", "--words"),
     undo: script("evals/undo.ts"),
     "long-chat": script("scale/long-chat.ts", ...(flags.includes("--full") ? ["--full"] : [])),
     "many-chats": script("scale/many-chats.ts"),
@@ -75,7 +76,7 @@ async function serverStarted(): Promise<number | null> {
         await c.close();
     }
 }
-const NEEDS_DATABASE = ["unit", "handoff", "retrieval", "undo", "long-chat", "many-chats", "sockets"];
+const NEEDS_DATABASE = ["unit", "handoff", "retrieval", "retrieval-words", "undo", "long-chat", "many-chats", "sockets"];
 
 const names = asked.length ? asked : Object.keys(PARTS);
 const reports: { name: string; status: string; text: string }[] = [];
