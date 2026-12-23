@@ -22,7 +22,7 @@ const work = async () => {
     const { broadcast } = await import("../../apps/backend/src/server/tabs");
     (await import("../../apps/backend/src/lib/database")).markDatabaseReady();
     const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-    const served: WebSocket[] = [];
+    const served: import("ws").WebSocket[] = [];
     server.on("connection", (ws) => (served.push(ws), openTab(ws).release()));
     await new Promise((r) => server.once("listening", r));
     const port = (server.address() as { port: number }).port;

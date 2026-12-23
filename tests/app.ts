@@ -10,7 +10,7 @@ process.env.HF_ENDPOINT = "http://127.0.0.1:1";
 
 export const SRC = join(import.meta.dir, "../apps/backend/src");
 export const db = await import("../packages/db/index");
-export const mongoose = (await import("../apps/backend/node_modules/mongoose")).default;
+export const mongoose = db.SessionModel.base; // the instance the app uses
 
 export const source = (file: string) => Bun.file(join(SRC, file)).text().catch(() => "");
 export const exists = (file: string) => Bun.file(join(SRC, file)).exists();

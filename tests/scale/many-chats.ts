@@ -18,7 +18,7 @@ const work = async () => {
     const { handleIncomingMessage } = await import("../../apps/backend/src/api/router");
     (await import("../../apps/backend/src/lib/database")).markDatabaseReady(); // the server does this at start; sendInit waits for it
 
-    const projects = [];
+    const projects: Awaited<ReturnType<typeof newProject>>[] = [];
     for (let p = 0; p < PROJECTS; p++) projects.push(await newProject(`p${p}`));
     let first = "";
     for (const project of projects) {
