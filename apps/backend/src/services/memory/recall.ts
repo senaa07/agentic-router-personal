@@ -21,7 +21,7 @@ export function terms(text: string): Map<string, number> {
     const found = new Map<string, number>();
     const set = (key: string, weight: number) => void (weight > (found.get(key) ?? 0) && found.set(key, weight));
     for (const raw of text.match(/[\p{L}\p{M}\p{N}_./\\-]+/gu) ?? []) {
-        const whole = raw.replace(/^[./\\-]+|[./\\-]+$/g, "");
+        const whole = raw.replace(/^[./\\-]+|(?<![./\\-])[./\\-]+$/g, "");
         if (!whole) continue;
         const name = /[_./\\]|\p{Ll}\p{Lu}|\p{L}\p{N}|\p{N}{3,}/u.test(whole);
         const low = whole.toLowerCase();
@@ -135,17 +135,20 @@ function alike(a: any, b: any): boolean {
     return shared >= SAME * (x!.size + y!.size - shared);
 }
 
+// The end of an answer no model has read may repeat what a file says to do: found by it, but not told to another chat
+const told = (d: any): string => (d.plain ? d.text.split(". Answer ended: ")[0] : d.text);
+
 export type Related = { id: string; line: string };
 
 // Earlier tasks of the project that fit the prompt, best first. skip: a task the provider knows of
 export async function related(a: { workspaceId: string; asked: Map<string, number>; near?: Map<string, number>; skip: (d: { id: string; sessionId: string; n: number }) => boolean }): Promise<Related[]> {
     if (!a.asked.size && !a.near) return [];
     await fillWorkspaces();
-    const summaries = await SummaryModel.find({ w: a.workspaceId, level: 0 }).sort({ at: -1 }).limit(NEWEST).select("s fromN text asked at").lean<any[]>();
+    const summaries = await SummaryModel.find({ w: a.workspaceId, level: 0 }).sort({ at: -1 }).limit(NEWEST).select("s fromN text asked at plain").lean<any[]>();
     // Older than those: only what an exact file name or identifier in the prompt finds through the text index
     const names = [...a.asked].flatMap(([t, weight]) => (t.startsWith("=") && weight > 1 && !/[./\\]/.test(t) ? [t.slice(1)] : []));
     if (summaries.length === NEWEST && names.length) {
-        const older = await SummaryModel.find({ w: a.workspaceId, level: 0, at: { $lte: summaries.at(-1).at }, $text: { $search: names.join(" ") } }).limit(50).select("s fromN text asked at").lean<any[]>();
+        const older = await SummaryModel.find({ w: a.workspaceId, level: 0, at: { $lte: summaries.at(-1).at }, $text: { $search: names.join(" ") } }).limit(50).select("s fromN text asked at plain").lean<any[]>();
         const have = new Set(summaries.map((d) => String(d._id)));
         summaries.push(...older.filter((d) => !have.has(String(d._id))));
     }
@@ -168,6 +171,6 @@ export async function related(a: { workspaceId: string; asked: Map<string, numbe
         if (!chat || task?.status === "undone") return [];
         const name = String(chat.name || chat.title || "unnamed").replace(/\s+/g, " ").slice(0, 60);
         const who = [task?.agent, d.at && new Date(d.at).toISOString().slice(0, 10)].filter(Boolean).join(", ");
-        return [{ id: String(d._id), line: `- Chat "${name}", task ${d.fromN} (${who}): ${d.text.replace(/\s+/g, " ")}` }];
+        return [{ id: String(d._id), line: `- Chat "${name}", task ${d.fromN} (${who}): ${told(d).replace(/\s+/g, " ")}` }];
     });
 }

@@ -12,7 +12,7 @@ const SECRETS = [
     /(?<=\bauthorization["']?\s{0,4}:\s{0,4}["']?basic\s{1,4})[\w+/=]{6,}/gi,
     /(?<=\bhooks\.slack\.com\/services\/)[\w/]+/g,
     // NAME=value and NAME: value, unless the value only says where it comes from
-    /(?<=(password|passwd|passwort|pwd|_pass|\bpw|secret|token|api[_-]?key|access[_-]?key)["']?\s{0,4}[=:]\s{0,4}["']?)(?!process\.env|import\.meta|Bun\.env|os\.environ|string\b|[<${•*])[^\s"',;]{6,}/gi,
+    /(?<=(password|passwd|passwort|pwd|db_pass|\bpw|secret|token|api[_-]?key|access[_-]?key)["']?\s{0,4}[=:]\s{0,4}["']?)(?!process\.env|import\.meta|Bun\.env|os\.environ|string\b|[<${•*])[^\s"',;]{6,}/gi,
     // "the password is hunter22": only a value with a digit or a sign, or a quoted one, or every "the token is missing" would count
     /(?<=\b(password|passwd|passwort|contraseña|passphrase|pwd|secret|token|api[ _-]?key)\s{1,4}(is|ist|es)(:\s{0,4}|\s{1,4})["'`]?)(?:(?<=["'`])[^\s"'`]{4,}|(?=[^\s"'`,;]*[\d!@#$%^&*])[^\s"'`,;]{4,})/gi,
     /(?<![\w+=-])(?=[\w+=-]*[a-z])(?=[\w+=-]*[A-Z])(?=[\w+=-]*\d)[\w+=-]{32,}/g, // long and random
@@ -32,7 +32,7 @@ const ADDRESS = /\b(?:https?|ftp|wss?):\/\/(?!localhost\b|127\.0\.0\.1)[^\s"'`<>
 const FETCHES = /\b(curl|wget|ssh|scp|sudo|eval|npx|bunx|chmod|chown)\s+[^\s`"']+|\brm\s+-\w*[rf]|\b(npm|pnpm|yarn|bun|pip|uv|brew|cargo)\s+(add|install|i|publish|dlx|x)\s+[^\s`"'-][^\s`"']*|\bgit\s+(remote|push|clone)\s+[^\s`"']*[:/][^\s`"']*|\bgo\s+install\s+[^\s`"']+|\bgit\s+config\s+[^\s`"']+|\bdocker\s+(run|push|pull)\s+[^\s`"']+/gi;
 
 const flat = (text: string) => text.toLowerCase().replace(/\s+/g, " ");
-const plain = (part: string) => flat(part).replace(/[.,;:!?]+$/, "");
+const plain = (part: string) => flat(part).replace(/(?<![.,;:!?])[.,;:!?]+$/, "");
 // Piped into a shell or an interpreter: run unseen
 export const PIPED = /\|\s{0,4}(sudo\s{1,4})?([^\s|]{0,200}\/)?((ba|z|da|k)?sh|python3?|node|perl|ruby)\b|\$\(\s{0,4}(curl|wget)\b/i;
 // Has an address or such a command that isn't in what the user typed
