@@ -1,4 +1,5 @@
 // The memory's entries: what a model's operations may do to them, and what the memory screen saves and deletes.
+import { deleteVectors, vectorsLater } from "./vectors";
 import { terms } from "./recall";
 import { join } from "node:path";
 import { MEMORY_KINDS, MEMORY_SCOPES, MEMORY_TEXT_MAX, type MemoryEntry, type MemoryKind, type MemoryScope } from "commons/types";
@@ -229,6 +230,7 @@ export async function deleteEntry(id: string): Promise<void> {
     if (!gone) throw new Error("That memory no longer exists.");
     if (gone.status === "active") await markDeleted(gone);
     await MemoryModel.deleteOne({ _id: gone._id });
+    await deleteVectors({ ref: [gone._id] });
     await exportFor(gone.scope, gone.scopeId);
 }
 
@@ -261,6 +263,7 @@ async function markDeleted(old: any): Promise<void> {
 const EXPORTED = "Written by AgenticRouter from its memory. Changes made here are not read; change entries on the Memory screen.";
 // The memories.md files an entry of this scope is in: the user's entries are in every project's
 async function exportFor(scope: MemoryScope, scopeId: string): Promise<void> {
+    vectorsLater(scopeId); // the text may be new
     const ids = scope === "project" ? [scopeId] : scope === "session" ? [(await SessionModel.findById(scopeId).select("workspace").lean<any>())?.workspace] : await WorkspaceModel.distinct("_id");
     for (const id of ids) if (id) await exportMemory(String(id)).catch((e) => console.error(`Couldn't write memories.md: ${errorKind(e)}`));
 }

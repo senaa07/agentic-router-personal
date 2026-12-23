@@ -1,5 +1,6 @@
 // The only thing that writes memory from chats: finished tasks queue up per chat and are read in batches by a small model,
 // in the background, one update at a time in the whole app.
+import { meaningModel, vectorsLater } from "./vectors";
 import { UNDONE } from "./recall";
 import type { MemoryStatus } from "commons/types";
 import { MemoryModel, SessionModel, SummaryModel, WorkspaceModel } from "db/client";
@@ -188,8 +189,9 @@ export function makeWriter(extractor: Extractor = real) {
         for (const { n, text } of got.summaries) {
             if (!tasks.some((t) => t.n === n) || typeof text !== "string" || !text.trim()) continue;
             const line = summaryText(text, 400);
-            await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: n }, { $set: { toN: n, text: undone.has(n) ? UNDONE + line : line, asked: askedBy(tasks.find((t) => t.n === n)!.prompt) } }, { upsert: true });
+            await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: n }, { $set: { w: workspaceId, toN: n, text: undone.has(n) ? UNDONE + line : line, asked: askedBy(tasks.find((t) => t.n === n)!.prompt) } }, { upsert: true });
         }
+        for (const w of scopeIds(ids)) vectorsLater(w);
         await exportMemory(workspaceId).catch((e) => console.error(`Couldn't write memories.md: ${errorKind(e)}`));
     }
 
@@ -236,7 +238,7 @@ export function makeWriter(extractor: Extractor = real) {
             const session = sessionId ? await SessionModel.findById(sessionId).select("memoryUpTo lastTask").lean<any>() : null;
             const s: State = (sessionId && state.get(sessionId)) || {};
             const pending = session ? Math.min(BACKLOG, Math.max(0, (session.lastTask ?? 0) - (session.memoryUpTo ?? 0))) : 0;
-            return { model, pending, running: !!s.running || (!!sessionId && queued.has(sessionId)), ...(s.lastAt && { lastAt: s.lastAt }), ...((s.error || s.skipped) && { error: s.error ?? s.skipped }) };
+            return { model, meaning: await meaningModel(), pending, running: !!s.running || (!!sessionId && queued.has(sessionId)), ...(s.lastAt && { lastAt: s.lastAt }), ...((s.error || s.skipped) && { error: s.error ?? s.skipped }) };
         },
     };
 }

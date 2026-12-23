@@ -106,6 +106,14 @@ export const Summary = new mongoose.Schema(
 Summary.index({ s: 1, level: 1, fromN: 1 }, { unique: true });
 Summary.index({ w: 1, level: 1, at: -1 }); // a project's newest
 
+// The meaning of an entry or task summary as numbers (binary float32), see services/memory/vectors.ts. w: its scope or project
+export const Vector = new mongoose.Schema(
+    { ref: { type: String, required: true }, w: { type: String, required: true }, model: String, hash: String, v: Buffer },
+    { versionKey: false },
+);
+Vector.index({ ref: 1 }, { unique: true });
+Vector.index({ w: 1, model: 1 });
+
 // An MCP server or local plugin the user can switch on per project.
 // config holds the SDK settings (command/args/env, url/headers, or path), incl. secrets
 export const Integration = new mongoose.Schema(
@@ -157,6 +165,7 @@ Session.index({ workspace: 1, updatedAt: -1, _id: -1 }); // a project's list, ne
 export const ChatMessageModel = mongoose.model("ChatMessage", ChatMessage, "messages");
 export const ChatTaskModel = mongoose.model("ChatTask", ChatTask, "tasks");
 export const MemoryModel = mongoose.model("Memory", Memory, "memories");
+export const VectorModel = mongoose.model("Vector", Vector, "vectors");
 export const SummaryModel = mongoose.model("Summary", Summary, "summaries");
 export const SessionModel = mongoose.model("Session", Session);
 export const SettingsModel = mongoose.model("Settings", Settings);

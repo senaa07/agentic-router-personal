@@ -25,7 +25,7 @@ export type MemoryEntry = {
     lastUsedAt?: string;
 };
 // ok: false: the last update failed (error) or no model is set; the prompts stay queued
-export type MemoryStatus = { model: string | null; pending: number; running: boolean; lastAt?: string; error?: string };
+export type MemoryStatus = { model: string | null; pending: number; running: boolean; meaning: string | null; lastAt?: string; error?: string };
 
 const text = z.string().trim().min(1).max(MEMORY_TEXT_MAX);
 export const ListMemoriesSchema = z.object({ workspaceId: id.optional(), sessionId: id.optional() });
