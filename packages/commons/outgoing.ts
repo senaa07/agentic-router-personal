@@ -67,7 +67,8 @@ type OutgoingBody =
       }
     | {
           type: "init";
-          workspaces: Workspace[];
+          // Each project with its newest chats, without messages; next: the cursor for list-sessions
+          workspaces: (Omit<Workspace, "sessions"> & { sessions: SessionInfo[]; next?: string })[];
       }
     | {
           type: "assistant-message";
