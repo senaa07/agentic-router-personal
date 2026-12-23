@@ -53,9 +53,11 @@ function summary(doc: any, messages: any[], tasks: any[]) {
     const agentOf = new Map(tasks.map((t) => [t.messageId, t.agent]));
     const last: Record<string, number> = {};
     let asked: string | undefined;
+    let contextAgent: string | undefined;
     for (const m of messages) {
         if (m.role === "user") asked = agentOf.get(m.id);
         else if (asked && typeof m.payload.usage?.costUsd === "number") last[asked] = m.payload.usage.costUsd;
+        if (context && m.payload.usage === context) contextAgent = asked;
     }
     const costTotals = Object.fromEntries(Object.entries(last).filter(([a]) => doc.threads?.[a] && typeof doc.costTotals?.[a] !== "number"));
     const times = tasks.flatMap((t) => [t.endedAt, t.startedAt]).map((t) => Date.parse(t)).filter(Number.isFinite);
@@ -70,7 +72,7 @@ function summary(doc: any, messages: any[], tasks: any[]) {
             inputTokens: total((u) => num(u.inputTokens) + num(u.cacheReadTokens) + num(u.cacheCreationTokens)),
             outputTokens: total((u) => num(u.outputTokens)),
             ...(costs.length && { costUsd: costs.reduce((sum, u) => sum + num(u.costUsd), 0) }),
-            ...(context && { contextTokens: context.contextTokens, contextWindow: context.contextWindow }),
+            ...(context && { contextTokens: context.contextTokens, contextWindow: context.contextWindow, contextAgent }),
         },
         updatedAt: times.length ? new Date(Math.max(...times)) : doc._id.getTimestamp(),
         // A missing or damaged costTotals is replaced, not added to

@@ -22,6 +22,8 @@ export async function sessionInfos(docs: any[]): Promise<SessionInfo[]> {
         docs.map(async (d) => {
             const id = String(d._id);
             const continuable = interrupted.has(id) ? (await chat.continuableTask(id))?.n : undefined;
+            // Context numbers of another provider, or stored before theirs was recorded, are left out
+            const { contextAgent, contextTokens, contextWindow, ...totals } = d.totals ?? {};
             return {
                 id,
                 agent: d.agent as AgentId,
@@ -30,7 +32,7 @@ export async function sessionInfos(docs: any[]): Promise<SessionInfo[]> {
                 skills: d.skills ?? [],
                 canRedo: !!d.redo,
                 count: d.count ?? 0,
-                totals: { ...NO_TOTALS, ...d.totals },
+                totals: { ...NO_TOTALS, ...totals, ...(contextAgent === d.agent && { contextTokens, contextWindow }) },
                 updatedAt: updated(d).toISOString(),
                 running: isLive(id),
                 waiting: waiting.has(id),

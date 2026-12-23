@@ -43,11 +43,13 @@ export async function addMessage(sessionId: string, message: Message, n?: number
             ...(typeof u.costUsd === "number" && { "totals.costUsd": num(u.costUsd) }),
         }),
     };
+    // With whose context it is (the task's provider): shown only while the chat is on that one
+    const context = u?.contextTokens != null && u.contextWindow && { "totals.contextTokens": u.contextTokens, "totals.contextWindow": u.contextWindow, "totals.contextAgent": n ? ((await Tasks.findOne({ s: sessionId, n }).select("agent").lean()) as Task | null)?.agent : undefined };
     const session = await SessionModel.findOneAndUpdate(
         writable(sessionId),
         {
             $inc: { lastSeq: 1, ...counted },
-            $set: { updatedAt: new Date(), ...(u?.contextTokens != null && u.contextWindow && { "totals.contextTokens": u.contextTokens, "totals.contextWindow": u.contextWindow }) },
+            $set: { updatedAt: new Date(), ...context },
         },
         { returnDocument: "after", projection: { lastSeq: 1, title: 1 } },
     ).lean();

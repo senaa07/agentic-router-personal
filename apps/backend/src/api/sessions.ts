@@ -161,7 +161,7 @@ export async function switchAgent(msg: Extract<IncomingMessgageType, { type: "sw
         if (busyWorkspaces.has(String(session.workspace))) throw new Error("This project is busy (an undo or an integration change is in progress). Try again in a moment.");
         if (session.agent !== data.agent) {
             await requireAvailable(data.agent);
-            const r = await SessionModel.updateOne({ _id: data.sessionId }, { $set: { agent: data.agent } });
+            const r = await SessionModel.updateOne({ _id: data.sessionId }, { $set: { agent: data.agent }, $unset: { "totals.contextAgent": "" } }); // switching back shows none until its next answer
             if (r.matchedCount === 0) throw new Error("Session not found. It may have been deleted.");
         }
         return { type: "session-updated", payload: await sessionState(data.sessionId, []) };

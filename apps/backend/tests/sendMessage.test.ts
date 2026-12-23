@@ -212,3 +212,30 @@ test("a provider that compacted its own thread is given the memory again", async
     await send(s._id, "three");
     expect(calls[2]!.context).toContain("Keep answers short.");
 });
+
+test("the context meter shows only numbers of the chat's current provider", async () => {
+    const { switchAgent } = await import("../src/api/sessions");
+    const { sessionInfo } = await import("../src/services/chat/info");
+    const usage = { durationMs: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0, contextWindow: 200_000 };
+    let context: number | undefined = 31_800;
+    fake(claudeAdapter, () => ({ type: "result", message: "ok", ...(context && { usage: { ...usage, contextTokens: context } }) }));
+    fake(codexAdapter, () => ({ type: "result", message: "ok", usage }));
+    const s = await newSession("claude");
+    const meter = async () => (({ contextTokens, contextWindow }) => [contextTokens, contextWindow])((await sessionInfo(String(s._id))).totals);
+    const to = (agent: string) => switchAgent({ type: "switch-agent", payload: { sessionId: String(s._id), agent } } as never) as Promise<any>;
+    await send(s._id, "one");
+    expect(await meter()).toEqual([31_800, 200_000]);
+    context = undefined; // stopped early: no usage
+    await send(s._id, "two");
+    expect(await meter()).toEqual([31_800, 200_000]);
+    expect((await to("codex")).payload.session.totals.contextTokens).toBeUndefined();
+    await send(s._id, "three", { mode: "acceptEdits" });
+    expect(await meter()).toEqual([undefined, undefined]);
+    expect((await to("claude")).payload.session.totals.contextTokens).toBeUndefined();
+    context = 40_000;
+    await send(s._id, "four");
+    expect(await meter()).toEqual([40_000, 200_000]);
+    // stored before the provider was recorded: not shown
+    await SessionModel.updateOne({ _id: s._id }, { $unset: { "totals.contextAgent": "" } });
+    expect(await meter()).toEqual([undefined, undefined]);
+});
