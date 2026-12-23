@@ -105,7 +105,9 @@ const work = async () => {
         if (!vectors) return;
         const owners = ["user", ...Object.values(projects).map((p) => p.id)];
         for (const w of owners) await vectors.fillVectors(w);
-        const wanted = (await db.MemoryModel.countDocuments({ status: "active", scopeId: { $in: owners } })) + (await db.SummaryModel.countDocuments({ level: 0, w: { $in: owners.slice(1) } }));
+        // the app indexes at most the newest 5,000 task summaries of a project
+        let wanted = await db.MemoryModel.countDocuments({ status: "active", scopeId: { $in: owners } });
+        for (const w of owners.slice(1)) wanted += Math.min(5000, await db.SummaryModel.countDocuments({ level: 0, w }));
         const there = await (db as any).VectorModel.countDocuments({ w: { $in: owners } });
         if (there < wanted) throw new Error(`Only ${there} of ${wanted} vectors are there, so this would not measure finding by meaning.`);
     }
