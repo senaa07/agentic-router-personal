@@ -148,7 +148,7 @@ const Row = ({ name, title, text, badges, label, installing, onOpen }: { name: s
 type Detail = { kind: "mcp"; server: CatalogServer } | { kind: "plugin"; plugin: MarketplacePlugin };
 
 // Top bar: find and install MCP servers and plugins, then switch them on per project
-export function Marketplace({ workspace }: { workspace?: Workspace }) {
+export function Marketplace({ workspace }: { workspace?: Omit<Workspace, "sessions"> }) {
     const { socket, workspaces, integrations } = useContext(AppContext);
     const [open, setOpen] = useState(false);
     const [tab, setTab] = useState<Tab>("mcp");

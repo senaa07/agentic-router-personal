@@ -2,7 +2,6 @@ import { useSocket } from "./hooks/useSocket";
 import { AppContext, type ProviderCheck } from "./context/AppContext";
 import type {
     OutgoingMessageType,
-    Session,
     SkillInfo,
     Integration,
     AgentId,
@@ -11,7 +10,6 @@ import type {
     ProviderId,
     UpdateSettingsSchemaType,
     ModelOption,
-    Workspace,
 } from "commons/types";
 import { Button } from "@/components/ui/button";
 import { ProviderPicker, type SwitchRequest } from "./TaskPanel";
@@ -25,28 +23,42 @@ import { useLocalModels } from "./useLocalModels";
 import { switchHeard, type PendingModel } from "./localModelsFlow";
 import { Toaster, toast } from "sonner";
 import "./index.css";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Sidebar } from "./Sidebar";
-import { send, type LiveRun, NEW_RUN, type EditMode, EDIT_MODES } from "./shared";
+import { send, sessionLabel, type EditMode, EDIT_MODES } from "./shared";
+import { useChats } from "./useChats";
+import { findRow } from "./chatState";
+import { MemoryView } from "./Memory";
+import { SearchDialog } from "./Search";
+import { Shortcuts } from "./Shortcuts";
+import { notify } from "./notifications";
 import { Conversation } from "./Conversation";
 import { PromptsDialog } from "./Prompts";
 import { ProfileMenu } from "./Settings";
 
 export function App() {
     const { socket, status } = useSocket();
-    const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-    const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-    // In-progress agent runs (streamed text + tools so far), keyed by sessionId
-    const [liveRuns, setLiveRuns] = useState<Record<string, LiveRun>>({});
-    const updateRun = (sessionId: string, f: (run: LiveRun) => LiveRun) =>
-        setLiveRuns((runs) => ({
-            ...runs,
-            [sessionId]: f(runs[sessionId] ?? NEW_RUN),
-        }));
-    const endRun = (sessionId: string) =>
-        setLiveRuns(({ [sessionId]: _, ...rest }) => rest);
-    // A run this tab didn't start (or started before a reload) still counts: the session's latest task says it is running
-    const runOf = (s?: Session) => (s ? (liveRuns[s.id] ?? (s.tasks.at(-1)?.status === "running" ? NEW_RUN : undefined)) : undefined);
+    // The open chat is kept over a reload, so a running reply is seen again
+    const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionStorage.getItem("chat"));
+    useEffect(() => {
+        if (activeSessionId) sessionStorage.setItem("chat", activeSessionId);
+        else sessionStorage.removeItem("chat");
+    }, [activeSessionId]);
+    const chats = useChats(socket, status === "open", activeSessionId);
+    const workspaces = chats.state.projects;
+    const activeSession = findRow(chats.state, activeSessionId);
+    const running = !!activeSessionId && (!!chats.state.runs[activeSessionId] || !!activeSession?.running);
+    const [jump, setJump] = useState<{ sessionId: string; seq: number }>();
+    const [searching, setSearching] = useState(false);
+    // A chat opened from search, a memory or a notification; seq: the message to scroll to
+    const openChat = useCallback((sessionId: string, seq?: number) => {
+        location.hash = "#/";
+        setActiveSessionId(sessionId);
+        setJump(seq === undefined ? undefined : { sessionId, seq });
+        chats.jump(sessionId, seq);
+    }, []);
+    const rows = useRef(chats.state);
+    rows.current = chats.state;
     // Model list per agent, and which agents exist / can run (for the New session picker)
     const [models, setModels] = useState<
         Partial<Record<AgentId, ModelOption[]>>
@@ -55,9 +67,6 @@ export function App() {
     const activeWorkspace = workspaces.find((w) =>
         w.sessions.some((s) => s.id === activeSessionId),
     );
-    const activeSession = workspaces
-        .flatMap((w) => w.sessions)
-        .find((s) => s.id === activeSessionId);
     // A typed /switch: ProviderPicker handles it like a pick from its menu
     const [switchRequest, setSwitchRequest] = useState<SwitchRequest | null>(null);
     const local = useLocalModels(socket, status === "open");
@@ -141,13 +150,8 @@ export function App() {
                     );
                     return;
                 }
-                if (data.type === "init") {
-                    // Newest first, so a just-added workspace shows at the top
-                    setWorkspaces([...data.workspaces].reverse());
-                    // Fresh connection: events from runs on the old one are lost, and
-                    // their results are already in `workspaces` if they finished
-                    setLiveRuns({});
-                }
+                chats.heard(data);
+                notify(data, (id) => sessionLabel(findRow(rows.current, id) ?? ({} as never)), openChat);
                 if (data.type === "integrations") {
                     setIntegrations(data.payload.integrations);
                 }
@@ -159,20 +163,7 @@ export function App() {
                         [sessionId]: skills,
                     }));
                 }
-                if (data.type === "session-tools-updated") {
-                    const { id, skills } = data.payload;
-                    setWorkspaces((workspaces) =>
-                        workspaces.map((w) => ({
-                            ...w,
-                            sessions: w.sessions.map((s) =>
-                                s.id === id
-                                    ? { ...s, skills }
-                                    : s,
-                            ),
-                        })),
-                    );
-                    toast.success("Session skills & tools saved");
-                }
+                if (data.type === "session-tools-updated") toast.success("Session skills & tools saved");
                 // The Marketplace shows its own test results (in the dialog, or as a toast once if it was closed)
                 if (data.type === "integration-tested" && !data.requestId?.startsWith("mp")) {
                     const { id, name, ok, status, error } = data.payload;
@@ -220,152 +211,9 @@ export function App() {
                     // The Marketplace dialog shows its own errors next to the control (its request ids start with "mp")
                     // Search and details of Discover do the same ("lm"), and so does a model that didn't load ("ld")
                     if (!/^(mp|lm|ld)/.test(data.requestId ?? "")) toast.error(data.payload.message);
-                    const { sessionId } = data.payload;
-                    if (sessionId) endRun(sessionId);
                 }
-                if (data.type === "workspace-updated") {
-                    const { id, integrations } = data.payload;
-                    setWorkspaces((workspaces) =>
-                        workspaces.map((w) => (w.id === id ? { ...w, integrations } : w)),
-                    );
-                }
-                if (data.type === "workspace-created") {
-                    setWorkspaces((workspaces) =>
-                        workspaces.some((w) => w.id === data.payload.id)
-                            ? workspaces
-                            : [{ ...data.payload, integrations: [], sessions: [] }, ...workspaces],
-                    );
-                }
-                if (data.type === "session-created") {
-                    const { id, workspaceId, agent, fromOtherTab, name, messages } = data.payload;
-                    setWorkspaces((workspaces) =>
-                        workspaces.map((w) =>
-                            w.id === workspaceId && !w.sessions.some((s) => s.id === id)
-                                ? {
-                                      ...w,
-                                      sessions: [
-                                          ...w.sessions,
-                                          {
-                                              id,
-                                              agent,
-                                              ...(name && { name }),
-                                              messages: messages ?? [],
-                                              tasks: [],
-                                              canRedo: false,
-                                          },
-                                      ],
-                                  }
-                                : w,
-                        ),
-                    );
-                    if (!fromOtherTab) setActiveSessionId(id);
-                }
-                if (data.type === "session-updated") {
-                    const { id, agent, tasks, canRedo } = data.payload;
-                    setWorkspaces((workspaces) =>
-                        workspaces.map((w) => ({
-                            ...w,
-                            sessions: w.sessions.map((s) =>
-                                s.id === id
-                                    ? { ...s, agent, tasks, canRedo }
-                                    : s,
-                            ),
-                        })),
-                    );
-                }
-                if (
-                    data.type === "message-added" ||
-                    data.type === "assistant-message"
-                ) {
-                    const { sessionId, message } = data.payload;
-                    setWorkspaces((workspaces) =>
-                        workspaces.map((w) => ({
-                            ...w,
-                            sessions: w.sessions.map((s) =>
-                                s.id === sessionId
-                                    ? {
-                                          ...s,
-                                          // Every tab gets the reply, and a reloaded one may have read it from the database already
-                                          messages: s.messages.some((m) => m.id === message.id) ? s.messages : [...s.messages, message],
-                                      }
-                                    : s,
-                            ),
-                        })),
-                    );
-                    // User message starts a live run; the final reply ends it
-                    if (data.type === "message-added") {
-                        updateRun(sessionId, () => NEW_RUN);
-                    } else {
-                        endRun(sessionId);
-                    }
-                }
-                if (data.type === "workspace-deleted") {
-                    // Conversation falls back to "Select a session" if the active one was inside
-                    setWorkspaces((workspaces) =>
-                        workspaces.filter((w) => w.id !== data.payload.id),
-                    );
-                }
-                if (data.type === "session-deleted") {
-                    const { id } = data.payload;
-                    setWorkspaces((workspaces) =>
-                        workspaces.map((w) => ({
-                            ...w,
-                            sessions: w.sessions.filter((s) => s.id !== id),
-                        })),
-                    );
-                    setActiveSessionId((active) =>
-                        active === id ? null : active,
-                    );
-                    endRun(id);
-                }
-                if (data.type === "session-renamed") {
-                    const { id, name } = data.payload;
-                    setWorkspaces((workspaces) =>
-                        workspaces.map((w) => ({
-                            ...w,
-                            sessions: w.sessions.map((s) =>
-                                s.id === id ? { ...s, name } : s,
-                            ),
-                        })),
-                    );
-                }
-                if (data.type === "tool-use") {
-                    const { sessionId, tool } = data.payload;
-                    updateRun(sessionId, (run) => ({
-                        ...run,
-                        tools: [...run.tools, tool],
-                    }));
-                }
-                if (data.type === "text-delta") {
-                    const { sessionId, text } = data.payload;
-                    updateRun(sessionId, (run) => ({
-                        ...run,
-                        text: run.text + text,
-                    }));
-                }
-                if (data.type === "permission-request") {
-                    const { sessionId, request } = data.payload;
-                    updateRun(sessionId, (run) => ({
-                        ...run,
-                        // A tab can be told of a request twice: when it was sent and when this tab connected
-                        approvals: run.approvals.some((a) => a.requestId === request.requestId) ? run.approvals : [...run.approvals, request],
-                    }));
-                }
-                if (data.type === "permission-resolved") {
-                    const { sessionId, requestId } = data.payload;
-                    updateRun(sessionId, (run) => ({
-                        ...run,
-                        approvals: run.approvals.filter(
-                            (a) => a.requestId !== requestId,
-                        ),
-                    }));
-                }
-                if (data.type === "stop-requested") {
-                    updateRun(data.payload.sessionId, (run) => ({
-                        ...run,
-                        stopping: true,
-                    }));
-                }
+                if (data.type === "session-created" && !data.payload.fromOtherTab) setActiveSessionId(data.payload.id);
+                if (data.type === "session-deleted") setActiveSessionId((active) => (active === data.payload.id ? null : active));
             };
         }
     }, [socket]);
@@ -375,7 +223,7 @@ export function App() {
         if (!same) {
             const to = agents.find((a) => a.id === agent);
             if (!to?.available) return void toast.error(`${to?.name ?? agent} isn't available: ${to?.reason ?? "not installed"}`);
-            if (runOf(activeSession)) return void toast.error("Stop the running task before switching provider.");
+            if (running) return void toast.error("Stop the running task before switching provider.");
         }
         location.hash = "#/";
         if (!same) return setSwitchRequest({ agent, model });
@@ -388,7 +236,6 @@ export function App() {
             value={{
                 workspaces,
                 socket,
-                setWorkspaces,
                 integrations,
                 skillLists,
                 skillAgents,
@@ -436,12 +283,20 @@ export function App() {
                     <div className="flex min-h-0 min-w-0 flex-1 flex-col" hidden={view !== "models"}>
                         <MyModels />
                     </div>
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col" hidden={view !== "memory"}>
+                        <MemoryView shown={view === "memory"} activeSessionId={activeSessionId} onOpen={openChat} />
+                    </div>
                     <div className="flex min-h-0 min-w-0 flex-1" hidden={view !== "chat"}>
                     <aside className="flex w-72 shrink-0 flex-col border-r max-md:w-56">
                         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
                             <Sidebar
                                 activeSessionId={activeSessionId}
-                                setActiveSessionId={setActiveSessionId}
+                                setActiveSessionId={(id) => {
+                                    setJump(undefined);
+                                    setActiveSessionId(id);
+                                }}
+                                chats={chats.state}
+                                onSearch={() => setSearching(true)}
                             />
                         </div>
                         <ProfileMenu from={settingsFrom} onClosed={() => setSettingsFrom(null)} />
@@ -451,9 +306,10 @@ export function App() {
                             {activeSession && (
                                 <ProviderPicker
                                     session={activeSession}
+                                    tasks={chats.state.chats[activeSession.id]?.tasks ?? []}
                                     agents={agents}
                                     mode={mode}
-                                    running={!!runOf(activeSession)}
+                                    running={running}
                                     socket={socket}
                                     modeLabel={(m) => EDIT_MODES.find((e) => e.value === m)?.label ?? m}
                                     request={switchRequest}
@@ -463,6 +319,16 @@ export function App() {
                             )}
                             <Marketplace workspace={activeWorkspace} />
                             <PromptsDialog />
+                            <Shortcuts
+                                onNew={() => {
+                                    const project = activeWorkspace ?? workspaces[0];
+                                    if (!project) return void toast.error("Add a project first.");
+                                    location.hash = "#/";
+                                    send(socket, { type: "create-session", payload: { workspaceId: project.id, agent: settings?.defaults.agent ?? "claude" } });
+                                }}
+                                onSearch={() => setSearching(true)}
+                                onStop={() => running && view === "chat" && send(socket, { type: "stop-run", payload: { sessionId: activeSessionId! } })}
+                            />
                             <Button
                                 variant="ghost"
                                 size="icon"
@@ -480,7 +346,8 @@ export function App() {
                         </header>
                         <Conversation
                             sessionId={activeSessionId}
-                            liveRun={runOf(activeSession)}
+                            chats={chats}
+                            jump={jump}
                             models={models}
                             modelFor={settings?.defaults.models ?? {}}
                             mode={mode}
@@ -491,6 +358,11 @@ export function App() {
                     </div>
                 </div>
             </div>
+            <SearchDialog
+                open={searching}
+                onClose={() => setSearching(false)}
+                onPick={(hit) => openChat(hit.sessionId, hit.seq)}
+            />
         </AppContext.Provider>
     );
 }
