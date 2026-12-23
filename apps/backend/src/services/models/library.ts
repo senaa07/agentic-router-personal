@@ -2,12 +2,13 @@
 import { statfs } from "node:fs/promises";
 import { homedir, totalmem } from "node:os";
 import { dirname, join } from "node:path";
-import type { LocalModelsState, ModelDownload, OutgoingMessageType } from "commons/types";
-import { copyName, installedModels, loaded, notRunning, ollama, removeCopies, removeOrphanCopies, sameModel, version } from "../../lib/ollama";
+import type { LoadSettings, LocalModelsState, ModelDownload, OutgoingMessageType } from "commons/types";
+import { inMemory, installedModels, keep, loaded, notRunning, ollama, removeCopies, removeOrphanCopies, sameModel, version } from "../../lib/ollama";
 import { errorKind } from "../../lib/errors";
 import { modelsInUse } from "../../lib/running";
 import { getAdapter, listAgents } from "../../adapters/index";
-import { getContextSize, setContextSize } from "../settings/settings";
+import { forgetPrepared, loadModel } from "../../adapters/local";
+import { getModelSettings, setModelSettings } from "../settings/settings";
 import { downloadSize } from "./hub";
 
 type Send = (m: OutgoingMessageType) => void;
@@ -37,12 +38,21 @@ export async function localState(): Promise<LocalModelsState> {
     const state: LocalModelsState = { ollama: { running: false }, installed: [], downloads: [], memory: totalmem(), freeDisk: await freeDisk() };
     try {
         const running = { running: true, version: await version() };
-        const inMemory = await loaded();
+        const list = await loaded();
         state.installed = await Promise.all(
             (await installedModels()).map(async (m) => {
-                // Loaded as itself or as one of the app's copies
-                const held = inMemory.find((l) => sameModel(l.name, m.name) || l.name.startsWith(copyName(m.name, "")));
-                return { ...m, context: (await getContextSize(m.name)) ?? null, loadedContext: held?.context_length, loadedBytes: held?.size ?? held?.size_vram };
+                const held = inMemory(list, m.name)[0]; // loaded as itself or as one of the app's copies
+                const ends = Date.parse(held?.expires_at ?? "");
+                return {
+                    ...m,
+                    settings: await getModelSettings(m.name),
+                    loading: [...loads.values()].some((l) => l.name === m.name) || undefined,
+                    inUse: modelsInUse.some((n) => sameModel(n, m.name)) || undefined,
+                    loadedContext: held?.context_length,
+                    loadedBytes: held?.size ?? held?.size_vram,
+                    // "Until ejected" comes as a date centuries away
+                    unloadsAt: ends < Date.now() + 365 * 86_400_000 ? held!.expires_at : undefined,
+                };
             }),
         );
         state.ollama = running;
@@ -53,6 +63,18 @@ export async function localState(): Promise<LocalModelsState> {
     }
     state.downloads = [...downloads.values()].map(plain);
     return state;
+}
+
+// Sends the state as it is now. One after another: a slow earlier read must not arrive after a newer one
+let sending: Promise<unknown> = Promise.resolve();
+export function sendState(send: Send): Promise<LocalModelsState> {
+    const next = sending.then(async () => {
+        const state = await localState();
+        send({ type: "local-models", payload: state });
+        return state;
+    });
+    sending = next.catch(() => {}); // the caller has the error
+    return next;
 }
 
 // The chat's model list and provider list, sent again when what they are made of changed
@@ -68,9 +90,7 @@ export async function announceModels(state: LocalModelsState, send: Send): Promi
 
 // After something happened on its own (a download ended): everything to every tab
 async function publish(send: Send) {
-    const state = await localState();
-    send({ type: "local-models", payload: state });
-    await announceModels(state, send);
+    await announceModels(await sendState(send), send);
 }
 
 // Returns once the download has started (or is refused); it goes on by itself
@@ -170,11 +190,58 @@ async function installed(name: string) {
 export async function deleteModel(name: string): Promise<void> {
     const model = await installed(name);
     if (modelsInUse.some((n) => sameModel(n, model.name))) throw new Error("An agent is working with this model. Stop it first.");
+    cancelLoads(model.name);
     await removeCopies(model.name);
     await ollama("/api/delete", { method: "DELETE", body: { model: model.name } });
-    await setContextSize(model.name, null);
+    await setModelSettings(model.name, null);
+    forgetPrepared();
 }
 
-export async function setModelContext(name: string, size: number | null): Promise<void> {
-    await setContextSize((await installed(name)).name, size);
+// Loads nothing
+export async function saveSettings(name: string, settings: LoadSettings): Promise<void> {
+    await setModelSettings((await installed(name)).name, settings);
+}
+
+// Loads asked for by hand, by model and settings: asking twice shares one
+const loads = new Map<string, { name: string; stop: AbortController; done: Promise<void> }>();
+
+export async function startLoad(name: string, settings: LoadSettings | undefined, send: Send): Promise<void> {
+    const model = await installed(name);
+    if (!model.chat) throw new Error(`${model.name} only makes embeddings, so there is nothing to load it for.`);
+    if (settings) await setModelSettings(model.name, settings);
+    const key = JSON.stringify([model.name, await getModelSettings(model.name)]);
+    let load = loads.get(key);
+    if (!load) {
+        const stop = new AbortController();
+        // Waits for the "loading" state to go out before the load can end
+        const done = (async () => {
+            await sendState(send);
+            try {
+                await loadModel(model, stop.signal);
+            } catch (e) {
+                throw stop.signal.aborted ? new Error(`Loading ${model.name} was cancelled.`) : e;
+            }
+        })().finally(async () => {
+            loads.delete(key);
+            await sendState(send);
+        });
+        loads.set(key, (load = { name: model.name, stop, done }));
+    }
+    await load.done;
+}
+
+function cancelLoads(name: string) {
+    for (const l of loads.values()) if (l.name === name) l.stop.abort();
+}
+
+// Out of memory, not off the disk. A load still on its way is cancelled
+export async function ejectModel(name: string): Promise<void> {
+    const model = await installed(name);
+    if (modelsInUse.some((n) => sameModel(n, model.name))) throw new Error("An agent is working with this model. Stop it first, then eject it.");
+    cancelLoads(model.name);
+    forgetPrepared();
+    const held = async () => inMemory(await loaded(), model.name);
+    for (const m of await held()) await keep(m.name, 0);
+    // Ollama unloads just after answering: waited for, so the state sent next is true
+    for (let i = 0; i < 20 && (await held()).length; i++) await Bun.sleep(100);
 }

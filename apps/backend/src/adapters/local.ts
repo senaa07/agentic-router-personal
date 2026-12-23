@@ -1,10 +1,9 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
-import type { InstalledModel } from "commons/types";
-import { contextCopy, installedModels, loadedContext, notRunning, ollamaUrl, sameModel, version } from "../lib/ollama";
-import { modelsInUse } from "../lib/running";
-import { getContextSize } from "../services/settings/settings";
+import { contextCopy, type Installed as InstalledModel, installedModels, load, notRunning, ollamaUrl, sameModel, version } from "../lib/ollama";
+import { modelsInUse, onModelUse } from "../lib/running";
+import { getModelSettings } from "../services/settings/settings";
 import { claudeAdapter, runClaude, type Backend } from "./claude";
 import type { AgentAdapter, RunContext, RunResult } from "./types";
 
@@ -94,7 +93,7 @@ const minimum = (model: InstalledModel) => (model.capabilities.includes("tools")
 
 export function withAdvice(result: RunResult): RunResult {
     if (result.type !== "error" || !/prompt is too long|thrashing/i.test(result.message)) return result;
-    return { ...result, message: `${result.message}\n\nChoose 32k or more in Settings > Local models.` };
+    return { ...result, message: `${result.message}\n\nChoose 32k or more in the model's load settings in My Models.` };
 }
 
 // No name: the first model that can use tools, else the first. A name that is gone is an error, never another model
@@ -102,23 +101,54 @@ async function pick(name: string | undefined): Promise<InstalledModel> {
     const models = await chatModels();
     const found = name ? models.find((m) => sameModel(m.name, name)) : (models.find((m) => m.capabilities.includes("tools")) ?? models[0]);
     if (found) return found;
-    throw new Error(name ? `The model "${name}" isn't installed. Pick another one next to the message box.` : "No local chat model is installed. Get one in Settings > Local models.");
+    throw new Error(name ? `The model "${name}" isn't installed. Pick another one next to the message box.` : "No local chat model is installed. Get one in Discover.");
 }
 
-// The model, the name Ollama runs it by and its real window. Loads it if the window has to be asked
-async function prepare(model: InstalledModel, signal: AbortSignal) {
-    const size = await getContextSize(model.name);
-    // A chosen size that is too small is refused by run(): no copy is made for it
-    if (size && Math.min(size, model.maxContext ?? size) < minimum(model)) return { model, runAs: model.name, window: Math.min(size, model.maxContext ?? size) };
-    if (size) {
+// Why a model can't work in this window; undefined: it can
+function tooSmall(model: InstalledModel, window: number): string | undefined {
+    if (window >= minimum(model)) return undefined;
+    const need = model.capabilities.includes("tools") ? "for agent work. Choose 32k" : "to chat. Choose 8k";
+    return `${model.name} runs with ${window} tokens of context, too few ${need} or more in its load settings in My Models.`;
+}
+
+// Loads the model as the app's settings say: the name Ollama runs it by and its real window
+async function prepare(model: InstalledModel, signal: AbortSignal): Promise<{ runAs: string; window: number }> {
+    const { context: size, keepAlive } = await getModelSettings(model.name);
+    let window = size ? Math.min(size, model.maxContext ?? size) : undefined;
+    // A chosen size that is too small is refused by the caller: nothing is made or loaded for it
+    if (window && window < minimum(model)) return { runAs: model.name, window };
+    let runAs = model.name;
+    if (window) {
         try {
-            return { model, runAs: await contextCopy(model.name, size, signal), window: Math.min(size, model.maxContext ?? size) };
+            runAs = await contextCopy(model.name, size!, signal);
         } catch (e) {
             if (signal.aborted) throw e;
             console.error(`Couldn't make the ${size}-token copy of ${model.name}, so it runs with Ollama's own size: ${e instanceof Error ? e.message : String(e)}`);
+            window = undefined;
         }
     }
-    return { model, runAs: model.name, window: await loadedContext(model.name, signal) };
+    const got = await load(runAs, keepAlive, signal);
+    window ??= got;
+    if (!window) throw new Error("Ollama didn't say how much context the model has. Update Ollama, or choose a context size in the model's load settings.");
+    return { runAs, window };
+}
+
+// What contextCap prepared, for the run() that follows it moments later: used once, and only if the model and its settings are the same
+let ready: { key: string; at: number; runAs: string; window: number } | undefined;
+const keyOf = async (m: InstalledModel) => JSON.stringify([m.name, m.modifiedAt, await getModelSettings(m.name)]);
+// After an eject or a delete
+export const forgetPrepared = () => void (ready = undefined);
+
+async function prepareForRun(model: InstalledModel, signal: AbortSignal) {
+    const kept = ready;
+    ready = undefined;
+    return kept && Date.now() - kept.at < 60_000 && kept.key === (await keyOf(model)) ? kept : prepare(model, signal);
+}
+
+// For the Load button: throws what run() would say about a window that is too small
+export async function loadModel(model: InstalledModel, signal: AbortSignal): Promise<void> {
+    const problem = tooSmall(model, (await prepare(model, signal)).window);
+    if (problem) throw new Error(problem);
 }
 
 export const localAdapter: AgentAdapter = {
@@ -133,7 +163,7 @@ export const localAdapter: AgentAdapter = {
         try {
             await version();
             if ((await chatModels()).length) return { ok: true };
-            return { ok: false, reason: "No local chat model is installed. Get one in Settings > Local models." };
+            return { ok: false, reason: "No local chat model is installed. Get one in Discover." };
         } catch (e) {
             return { ok: false, reason: e instanceof Error ? e.message : notRunning() };
         }
@@ -155,7 +185,11 @@ export const localAdapter: AgentAdapter = {
 
     async contextCap(name, signal) {
         // At most 15% of the window, at about 3.5 characters a token
-        return Math.floor((await prepare(await pick(name), signal)).window * 0.15 * 3.5);
+        const model = await pick(name);
+        const key = await keyOf(model);
+        const made = await prepare(model, signal);
+        ready = { ...made, key, at: Date.now() };
+        return Math.floor(made.window * 0.15 * 3.5);
     },
 
     async run(ctx) {
@@ -163,17 +197,19 @@ export const localAdapter: AgentAdapter = {
         try {
             const model = await pick(ctx.model);
             modelsInUse.push((claimed = model.name)); // not deletable while it loads and runs
-            const { runAs, window } = await prepare(model, ctx.signal);
-            if (window < minimum(model)) {
-                const agent = model.capabilities.includes("tools");
-                return { type: "error", message: `${model.name} runs with ${window} tokens of context, too few ${agent ? "for agent work. Choose 32k" : "to chat. Choose 8k"} or more in Settings > Local models.` };
-            }
+            const { runAs, window } = await prepareForRun(model, ctx.signal);
+            onModelUse.changed?.(); // in use and in memory now
+            const problem = tooSmall(model, window);
+            if (problem) return { type: "error", message: problem };
             return withAdvice(await runOn(ctx, model, runAs, window, await localSettings(ctx.cwd)));
         } catch (e) {
             if (ctx.signal.aborted) return { type: "stopped", message: "" };
             return { type: "error", message: e instanceof Error ? e.message : String(e) };
         } finally {
-            if (claimed) modelsInUse.splice(modelsInUse.indexOf(claimed), 1);
+            if (claimed) {
+                modelsInUse.splice(modelsInUse.indexOf(claimed), 1);
+                onModelUse.changed?.();
+            }
         }
     },
 };
@@ -196,10 +232,11 @@ async function runOn(ctx: RunContext, model: InstalledModel, runAs: string, wind
     };
     const backend: Backend = {
         env: async () => env,
+        timed: true,
         denyRead: found.denyRead,
         options,
         // The CLI assumes Claude's window and prices: neither is true here
-        usage: ({ costUsd: _, ...u }) => ({ ...u, model: model.name, contextWindow: window }),
+        usage: ({ costUsd: _, ...u }, speed) => ({ ...u, ...speed, model: model.name, contextWindow: window }),
     };
     const result = await runClaude(
         { ...ctx, model: runAs, effort: undefined, skills: [], integrations: agent ? ctx.integrations : [], limits: { maxTurns: ctx.limits.maxTurns } },

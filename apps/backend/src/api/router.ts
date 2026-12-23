@@ -51,7 +51,9 @@ function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMess
         case "download-model":
         case "cancel-download":
         case "delete-model":
-        case "set-model-context": return handleModels(client, msg);
+        case "set-model-settings":
+        case "load-model":
+        case "eject-model": return handleModels(client, msg);
         default: throw new Error(`Unknown message type: ${(msg as any).type}`);
     }
 }

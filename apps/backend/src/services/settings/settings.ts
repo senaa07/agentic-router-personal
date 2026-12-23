@@ -1,3 +1,4 @@
+import { DEFAULT_KEEP_ALIVE, type LoadSettings } from "commons/types";
 import type {
     AgentId,
     ClientSettings,
@@ -8,7 +9,7 @@ import { SettingsModel } from "db/client";
 
 type Settings = Omit<ClientSettings, "providers"> & {
     apiKeys: Partial<Record<ProviderId, string>>;
-    modelContext: { model: string; size: number }[]; // local models; sent with them, not with the settings
+    modelContext: { model: string; context: number | null; keepAlive: number }[]; // local models; sent with them, not with the settings
 };
 
 type VerifyResult = { ok: boolean; message: string };
@@ -96,7 +97,8 @@ function normalize(doc: any): Settings {
             maxBudgetUsd: doc?.limits?.maxBudgetUsd ?? null,
         },
         apiKeys: doc?.apiKeys ?? {},
-        modelContext: (doc?.modelContext ?? []).map((c: { model: string; size: number }) => ({ model: c.model, size: c.size })),
+        // An entry from before keepAlive existed gets the default
+        modelContext: (doc?.modelContext ?? []).map((c: { model: string; size?: number; keepAlive?: number }) => ({ model: c.model, context: c.size ?? null, keepAlive: c.keepAlive ?? DEFAULT_KEEP_ALIVE })),
     };
 }
 
@@ -124,15 +126,16 @@ export async function getApiKey(
     return (await getSettings()).apiKeys[provider] || undefined;
 }
 
-export async function getContextSize(model: string): Promise<number | undefined> {
-    return (await getSettings()).modelContext.find((c) => c.model === model)?.size;
+export async function getModelSettings(model: string): Promise<LoadSettings> {
+    const found = (await getSettings()).modelContext.find((c) => c.model === model);
+    return { context: (found?.context ?? null) as LoadSettings["context"], keepAlive: (found?.keepAlive ?? DEFAULT_KEEP_ALIVE) as LoadSettings["keepAlive"] };
 }
 
-// null: back to Ollama's own size
-export async function setContextSize(model: string, size: number | null): Promise<void> {
+// null: forgets the model
+export async function setModelSettings(model: string, settings: LoadSettings | null): Promise<void> {
     await getSettings(); // makes the document
     await SettingsModel.updateOne({ _id: "app" }, { $pull: { modelContext: { model } } });
-    if (size) await SettingsModel.updateOne({ _id: "app" }, { $push: { modelContext: { model, size } } });
+    if (settings) await SettingsModel.updateOne({ _id: "app" }, { $push: { modelContext: { model, size: settings.context, keepAlive: settings.keepAlive } } });
     cache = null;
 }
 

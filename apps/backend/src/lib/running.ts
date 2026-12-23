@@ -9,3 +9,5 @@ export const busyWorkspaces = new Set<string>();
 
 // The local model of each run in progress, once per run: such a model can't be deleted
 export const modelsInUse: string[] = [];
+// Set by the server: the page shows which models are in use
+export const onModelUse: { changed?: () => void } = {};

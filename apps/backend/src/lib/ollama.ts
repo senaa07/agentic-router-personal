@@ -51,7 +51,8 @@ type Tag = { name: string; size: number; digest: string; modified_at?: string; d
 type Show = { capabilities?: string[]; model_info?: Record<string, unknown> };
 
 const tags = async () => (await json<{ models?: Tag[] }>("/api/tags")).models ?? [];
-export const loaded = async () => (await json<{ models?: { name: string; context_length?: number; size_vram?: number; size?: number }[] }>("/api/ps")).models ?? [];
+type Loaded = { name: string; context_length?: number; size_vram?: number; size?: number; expires_at?: string };
+export const loaded = async () => (await json<{ models?: Loaded[] }>("/api/ps")).models ?? [];
 
 // The app's own copies of a model with another context size (they share its weights). Never listed as models
 const COPIES = "agenticrouter/";
@@ -59,10 +60,33 @@ const COPIES = "agenticrouter/";
 export const copyName = (model: string, size: number | "") =>
     `${COPIES}${model.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").slice(-60).replace(/^[^a-z0-9]+/, "")}-${Bun.hash(model).toString(16).slice(0, 8)}:${size}`;
 
+// What is read from Ollama's lists; the app's own state is added by services/models
+export type Installed = Omit<InstalledModel, "settings">;
+
 // What /api/show said, by digest: it never changes for the same content
 const shown = new Map<string, Show>();
 
-export async function installedModels(): Promise<InstalledModel[]> {
+// The memory one token of context takes (f16 keys and values for every layer). Sliding windows and state-space
+// layers keep less than that, so for them there is no number rather than a wrong one
+function bytesPerToken(info: Record<string, unknown>): number | undefined {
+    const arch = String(info["general.architecture"]);
+    if (/gemma[23]|gpt-?oss|cohere2|mamba|jamba|rwkv|lfm2|plamo|falcon_?h|nemotron_h|granitehybrid|qwen3next|qwen35/i.test(arch)) return undefined;
+    if (Object.keys(info).some((k) => /sliding_window|\.ssm\./.test(k))) return undefined;
+    const num = (key: string) => (typeof info[`${arch}.${key}`] === "number" ? (info[`${arch}.${key}`] as number) : undefined);
+    const layers = num("block_count");
+    const heads = num("attention.head_count");
+    const kvHeads = info[`${arch}.attention.head_count_kv`] ?? heads; // one number, or one per layer
+    const perHead = heads && num("embedding_length") ? num("embedding_length")! / heads : undefined;
+    const width = (num("attention.key_length") ?? perHead ?? NaN) + (num("attention.value_length") ?? perHead ?? NaN);
+    const allHeads = Array.isArray(kvHeads) ? (kvHeads.length === layers ? kvHeads.reduce((n, h) => n + Number(h), 0) : NaN) : Number(kvHeads) * (layers ?? NaN);
+    const bytes = allHeads * width * 2;
+    return bytes > 0 ? Math.round(bytes) : undefined;
+}
+
+// What /api/ps says of this model, loaded as itself or as one of the app's copies
+export const inMemory = (list: Loaded[], model: string) => list.filter((l) => sameModel(l.name, model) || l.name.startsWith(copyName(model, "")));
+
+export async function installedModels(): Promise<Installed[]> {
     const list = (await tags()).filter((t) => !t.name.startsWith(COPIES));
     return Promise.all(
         list.map(async (t) => {
@@ -82,6 +106,7 @@ export async function installedModels(): Promise<InstalledModel[]> {
                 capabilities: said.filter((c): c is ModelCapability => ["tools", "vision", "thinking", "embedding"].includes(c)),
                 chat: said.includes("completion") || !said.includes("embedding"),
                 repo,
+                bytesPerToken: bytesPerToken(show.model_info ?? {}),
                 modifiedAt: t.modified_at,
             };
         }),
@@ -117,10 +142,14 @@ export async function removeOrphanCopies(inUse: string[]): Promise<void> {
     }
 }
 
-// Loads the model into memory and says how much context it got. Loading can take minutes
-export async function loadedContext(model: string, signal: AbortSignal): Promise<number> {
-    await (await ollama("/api/generate", { body: { model }, signal, timeout: 300_000 })).text();
-    const size = (await loaded()).find((m) => sameModel(m.name, model))?.context_length;
-    if (!size) throw new Error("Ollama didn't say how much context the model has. Update Ollama, or choose a context size in Settings > Local models.");
-    return size;
+// -1: until it is ejected. 0: take it out of memory now (that never loads it)
+export const keep = (model: string, minutes: number, signal?: AbortSignal) =>
+    ollama("/api/generate", { body: { model, keep_alive: minutes > 0 ? `${minutes}m` : minutes }, signal, timeout: minutes ? 300_000 : 10_000 }).then((r) => r.text());
+
+// Loads the model into memory, to stay that long after its last use, and says how much context it got. Loading can take minutes
+export async function load(model: string, minutes: number, signal: AbortSignal): Promise<number | undefined> {
+    await keep(model, minutes, signal);
+    const list = await loaded();
+    // A copy shares its model's runner, which keeps the name it was first loaded by
+    return (list.find((l) => sameModel(l.name, model)) ?? inMemory(list, model)[0])?.context_length;
 }

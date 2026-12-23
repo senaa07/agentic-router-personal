@@ -1,8 +1,8 @@
-import { DownloadModelSchema, ListLocalModelsSchema, LocalModelSchema, ModelDetailsSchema, SearchModelsSchema, SetModelContextSchema, type IncomingMessgageType, type ModelsIncoming, type OutgoingMessageType } from "commons/types";
+import { DownloadModelSchema, ListLocalModelsSchema, LocalModelSchema, ModelDetailsSchema, SearchModelsSchema, LoadModelSchema, SetModelSettingsSchema, type IncomingMessgageType, type ModelsIncoming, type OutgoingMessageType } from "commons/types";
 import type { Client } from "../lib/client";
 import { invalid } from "../middleware/validate";
 import { modelDetails, searchModels } from "../services/models/hub";
-import { announceModels, cancelDownload, deleteModel, localState, setModelContext, startDownload } from "../services/models/library";
+import { announceModels, cancelDownload, deleteModel, ejectModel, localState, saveSettings, startDownload, startLoad } from "../services/models/library";
 
 function read<T>(type: string, schema: { safeParse(v: unknown): { success: true; data: T } | { success: false; error: { issues: { message: string }[] } } }, payload: unknown): T {
     const parsed = schema.safeParse(payload);
@@ -34,11 +34,19 @@ export async function handleModels(client: Client, msg: Extract<IncomingMessgage
         case "delete-model":
             await deleteModel(read(msg.type, LocalModelSchema, msg.payload).name);
             break;
-        case "set-model-context": {
-            const { name, size } = read(msg.type, SetModelContextSchema, msg.payload);
-            await setModelContext(name, size);
+        case "set-model-settings": {
+            const { name, settings } = read(msg.type, SetModelSettingsSchema, msg.payload);
+            await saveSettings(name, settings);
             break;
         }
+        case "load-model": {
+            const { name, settings } = read(msg.type, LoadModelSchema, msg.payload);
+            await startLoad(name, settings, all);
+            break;
+        }
+        case "eject-model":
+            await ejectModel(read(msg.type, LocalModelSchema, msg.payload).name);
+            break;
     }
     await announceModels(await localState(), all);
     // Read again: a download can end while the lists above are being made, and must not come back as running
