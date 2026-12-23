@@ -89,3 +89,24 @@ test("a summary of the provider's own tasks isn't told back; the others' tasks i
     await mongoose.connection.collection("tasks").updateMany({ s: new mongoose.Types.ObjectId(id), n: 2 }, { $set: { agent: "codex" } });
     expect(await ask()).not.toContain("group-of-four");
 });
+
+test("after a switch, \"continue\" finds the facts and the earlier work about what was being done", async () => {
+    await saveEntry({ kind: "fact", scope: "user", text: "Stripe webhooks need the raw request body.", pinned: false });
+    for (let i = 0; i < 9; i++) await saveEntry({ kind: "fact", scope: "user", text: `Unrelated ${i} ${"z".repeat(300)}`, pinned: false });
+    await did(await chat(here, { name: "Payments" }), "Fixed the Stripe webhook signature check.");
+    const id = await chat(here, { threads: { claude: "t" } });
+    await did(id, "add a retry to the stripe webhook handler");
+    const session = (await SessionModel.findById(id).lean<any>())!;
+    const text = await contextFor(session, "codex", "continue", 200_000, { dirs: dirsFor({ id: here, name: "p" }, id) });
+    expect(text).toContain("raw request body"); // first, though it is the oldest
+    expect(text).toContain('Chat "Payments"');
+    // Of the others only the newest, up to 800 characters
+    expect(text).toContain("Unrelated 8");
+    expect(text).not.toContain("Unrelated 0");
+});
+
+test("a caught-up provider is given only what fits", async () => {
+    const id = await chat(here, { threads: { claude: "t" }, told: { claude: new Date(Date.now() + 60_000) } });
+    await saveEntry({ kind: "fact", scope: "user", text: "The office is on the third floor.", pinned: true });
+    expect(await tell(id, "continue")).toBe("");
+});

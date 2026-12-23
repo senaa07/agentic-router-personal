@@ -31,10 +31,18 @@ export function terms(text: string): Map<string, number> {
     return found;
 }
 
+// What to look for. A prompt that says little ("continue", "yes do it") borrows the words of what the chat was about,
+// which count less than its own
+export function asking(prompt: string, context = ""): Map<string, number> {
+    const asked = terms(prompt);
+    if (asked.size < 2) for (const [term, weight] of terms(context)) if (!asked.has(term)) asked.set(term, weight / 2);
+    return asked;
+}
+
 // The items that fit the prompt, best first; among equals in the order given. A weak match is left out: wrong context
 // costs more than none
-export function rank<T extends { text: string }>(prompt: string, items: T[], termsOf: (item: T) => Map<string, number> = (i) => terms(i.text)): T[] {
-    const asked = terms(prompt);
+export function rank<T extends { text: string }>(prompt: string | Map<string, number>, items: T[], termsOf: (item: T) => Map<string, number> = (i) => terms(i.text)): T[] {
+    const asked = typeof prompt === "string" ? terms(prompt) : prompt;
     if (!asked.size || !items.length) return [];
     const matches = items.map((item) => {
         const own = termsOf(item);
@@ -46,7 +54,7 @@ export function rank<T extends { text: string }>(prompt: string, items: T[], ter
     const rare = (t: string) => df.get(t)! <= Math.max(2, n * 0.1);
     const fits = (found: string[]) =>
         // a name or command, two words of which one isn't everywhere, or one word hardly anything else has
-        found.some((t) => asked.get(t) === 3 && rare(t)) ||
+        found.some((t) => asked.get(t)! > 1 && rare(t)) ||
         (found.length >= 2 && found.some(rare)) ||
         found.some((t) => t.length >= 4 && df.get(t)! <= Math.max(1, n * 0.01));
     return matches
@@ -67,8 +75,7 @@ async function fillWorkspaces(): Promise<void> {
     const project = new Map(sessions.map((d) => [String(d._id), d.workspace]));
     for (const s of chats) {
         const w = project.get(String(s));
-        if (w) await SummaryModel.updateMany({ s, level: 0 }, { w });
-        else await SummaryModel.deleteMany({ s }); // left of a chat that is gone
+        if (w) await SummaryModel.updateMany({ s, level: 0 }, { w }); // else left of a chat that is gone: never matched
     }
 }
 
@@ -87,12 +94,12 @@ function termsOf(d: any) {
 export type Related = { id: string; line: string };
 
 // Earlier tasks of the project that fit the prompt, best first. skip: a task the provider knows of
-export async function related(a: { workspaceId: string; prompt: string; skip: (d: { id: string; sessionId: string; n: number }) => boolean }): Promise<Related[]> {
-    if (!terms(a.prompt).size) return [];
+export async function related(a: { workspaceId: string; asked: Map<string, number>; skip: (d: { id: string; sessionId: string; n: number }) => boolean }): Promise<Related[]> {
+    if (!a.asked.size) return [];
     await fillWorkspaces();
     const summaries = await SummaryModel.find({ w: a.workspaceId, level: 0 }).sort({ at: -1 }).limit(NEWEST).select("s fromN text at").lean<any[]>();
     const open = summaries.filter((d) => !d.text.startsWith(UNDONE) && !a.skip({ id: String(d._id), sessionId: String(d.s), n: d.fromN }));
-    const best = rank(a.prompt, open, termsOf).slice(0, SHOWN);
+    const best = rank(a.asked, open, termsOf).slice(0, SHOWN);
     if (!best.length) return [];
     const chats = await SessionModel.find({ _id: { $in: best.map((d) => d.s) }, workspace: a.workspaceId }).select("name title").lean<any[]>();
     const tasks = await ChatTaskModel.find({ $or: best.map((d) => ({ s: d.s, n: d.fromN })) }).select("s n agent status").lean<any[]>();
