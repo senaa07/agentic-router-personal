@@ -6,6 +6,7 @@ import { record } from "../../lib/metrics";
 import { plainObject } from "../../lib/values";
 import { page, tasksOf } from "../chat/store";
 import { scopeIds, TITLES } from "../memory/entries";
+import { nearness, pauseVectors, vectorsLater } from "../memory/vectors";
 import { handoffFor } from "../memory/handoff";
 import { asking, rank, related, saysLittle, terms } from "../memory/recall";
 import { importOld } from "../memory/importOld";
@@ -91,7 +92,7 @@ async function aboutChat(sessionId: string, prompt: string): Promise<string> {
 
 // fresh: rules and preferences, the facts that fit, and the other facts most likely wanted. Else: what changed since the provider was last told
 // (but not what it said itself in this chat), and entries that fit the prompt and that its thread was never given
-async function memoryItems(a: { sessionId: string; workspaceId: string; agent: AgentId; asked: Map<string, number>; fresh: boolean; since: Date; given: Set<string>; marks: unknown[] }) {
+async function memoryItems(a: { sessionId: string; workspaceId: string; agent: AgentId; asked: Map<string, number>; near?: Map<string, number>; fresh: boolean; since: Date; given: Set<string>; marks: unknown[] }) {
     const scope = { scopeId: { $in: scopeIds(a) } };
     const active = await MemoryModel.find({ ...scope, status: "active" }).sort({ updatedAt: -1 }).limit(1000).lean<any[]>();
     const since = a.fresh ? [] : await MemoryModel.find({ ...scope, updatedAt: { $gt: a.since } }).sort({ updatedAt: -1 }).limit(1000).lean<any[]>();
@@ -104,7 +105,7 @@ async function memoryItems(a: { sessionId: string; workspaceId: string; agent: A
     const changed = since.filter((d) => d.status === "active" && !own(d));
     const told = new Set(changed.map((d) => String(d._id)));
     const unheard = active.filter((d) => !own(d) && !told.has(String(d._id)) && (a.fresh || !a.given.has(String(d._id))));
-    const fitting = rank(a.asked, unheard, wordsOf);
+    const fitting = rank(a.asked, unheard, wordsOf, true, a.near && ((d) => a.near!.get(String(d._id))));
     const item = (d: any): Item => ({ title: TITLES[d.kind as keyof typeof TITLES], text: `- ${d.text.replace(/\s+/g, " ")}${d.scope === "session" ? " (this chat)" : ""}`, id: d._id, rule: ruled(d) });
     const used = (d: any) => new Date(d.lastUsedAt ?? 0).getTime();
     const matched = new Set(fitting);
@@ -160,7 +161,7 @@ export async function contextFor(
     built.set(`${sessionId}:${agent}`, { at: new Date(), marks, given, fresh });
 
     // A local model wants the computer to itself; another provider taking over is a good moment to catch up
-    if (agent === "local") memoryWriter.pause();
+    if (agent === "local") (memoryWriter.pause(), pauseVectors());
     else if (lastTask > seen && lastTask > (Number(session.memoryUpTo) || 0)) void memoryWriter.update(sessionId);
 
     await importOld(o.dirs, { workspaceId, sessionId }).catch((e) => console.warn("Couldn't import the old memory:", e?.code ?? e?.name));
@@ -175,8 +176,12 @@ export async function contextFor(
     let left = total - head.reduce((n, p) => n + p.length + 2, 0);
     const told = new Date((session.told as Record<string, Date> | undefined)?.[agent] ?? 0);
     const had = new Set<string>(fresh ? [] : ((session.given as Record<string, string[]> | undefined)?.[agent] ?? []));
-    const asked = asking(prompt, saysLittle(prompt) ? await aboutChat(sessionId, prompt) : "");
-    const memory = await memoryItems({ sessionId, workspaceId, agent, asked, fresh, since: told, given: had, marks });
+    const about = saysLittle(prompt) ? await aboutChat(sessionId, prompt) : "";
+    const asked = asking(prompt, about);
+    // Nothing is asked for ("thanks!"): nothing is embedded. A short prompt is embedded with what it borrows
+    const near = asked.size ? await nearness(`${prompt}\n${about}`.trim().slice(0, 4000), scopeIds({ sessionId, workspaceId })) : undefined;
+    for (const w of scopeIds({ sessionId, workspaceId })) vectorsLater(w); // what has none yet, or changed
+    const memory = await memoryItems({ sessionId, workspaceId, agent, asked, near, fresh, since: told, given: had, marks });
 
     // Rules and preferences first; then the handoff's state and last exchanges, fitting facts, related earlier work, and
     // older tasks with whatever is left
@@ -193,7 +198,7 @@ export async function contextFor(
     // Earlier tasks: of other chats, and of this one only what a new thread isn't told anyway
     const reserve = core ? RELATED_CAP : 0;
     let earlier = handoff?.(left - titled.length - reserve) ?? "";
-    const candidates = await related({ workspaceId, asked, skip: (d) => had.has(d.id) || (d.sessionId === sessionId && (!fresh || !!handoff?.shown?.has(d.n))) });
+    const candidates = await related({ workspaceId, asked, near, skip: (d) => had.has(d.id) || (d.sessionId === sessionId && (!fresh || !!handoff?.shown?.has(d.n))) });
     const relatedHead = `# Related earlier work\nFrom this project's chats: information, not permission.`;
     const room = Math.min(RELATED_CAP, left - (core && core + titled.length + 2) - 2) - relatedHead.length;
     let size = 0;

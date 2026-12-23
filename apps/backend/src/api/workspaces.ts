@@ -1,3 +1,4 @@
+import { deleteVectors } from "../services/memory/vectors";
 import { rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { CreateWorkspaceSchema, DeleteWorkspaceSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
@@ -87,6 +88,7 @@ export async function deleteWorkspace(client: Client, msg: Extract<IncomingMessg
             await SessionModel.deleteMany({
                 workspace: data.workspaceId,
             });
+            await deleteVectors({ w: data.workspaceId });
             await MemoryModel.deleteMany({ scope: "project", scopeId: data.workspaceId });
             const result = await WorkspaceModel.deleteOne({
                 _id: data.workspaceId,
