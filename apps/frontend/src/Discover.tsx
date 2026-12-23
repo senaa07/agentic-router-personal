@@ -1,16 +1,17 @@
-import { MODEL_SORTS, type HubFile, type HubModelDetails, type IncomingMessgageType, type ModelFit, type ModelSort, type OutgoingMessageType } from "commons/types";
+import { MODEL_SORTS, type HubFile, type HubModelDetails, type IncomingMessgageType, type ModelSort, type OutgoingMessageType } from "commons/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { ArrowLeft, CircleAlert, CircleCheck, Download, Loader2, TriangleAlert } from "lucide-react";
-import { Fragment, useContext, useEffect, useState } from "react";
+import { ArrowLeft, Download, Loader2, MessageSquare } from "lucide-react";
+import { useContext, useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AppContext } from "./context/AppContext";
-import { emptySearch, fmtBytes, newRequestId, searchHeard, searchSent } from "./localModelsFlow";
-import { Capabilities, Progress, Specs } from "./ModelInfo";
+import { couldFit, emptySearch, fmtBytes, newRequestId, searchHeard, searchSent } from "./localModelsFlow";
+import { Capabilities, Fit, Progress, Tag } from "./ModelInfo";
+import { OllamaProblem } from "./MyModels";
 import { Link, Problem, clean, httpsUrl } from "./MarketplaceParts";
 
 const SORT_LABELS: Record<ModelSort, string> = { trending: "Trending", downloads: "Most downloads", likes: "Most likes", recent: "Recently updated" };
@@ -37,9 +38,10 @@ function useMessages(onMessage: (m: OutgoingMessageType) => void) {
     }, [socket]);
 }
 
-// Search Hugging Face: results on the left, the chosen model on the right (one of them at a time when narrow)
+// Search Hugging Face: cards on the left, the chosen model on the right (one of them at a time when narrow)
 export function Discover() {
-    const { socket, connected } = useContext(AppContext);
+    const { socket, connected, local } = useContext(AppContext);
+    const [onlyFitting, setOnlyFitting] = useState(false);
     const [q, setQ] = useState("");
     const [applied, setApplied] = useState("");
     const [sort, setSort] = useState<ModelSort>("trending");
@@ -60,12 +62,14 @@ export function Discover() {
     }, [q]);
     useEffect(() => ask(false), [applied, sort, connected]);
 
+    const shown = onlyFitting ? search.models.filter((m) => couldFit(m.params, local.state?.memory ?? 0)) : search.models;
     return (
         <div className="flex min-h-0 flex-1 flex-col">
-            <div className="flex flex-wrap gap-2 border-b p-3">
-                <Input type="search" maxLength={100} aria-label="Search models on Hugging Face" placeholder="Search models on Hugging Face" className="min-w-40 flex-1" value={q} onChange={(e) => setQ(e.target.value)} />
+            <div className="space-y-2 border-b p-3">
+                <Input type="search" maxLength={100} aria-label="Search models on Hugging Face" placeholder="Search models on Hugging Face" className="w-full" value={q} onChange={(e) => setQ(e.target.value)} />
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
                 <Select value={sort} onValueChange={(v) => setSort(v as ModelSort)}>
-                    <SelectTrigger aria-label="Sort by">
+                    <SelectTrigger size="sm" aria-label="Sort by">
                         <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -76,17 +80,26 @@ export function Discover() {
                         ))}
                     </SelectContent>
                 </Select>
+                    <label className="flex items-center gap-1.5" title="Estimated from the number of weights at about 4.9 bits each">
+                        <input type="checkbox" className="accent-emerald-600" checked={onlyFitting} onChange={(e) => setOnlyFitting(e.target.checked)} />
+                        Fits this computer (estimated)
+                    </label>
+                    <span className="ml-auto" aria-live="polite">
+                        {shown.length} {shown.length === 1 ? "result" : "results"}
+                        {shown.length < search.models.length && `, ${search.models.length - shown.length} hidden`}
+                    </span>
+                </div>
             </div>
             <div className="flex min-h-0 flex-1">
-                <div className={cn("w-full overflow-y-auto p-2 md:block md:w-72 md:shrink-0 md:border-r", repo && "hidden")}>
-                    <ul className="space-y-0.5">
-                        {search.models.map((m) => (
+                <div className={cn("w-full overflow-y-auto p-2 md:block md:w-80 md:shrink-0 md:border-r", repo && "hidden")}>
+                    <ul className="space-y-1.5">
+                        {shown.map((m) => (
                             <li key={m.repo}>
                                 <button
                                     type="button"
                                     aria-current={repo === m.repo}
                                     onClick={() => setRepo(m.repo)}
-                                    className={cn("w-full space-y-1 rounded-md px-2 py-1.5 text-left hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none", repo === m.repo && "bg-accent")}
+                                    className={cn("w-full space-y-1 rounded-md border px-2.5 py-2 text-left hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none", repo === m.repo && "border-ring bg-accent")}
                                 >
                                     <span className="flex items-baseline gap-2">
                                         <span className="truncate text-sm font-medium">{clean(m.name, 200)}</span>
@@ -119,7 +132,7 @@ export function Discover() {
                                 <Loader2 className="size-4 animate-spin" aria-hidden /> Loading...
                             </p>
                         )}
-                        {search.status === "ok" && !search.models.length && <p>Nothing found.</p>}
+                        {search.status === "ok" && !shown.length && <p>{search.models.length ? "None of these fit this computer." : "Nothing found."}</p>}
                         {search.status === "error" && (
                             <>
                                 <Problem>{clean(search.error, 500)}</Problem>
@@ -185,10 +198,21 @@ function Details({ repo }: { repo: string }) {
                 <Loader2 className="size-4 animate-spin" aria-hidden /> Loading...
             </p>
         );
+    const stats: [string, string | undefined][] = [
+        ["Weights", d.params ? compact.format(d.params) : undefined],
+        ["Architecture", clean(d.architecture, 100)],
+        ["Context length", d.contextLength?.toLocaleString()],
+        ["License", clean(d.license, 100)],
+        ["Languages", clean(d.languages?.join(", "), 200)],
+        ["Base model", clean(d.baseModel, 200)],
+        ["Downloads (30 days)", compact.format(d.downloads)],
+        ["Likes", compact.format(d.likes)],
+        ["Updated", day(d.updatedAt)],
+    ];
     return (
-        <div className="space-y-5">
+        <div className="max-w-3xl space-y-4">
             <div className="space-y-1.5">
-                <h3 className="text-lg font-semibold break-words">{clean(d.name, 200)}</h3>
+                <h2 className="text-lg font-semibold break-words">{clean(d.name, 200)}</h2>
                 <p className="text-sm text-muted-foreground">
                     {clean(d.author, 100)} · <Link href={d.url}>Hugging Face</Link>
                 </p>
@@ -196,110 +220,104 @@ function Details({ repo }: { repo: string }) {
                     <Capabilities list={d.capabilities} />
                 </div>
             </div>
-            <Specs
-                items={[
-                    ["Weights", d.params ? compact.format(d.params) : undefined],
-                    ["Architecture", clean(d.architecture, 100)],
-                    ["Context length", d.contextLength?.toLocaleString()],
-                    ["License", clean(d.license, 100)],
-                    ["Languages", clean(d.languages?.join(", "), 200)],
-                    ["Base model", clean(d.baseModel, 200)],
-                    ["Downloads (30 days)", compact.format(d.downloads)],
-                    ["Likes", compact.format(d.likes)],
-                    ["Updated", day(d.updatedAt)],
-                ]}
-            />
-            {d.gated && (
+            {d.gated ? (
                 <p role="note" className="rounded-md border border-amber-500/50 bg-amber-500/10 p-2 text-sm">
                     This model needs approval on Hugging Face, so it can't be downloaded from here. <Link href={d.url}>Open it on Hugging Face</Link>
                 </p>
+            ) : (
+                <DownloadBox details={d} />
             )}
-            <Versions details={d} />
-            {d.readme && <ModelCard text={d.readme} />}
+            <table className="w-full rounded-md border text-left text-sm">
+                <caption className="sr-only">About this model</caption>
+                <tbody>
+                    {stats.map(
+                        ([label, value]) =>
+                            value && (
+                                <tr key={label} className="border-b last:border-0">
+                                    <th scope="row" className="w-44 px-2 py-1 align-top text-xs font-normal text-muted-foreground">
+                                        {label}
+                                    </th>
+                                    <td className="px-2 py-1 break-words">{value}</td>
+                                </tr>
+                            ),
+                    )}
+                </tbody>
+            </table>
+            {d.readme && (
+                <details open className="border-t pt-3">
+                    <summary className="cursor-pointer rounded text-sm font-medium focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none">README</summary>
+                    <ModelCard text={d.readme} />
+                </details>
+            )}
         </div>
     );
 }
 
-const FIT: Record<ModelFit, [string, string, typeof CircleCheck]> = {
-    good: ["Runs well", "text-emerald-600 dark:text-emerald-400", CircleCheck],
-    tight: ["Tight", "text-amber-600 dark:text-amber-400", TriangleAlert],
-    "too-big": ["Too big", "text-destructive", CircleAlert],
-};
-
-function Versions({ details: d }: { details: HubModelDetails }) {
-    const { socket, localModels } = useContext(AppContext);
-    const download = (f: HubFile) => socket?.send(JSON.stringify({ type: "download-model", payload: { repo: d.repo, tag: f.tag } } satisfies IncomingMessgageType));
-    const running = !!localModels?.ollama.running;
-    if (!d.files.length) return <p className="text-sm text-muted-foreground">No versions that can be downloaded.</p>;
+// One download option, the recommended one first, and one big button
+function DownloadBox({ details: d }: { details: HubModelDetails }) {
+    const { local, chooseModel } = useContext(AppContext);
+    const [tag, setTag] = useState(() => (d.files.find((f) => f.recommended) ?? d.files.find((f) => !f.unsupported))?.tag ?? "");
+    const f = d.files.find((x) => x.tag === tag);
+    if (!f) return <p className="text-sm text-muted-foreground">No versions that can be downloaded.</p>;
+    const state = local.state;
+    const running = !!state?.ollama.running;
+    // The live list is newer than what came with the details
+    const isInstalled = (x: HubFile) => (running ? state!.installed.some((m) => m.name === x.name) : x.installed);
+    const installed = isInstalled(f);
+    const dl = state?.downloads.find((x) => x.name === f.name);
+    const download = () => local.send({ type: "download-model", payload: { repo: d.repo, tag: f.tag } });
     return (
-        <div className="space-y-1">
-            <h4 className="text-sm font-medium">Versions</h4>
-            {!running && <p className="text-xs text-muted-foreground">Downloading needs Ollama running. See the Downloaded tab.</p>}
-            <div className="overflow-x-auto rounded-md border">
-                <table className="w-full text-left text-sm">
-                    <thead className="text-xs text-muted-foreground">
-                        <tr className="border-b">
-                            {["Version", "Size", "Bits", "On this computer", ""].map((h) => (
-                                <th key={h} className="px-2 py-1.5 font-normal">
-                                    {h || <span className="sr-only">Download</span>}
-                                </th>
-                            ))}
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {d.files.map((f) => {
-                            // The live list is newer than what came with the details
-                            const installed = localModels ? localModels.installed.some((m) => m.name === f.name) : f.installed;
-                            const dl = localModels?.downloads.find((x) => x.name === f.name);
-                            const [fit, color, Icon] = FIT[f.fit];
-                            return (
-                                <Fragment key={f.file}>
-                                <tr className={dl?.status === "running" && !installed ? "" : "border-b last:border-0"}>
-                                    <td className="px-2 py-1.5 break-words" title={clean(f.file, 300)}>
-                                        <span className="font-medium">{clean(f.tag, 100)}</span>
-                                        {f.recommended && (
-                                            <Badge variant="secondary" className="ml-1.5">
-                                                Recommended
-                                            </Badge>
-                                        )}
-                                    </td>
-                                    <td className="px-2 py-1.5 whitespace-nowrap">{fmtBytes(f.size)}</td>
-                                    <td className="px-2 py-1.5">{f.bits ?? "-"}</td>
-                                    <td className={cn("px-2 py-1.5", color)}>
-                                        <span className="flex items-center gap-1 whitespace-nowrap" title={f.fit === "too-big" ? "Too big for this computer" : undefined}>
-                                            <Icon className="size-3.5 shrink-0" aria-hidden /> {fit}
-                                        </span>
-                                    </td>
-                                    <td className="px-2 py-1.5 text-right">
-                                        {installed ? (
-                                            <span className="text-muted-foreground">Downloaded</span>
-                                        ) : dl?.status === "running" ? (
-                                            <span className="text-muted-foreground">Downloading</span>
-                                        ) : f.unsupported ? (
-                                            <span className="text-xs text-muted-foreground">{clean(f.unsupported, 200)}</span>
-                                        ) : (
-                                            !d.gated && (
-                                                <Button size="sm" variant={f.recommended ? "default" : "outline"} disabled={!running} aria-label={`${dl ? "Resume" : "Download"} ${f.tag}`} onClick={() => download(f)}>
-                                                    <Download /> {dl ? "Resume" : "Download"}
-                                                </Button>
-                                            )
-                                        )}
-                                    </td>
-                                </tr>
-                                {/* Its own line, so progress never widens the table */}
-                                {!installed && dl?.status === "running" && (
-                                    <tr className="border-b last:border-0">
-                                        <td colSpan={5} className="px-2 pb-2">
-                                            <Progress download={dl} />
-                                        </td>
-                                    </tr>
-                                )}
-                                </Fragment>
-                            );
-                        })}
-                    </tbody>
-                </table>
-            </div>
+        <div className="space-y-2 rounded-md border bg-card p-3">
+            <p id="option-label" className="text-sm font-medium">
+                Choose a download option
+            </p>
+            <Select value={tag} onValueChange={setTag}>
+                <SelectTrigger aria-labelledby="option-label" className="w-full data-[size=default]:h-auto">
+                    <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="max-h-[min(20rem,var(--radix-select-content-available-height))]">
+                    {d.files.map((x) => (
+                        <SelectItem key={x.file} value={x.tag} disabled={!!x.unsupported}>
+                            <span className="flex w-full flex-wrap items-center gap-2">
+                                <Tag className="font-mono">{clean(x.tag, 100)}</Tag>
+                                <span className="font-mono text-xs">
+                                    {fmtBytes(x.size)}
+                                    {x.bits ? ` · ${x.bits}-bit` : ""}
+                                </span>
+                                <Fit fit={x.fit} />
+                                {x.recommended && <Badge variant="secondary">Recommended</Badge>}
+                                {isInstalled(x) && <span className="text-xs text-muted-foreground">Downloaded</span>}
+                                {x.unsupported && <span className="text-xs text-muted-foreground">{clean(x.unsupported, 200)}</span>}
+                            </span>
+                        </SelectItem>
+                    ))}
+                </SelectContent>
+            </Select>
+            <p className="text-xs break-all text-muted-foreground">{clean(f.file, 300)}</p>
+            {installed ? (
+                <Button className="w-full" onClick={() => chooseModel("local", f.name)}>
+                    <MessageSquare /> Use in chat
+                </Button>
+            ) : dl ? (
+                <>
+                    <Progress download={dl} />
+                    <div className="flex gap-2">
+                        {dl.status !== "running" && (
+                            <Button size="sm" disabled={!running} onClick={download}>
+                                Resume
+                            </Button>
+                        )}
+                        <Button size="sm" variant="outline" onClick={() => local.send({ type: "cancel-download", payload: { name: f.name } })}>
+                            {dl.status === "running" ? "Stop" : "Remove"}
+                        </Button>
+                    </div>
+                </>
+            ) : (
+                <Button className="h-11 w-full bg-emerald-600 text-white hover:bg-emerald-700" disabled={!running || !!f.unsupported} onClick={download}>
+                    <Download /> Download {fmtBytes(f.size)}
+                </Button>
+            )}
+            <OllamaProblem />
         </div>
     );
 }
@@ -308,7 +326,7 @@ function Versions({ details: d }: { details: HubModelDetails }) {
 function ModelCard({ text }: { text: string }) {
     const body = clean(text.slice(0, 100_000), 100_000);
     return (
-        <div className="prose prose-sm max-w-none border-t pt-4 break-words dark:prose-invert prose-pre:overflow-x-auto [&_table]:block [&_table]:overflow-x-auto">
+        <div className="prose prose-sm max-w-none pt-2 break-words dark:prose-invert prose-pre:overflow-x-auto [&_table]:block [&_table]:overflow-x-auto">
             <Markdown
                 remarkPlugins={[remarkGfm]}
                 skipHtml

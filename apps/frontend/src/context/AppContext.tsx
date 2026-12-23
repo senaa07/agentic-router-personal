@@ -3,7 +3,6 @@ import type {
     AgentInfo,
     ClientSettings,
     Integration,
-    LocalModelsState,
     ModelOption,
     ProviderId,
     SkillInfo,
@@ -11,6 +10,7 @@ import type {
     Workspace,
 } from "commons/types";
 import { createContext } from "react";
+import type { LocalModels } from "../useLocalModels";
 
 // A provider's latest Verify result, or "pending" while it runs
 export type ProviderCheck = { ok: boolean; message: string } | "pending";
@@ -31,7 +31,7 @@ export const AppContext = createContext<{
         local?: (s: ClientSettings) => ClientSettings,
     ) => void;
     connected: boolean;
-    localModels: LocalModelsState | null;
+    local: LocalModels; // Ollama's models and downloads
     // Sets the model, and switches the open session first if it runs on another provider
     chooseModel: (agent: AgentId, model: string) => void;
     providerChecks: Partial<Record<ProviderId, ProviderCheck>>;
@@ -52,7 +52,7 @@ export const AppContext = createContext<{
     settings: null,
     saveSettings: () => {},
     connected: false,
-    localModels: null,
+    local: null as never, // App always provides it
     chooseModel: () => {},
     providerChecks: {},
     setProviderChecks: () => {},
