@@ -46,6 +46,11 @@ export function Sidebar({
     const [filter, setFilter] = useState("");
     const [asked, setAsked] = useState<string>(); // the cursor whose answer is awaited
     const q = filter.trim().toLowerCase();
+    const [opened, setOpened] = useState<string[]>([]);
+    // While filtering, the projects with a match are open and the others hidden
+    const shown = workspaces
+        .map((w) => ({ w, sessions: q ? w.sessions.filter((s) => sessionLabel(s).toLowerCase().includes(q)) : w.sessions }))
+        .filter((x) => !q || x.sessions.length);
     const defaultAgent = settings?.defaults.agent ?? "claude";
     // The default agent (Settings > Defaults) first
     const pickerAgents = [...agents].sort(
@@ -111,8 +116,16 @@ export function Sidebar({
                 </Button>
             </div>
 
-            <Accordion type="multiple" className="space-y-2">
-                {workspaces.map((w) => (
+            {q && !shown.length && (
+                <p role="status" className="px-1 text-sm text-muted-foreground">
+                    No listed session matches.{" "}
+                    <button type="button" className="underline" onClick={onSearch}>
+                        Search everything
+                    </button>
+                </p>
+            )}
+            <Accordion type="multiple" className="space-y-2" value={q ? shown.map((x) => x.w.id) : opened} onValueChange={(v) => !q && setOpened(v)}>
+                {shown.map(({ w, sessions }) => (
                     <AccordionItem
                         key={w.id}
                         value={w.id}
@@ -175,7 +188,7 @@ export function Sidebar({
                             </DropdownMenu>
                         </div>
                         <AccordionContent className="space-y-1">
-                            {w.sessions.filter((s) => !q || sessionLabel(s).toLowerCase().includes(q)).map((s) => (
+                            {sessions.map((s) => (
                                 <ContextMenu key={s.id} modal={false}>
                                     <ContextMenuTrigger asChild>
                                         <button
