@@ -61,6 +61,9 @@ function capabilities(r: Repo): ModelCapability[] {
 
 function toModel(r: Repo): HubModel {
     const [author = "", ...rest] = r.id.split("/");
+    // Hugging Face's number of weights is sometimes plainly wrong: left out when the name says something else
+    const named = Number(/(?<![\w.])(\d+(?:\.\d+)?)B(?![a-z0-9])/i.exec(rest.join("/"))?.[1]) * 1e9;
+    const params = r.gguf?.total && !(r.gguf.total > named * 1.5 || r.gguf.total < named / 1.5) ? r.gguf.total : undefined;
     return {
         repo: r.id,
         author,
@@ -68,7 +71,7 @@ function toModel(r: Repo): HubModel {
         downloads: r.downloads ?? 0,
         likes: r.likes ?? 0,
         updatedAt: r.lastModified,
-        params: r.gguf?.total,
+        params,
         architecture: r.gguf?.architecture,
         contextLength: r.gguf?.context_length,
         license: r.cardData?.license ?? r.tags?.find((t) => t.startsWith("license:"))?.slice(8),
@@ -129,7 +132,7 @@ export function groupFiles(repo: string, siblings: { rfilename: string; size?: n
     const distance = (f: (typeof out)[number]) => (usual ? Math.abs(f.size - usual) : Math.abs((f.bits ?? 16) - 4.9));
     const best = good.sort((a, b) => distance(a) - distance(b))[0];
     if (best) best.recommended = true;
-    return out.map(({ quant: _, ...f }) => f).sort((a, b) => a.size - b.size);
+    return out.map(({ quant: _, ...f }) => f).sort((a, b) => Number(b.recommended) - Number(a.recommended) || a.size - b.size);
 }
 
 const repoInfo = async (repo: string) => JSON.parse((await get(`/api/models/${repo}?blobs=true`)).text) as Repo;
@@ -152,9 +155,10 @@ export async function modelDetails(repo: string): Promise<HubModelDetails> {
     const r = await repoInfo(repo);
     // Ollama not running: nothing counts as installed, and the details still show
     const installed = await installedModels().then((l) => l.map((m) => m.name), () => []);
+    const model = toModel(r);
     return {
-        ...toModel(r),
-        files: groupFiles(repo, r.siblings ?? [], r.gguf?.total, installed),
+        ...model,
+        files: groupFiles(repo, r.siblings ?? [], model.params, installed),
         readme: await readme(repo),
         url: `https://huggingface.co/${repo}`,
         baseModel: list(r.cardData?.base_model)?.[0],

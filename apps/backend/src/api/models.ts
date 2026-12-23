@@ -40,9 +40,9 @@ export async function handleModels(client: Client, msg: Extract<IncomingMessgage
             break;
         }
     }
-    const state = await localState();
-    const answer: OutgoingMessageType = { type: "local-models", payload: state };
+    await announceModels(await localState(), all);
+    // Read again: a download can end while the lists above are being made, and must not come back as running
+    const answer: OutgoingMessageType = { type: "local-models", payload: await localState() };
     if (msg.type !== "list-local-models") client.broadcastOthers(answer);
-    await announceModels(state, all);
     return answer;
 }

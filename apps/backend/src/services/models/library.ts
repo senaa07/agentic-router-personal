@@ -3,7 +3,7 @@ import { statfs } from "node:fs/promises";
 import { homedir, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import type { LocalModelsState, ModelDownload, OutgoingMessageType } from "commons/types";
-import { copyName, installedModels, loaded, notRunning, ollama, removeCopies, sameModel, version } from "../../lib/ollama";
+import { copyName, installedModels, loaded, notRunning, ollama, removeCopies, removeOrphanCopies, sameModel, version } from "../../lib/ollama";
 import { errorKind } from "../../lib/errors";
 import { modelsInUse } from "../../lib/running";
 import { getAdapter, listAgents } from "../../adapters/index";
@@ -46,6 +46,8 @@ export async function localState(): Promise<LocalModelsState> {
             }),
         );
         state.ollama = running;
+        // Only here, where the whole list was just read
+        await removeOrphanCopies(modelsInUse).catch((e) => console.error(`Couldn't remove old copies: ${errorKind(e)}`));
     } catch (e) {
         state.ollama = { running: false, problem: e instanceof Error ? e.message : notRunning() };
     }
@@ -85,15 +87,17 @@ export async function startDownload(repo: string, tag: string, send: Send): Prom
         size = await downloadSize(repo, tag);
         const free = await freeDisk();
         const needed = Math.max(0, size - d.done);
-        if (free !== undefined && needed + SPARE > free) {
-            throw new Error(`Not enough disk space: this download needs ${gb(needed)} plus ${gb(SPARE)} to spare, and ${gb(free)} is free.`);
+        // What the other running downloads have still to write is spoken for. No await from here to d.total below
+        const others = [...downloads.values()].filter((o) => o !== d && o.status === "running").reduce((n, o) => n + Math.max(0, (o.total ?? 0) - o.done), 0);
+        if (free !== undefined && needed + others + SPARE > free) {
+            throw new Error(`Not enough disk space: this download needs ${gb(needed)} plus ${gb(SPARE)} to spare${others ? `, other downloads still need ${gb(others)}` : ""}, and ${gb(free)} is free.`);
         }
+        d.total = size;
     } catch (e) {
         if (downloads.get(name) === d) before ? downloads.set(name, before) : downloads.delete(name);
         throw e;
     }
     if (stop.signal.aborted) return; // stopped while it was being checked
-    d.total = size;
     void pull(d, size, send).catch((e) => console.error(`Couldn't report a download: ${errorKind(e)}`));
 }
 

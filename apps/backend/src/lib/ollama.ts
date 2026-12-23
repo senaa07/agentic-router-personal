@@ -108,6 +108,15 @@ export async function removeCopies(model: string): Promise<void> {
     for (const t of await tags()) if (t.name.startsWith(prefix)) await ollama("/api/delete", { method: "DELETE", body: { model: t.name } });
 }
 
+// Copies of models that are gone still hold their gigabytes. Only names with the app's prefix are ever deleted
+export async function removeOrphanCopies(inUse: string[]): Promise<void> {
+    const names = (await tags()).map((t) => t.name);
+    const kept = [...names.filter((n) => !n.startsWith(COPIES)), ...inUse].map((n) => copyName(n, ""));
+    for (const name of names) {
+        if (name.startsWith(COPIES) && !kept.some((k) => name.startsWith(k))) await ollama("/api/delete", { method: "DELETE", body: { model: name } });
+    }
+}
+
 // Loads the model into memory and says how much context it got. Loading can take minutes
 export async function loadedContext(model: string, signal: AbortSignal): Promise<number> {
     await (await ollama("/api/generate", { body: { model }, signal, timeout: 300_000 })).text();
