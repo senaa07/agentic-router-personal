@@ -33,17 +33,43 @@ const subject = (key: unknown) => (typeof key === "string" && key.trim() ? key.t
 const validId = (id: unknown) => typeof id === "string" && /^[0-9a-f]{24}$/i.test(id);
 const bad = (text: unknown) => typeof text !== "string" || !text.trim() || text.trim().length > MEMORY_TEXT_MAX || looksSecret(text);
 
-// The one rule for "the user said it" (extract.ts has no say): at least half of the text's telling words are in the
-// prompt, outside what was pasted as a block
-const COMMON = new Set("the and for with that this use used uses using when from into are was not all any always never should must will can does dont every its our their has have".split(" "));
-const telling = (text: string) => [...new Set((text.toLowerCase().replace(/['’]/g, "").match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter((w) => !COMMON.has(w)).map((w) => w.slice(0, 5)))];
+// The one rule for "the user said it" (extract.ts has no say): the text is in the prompt word for word, or at least half
+// of its telling words are. What was pasted as a block doesn't count. What fails is kept unsure, to be confirmed
+const COMMON = new Set("the and for with that this use used uses using when from into are was not all any always never should must will can does dont every its our their has have is it in on to of an we me my be or as at by do no so if up us am he she".split(" "));
+const plain = (text: string) => (text.toLowerCase().replace(/['’]/g, "").match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).join(" ");
+const stem = (word: string) => word.replace(/(?<=.{3})(ing|ed|es|s|e)$/, "").slice(0, 5);
+const telling = (text: string) => [...new Set(plain(text).split(" ").filter((w) => w.length > 1 && !COMMON.has(w)).map(stem))];
+const typed = (prompt = "") => prompt.replace(/```[\s\S]*?(```|$)/g, " ");
 export function userSaid(text: string, prompt = ""): boolean {
-    const own = new Set(telling(prompt.replace(/```[\s\S]*?(```|$)/g, " ")));
+    const whole = plain(text);
+    if (whole && ` ${plain(typed(prompt))} `.includes(` ${whole} `)) return true;
+    const own = new Set(telling(typed(prompt)));
     const said = telling(text);
     return said.length > 0 && said.filter((w) => own.has(w)).length * 2 >= said.length;
 }
-// A removal has no text of its own: the user names what goes, or says that something does
+// The other way, in any language: the user's words, as the model quotes them, stand in the prompt (two words at least, or all of it)
+const flat = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
+function quoted(quote: unknown, prompt?: string): boolean {
+    const q = typeof quote === "string" ? flat(quote) : "";
+    const said = flat(typed(prompt));
+    if (!q || (q !== said && !q.includes(" "))) return false;
+    return new RegExp(`(?<![\\p{L}\\p{N}])${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(said);
+}
+// An address, a path or a command in the text must be the user's own: a true quote says nothing about the rest
+const EXACT = /`[^`]+`|\bhttps?:\/\/\S+|\bwww\.\S+|[\w.~-]*\/[\w./~-]+|(?<![\w-])--?[a-z][\w-]*|\b(curl|wget|sudo|rm|chmod|chown|ssh|scp|eval|bash|zsh|npm|npx|pnpm|yarn|bun|bunx|pip|uv|git|docker|kubectl|brew|cargo)\b/gi;
+const foreign = (text: string, prompt?: string) => {
+    const said = flat(typed(prompt));
+    return (text.match(EXACT) ?? []).some((part) => !said.includes(flat(part.replace(/`/g, "").replace(/[.,;:)]+$/, ""))));
+};
+// A removal has no text of its own: the user says that something goes, and names it
 const TAKES_BACK = /\b(forget|remove|delete|drop|scrap|stop|no longer|not any ?more|don'?t|never ?mind)\b/i;
+const takesBack = (entry: string, quote: unknown, prompt = "") => {
+    const names = (words: string) => {
+        const own = new Set(telling(words));
+        return telling(entry).some((w) => own.has(w));
+    };
+    return (quoted(quote, prompt) && names(quote as string)) || (TAKES_BACK.test(typed(prompt)) && names(typed(prompt)));
+};
 // A download or text piped into a shell or an interpreter
 const PIPED = /\|\s*(sudo\s+)?(\S*\/)?((ba|z|da|k)?sh|python3?|node|perl|ruby)\b|\$\(\s*(curl|wget)\b/i;
 
@@ -72,7 +98,7 @@ export async function applyOps(ops: MemoryOp[], ids: Required<Ids>, turns: Said[
         const target = op.op !== "add" && validId(op.id) ? await MemoryModel.findOne({ _id: op.id, scopeId: { $in: mine }, status: { $in: ["active", "unsure"] } }).lean<any>() : null;
         if (op.op === "remove") {
             // What the user said goes only when the user takes it back; what is pinned, only on the memory screen
-            const user = op.saidBy === "user" && !!target && (userSaid(target.text, turn.prompt) || TAKES_BACK.test(turn.prompt ?? ""));
+            const user = op.saidBy === "user" && !!target && takesBack(target.text, op.quote, turn.prompt);
             if (!target || target.pinned || !wins(target, user ? "user" : "agent", at)) { done.refused++; continue; }
             await MemoryModel.updateOne({ _id: target._id }, { status: "replaced", replacedBy: `${ids.sessionId}:${op.n}` });
             done.removed++;
@@ -80,15 +106,17 @@ export async function applyOps(ops: MemoryOp[], ids: Required<Ids>, turns: Said[
         }
         if (bad(op.text) || (op.saidBy !== "user" && op.saidBy !== "agent")) { done.refused++; continue; }
         const text = op.text.trim();
-        const saidBy = op.saidBy === "user" && userSaid(text, turn.prompt) ? "user" : "agent";
+        const saidBy = op.saidBy === "user" && (quoted(op.quote, turn.prompt) || userSaid(text, turn.prompt)) && !foreign(text, turn.prompt) ? "user" : "agent";
         // Claimed for the user without their words, or an agent's command to run unseen: kept, not sent
-        const doubtful = saidBy !== op.saidBy || (saidBy === "agent" && PIPED.test(text));
+        const piped = PIPED.test(text);
+        const claimed = saidBy !== op.saidBy && !piped; // "Did you say this?" on the memory screen
+        const doubtful = saidBy !== op.saidBy || piped;
         if (op.op === "replace") {
             if (!target) { done.refused++; continue; }
             const next = { kind: target.kind, scope: target.scope, scopeId: target.scopeId, key: target.key, text, saidBy, source };
             if (doubtful) {
                 if (await MemoryModel.exists({ scopeId: target.scopeId, text, status: "unsure" })) continue;
-                await MemoryModel.create({ ...next, status: "unsure" });
+                await MemoryModel.create({ ...next, status: "unsure", claimed, replaces: String(target._id) });
                 done.added++;
                 continue;
             }
@@ -104,7 +132,7 @@ export async function applyOps(ops: MemoryOp[], ids: Required<Ids>, turns: Said[
         if (!MEMORY_KINDS.includes(op.kind) || !MEMORY_SCOPES.includes(scope) || !scopeId || (key && looksSecret(key))) { done.refused++; continue; }
         // Rules and preferences are the user's to state: an agent's (or one it read in a file) is kept, not sent
         const status = doubtful || (saidBy === "agent" && (op.kind === "rule" || op.kind === "preference")) ? "unsure" : "active";
-        const doc = { kind: op.kind, scope, scopeId, ...(key && { key }), text, saidBy, source, status };
+        const doc = { kind: op.kind, scope, scopeId, ...(key && { key }), text, saidBy, source, status, claimed };
         const known = await MemoryModel.find({ scopeId, status: { $in: ["active", "unsure"] }, ...(key ? { key } : { kind: op.kind }) }).lean<any[]>();
         const twin = known.find((d) => same(d.text, text));
         if (twin) {
@@ -143,6 +171,7 @@ export const toEntry = (d: any): MemoryEntry => ({
     saidBy: d.saidBy,
     ...(d.source && { source: { sessionId: d.source.sessionId, n: d.source.n, agent: d.source.agent, ...(d.source.seq !== undefined && { seq: d.source.seq }) } }),
     status: d.status,
+    ...(d.claimed && d.status === "unsure" && { claimed: true }),
     pinned: !!d.pinned,
     createdAt: new Date(d.createdAt).toISOString(),
     updatedAt: new Date(d.updatedAt).toISOString(),
@@ -161,7 +190,7 @@ export async function saveEntry(e: { id?: string; kind: MemoryKind; scope: Memor
     // An edit that keeps the scope keeps the project or chat it belonged to
     const scopeId = before && before.scope === e.scope ? before.scopeId : scopeIdOf(e.scope, e);
     if (!scopeId) throw new Error(e.scope === "project" ? "Choose a project for this memory." : "Choose a chat for this memory.");
-    const fields = { kind: e.kind, scope: e.scope, scopeId, text: e.text, saidBy: "user" as const, pinned: e.pinned, status: "active" };
+    const fields = { kind: e.kind, scope: e.scope, scopeId, text: e.text, saidBy: "user" as const, pinned: e.pinned, status: "active", claimed: false };
     if (!before) await MemoryModel.create(fields);
     else {
         // Another entry may hold the key in the scope it moves to
@@ -175,6 +204,16 @@ export async function saveEntry(e: { id?: string; kind: MemoryKind; scope: Memor
     await exportFor(e.scope, scopeId);
 }
 
+// "Did you say this?": yes. It is the user's now, and takes the place of what it was to replace
+export async function confirmEntry(id: string): Promise<void> {
+    const entry = await MemoryModel.findOne({ _id: id, status: "unsure" }).lean<any>();
+    if (!entry) throw new Error("That memory no longer needs an answer.");
+    const others = [entry.replaces && { _id: entry.replaces }, entry.key && { scopeId: entry.scopeId, key: entry.key }].filter(Boolean);
+    if (others.length) await MemoryModel.updateMany({ $and: [{ _id: { $ne: entry._id } }, { status: "active" }, { $or: others }] }, { status: "replaced", replacedBy: id });
+    await MemoryModel.updateOne({ _id: entry._id }, { saidBy: "user", status: "active", claimed: false, edited: true });
+    await exportFor(entry.scope, entry.scopeId);
+}
+
 export async function deleteEntry(id: string): Promise<void> {
     const gone = await MemoryModel.findOne({ _id: id, status: { $ne: "deleted" } }).lean<any>();
     if (!gone) throw new Error("That memory no longer exists.");
@@ -185,6 +224,17 @@ export async function deleteEntry(id: string): Promise<void> {
 
 // ponytail: a chat nobody opens again keeps its mark this long
 const MARK_MS = 30 * 86_400_000;
+
+// At start: marks past their time, and those waiting for chats that are gone
+export async function sweepMarks(): Promise<void> {
+    await MemoryModel.deleteMany({ status: "deleted", createdAt: { $lt: new Date(Date.now() - MARK_MS) } });
+    const keys: string[] = await MemoryModel.distinct("waiting", { status: "deleted" });
+    const ids = [...new Set(keys.map((k) => k.split(":")[0]!))];
+    const live = new Set((await SessionModel.distinct("_id", { _id: { $in: ids } })).map(String));
+    const gone = keys.filter((k) => !live.has(k.split(":")[0]!));
+    if (gone.length) await MemoryModel.updateMany({ status: "deleted" }, { $pull: { waiting: { $in: gone } } });
+    await MemoryModel.deleteMany({ status: "deleted", waiting: { $size: 0 } });
+}
 
 // What a provider was told and the user takes away is kept, unseen on the screen, until each such provider has heard
 // so (see markDelivered); then the text is gone for good

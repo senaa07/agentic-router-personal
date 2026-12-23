@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { db, mongoose, onTestDatabase, realOllama } from "../app";
 import { extract, type Extracted, type Known, type MemoryOp, type Turn } from "../../apps/backend/src/services/memory/extract";
 import { applyOps } from "../../apps/backend/src/services/memory/entries";
+import { ends } from "../../apps/backend/src/services/memory/writer";
 import { VERIFIED_MODELS } from "../../apps/backend/src/services/memory/localModel";
 import { ollamaUrl } from "../../apps/backend/src/lib/ollama";
 import { atLeast, atMost, info, percent, quantile, skip, table, type Row } from "../lib";
@@ -31,7 +32,7 @@ type Case = {
 
 if (realOllama === undefined) delete process.env.OLLAMA_HOST;
 else process.env.OLLAMA_HOST = realOllama;
-const CUT = 4000; // what writer.ts lets through of a prompt and of a reply: the end of a longer one is gone
+const CUT = 4000; // what writer.ts lets through of a prompt; a longer reply loses its middle (ends)
 
 const args = process.argv.slice(2);
 const all = (flag: string) => args.flatMap((a, i) => (a === flag && args[i + 1] ? [args[i + 1]!] : []));
@@ -121,7 +122,7 @@ async function run(model: string) {
             names.set(String(made._id), k.id);
             known.push({ ...k, id: String(made._id) });
         }
-        const turns = turnsOf(c).map((t) => ({ ...t, prompt: t.prompt.slice(0, CUT), reply: t.reply.slice(0, CUT) }));
+        const turns = turnsOf(c).map((t) => ({ ...t, prompt: t.prompt.slice(0, CUT), reply: ends(t.reply) }));
         let final: Final = { ops: [], unsure: [] };
         try {
             got = await extract({ known, turns }, AbortSignal.timeout(400_000));

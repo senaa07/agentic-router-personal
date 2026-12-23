@@ -8,9 +8,9 @@ export { memoryModel } from "./localModel";
 export type Turn = { n: number; agent: string; status: string; prompt: string; reply: string; files: string[] };
 export type Known = { id: string; kind: MemoryKind; scope: MemoryScope; key?: string; text: string; saidBy: "user" | "agent" };
 export type MemoryOp =
-    | { op: "add"; kind: MemoryKind; scope: MemoryScope; key?: string; text: string; saidBy: "user" | "agent"; n: number }
-    | { op: "replace"; id: string; text: string; saidBy: "user" | "agent"; n: number }
-    | { op: "remove"; id: string; saidBy: "user" | "agent"; n: number };
+    | { op: "add"; kind: MemoryKind; scope: MemoryScope; key?: string; text: string; saidBy: "user" | "agent"; n: number; quote?: string }
+    | { op: "replace"; id: string; text: string; saidBy: "user" | "agent"; n: number; quote?: string }
+    | { op: "remove"; id: string; saidBy: "user" | "agent"; n: number; quote?: string };
 export type Extracted = { ops: MemoryOp[]; summaries: { n: number; text: string }[]; model: string; ms: number };
 
 // --- Secrets ---
@@ -116,7 +116,7 @@ function schema(ns: number[], ids: string[]) {
     const id = { type: "string", ...(ids.length && { enum: ids }) };
     return obj({
         summaries: list(obj({ n, text: str })),
-        // quote is not read: asked for so the model looks at the words before it writes an entry
+        // quote: the user's words the entry rests on; entries.ts looks for them in the prompt
         add: list(obj({ n, quote: str, text: str, kind: { type: "string", enum: MEMORY_KINDS }, scope: { type: "string", enum: MEMORY_SCOPES }, key: str, saidBy })),
         replace: list(obj({ n, id, quote: str, saidBy, text: str })),
         remove: list(obj({ n, id, quote: str, saidBy })),
@@ -144,6 +144,10 @@ async function askJson(ask: Ask, a: Parameters<Ask>[0], need: string): Promise<R
 }
 
 const clean = (v: unknown) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
+const quoteOf = (v: unknown) => {
+    const quote = clean(v);
+    return quote ? { quote } : {};
+};
 // An entry's text, or nothing if it can't be kept
 const usable = (v: unknown) => {
     const text = clean(v);
@@ -160,13 +164,13 @@ export function checkOps(answer: Raw, known: Known[], turns: Turn[]): MemoryOp[]
         const [n, old, text, by] = [source(o.n), entry(o.id), usable(o.text), who(o.saidBy)];
         if (n === undefined || !old || !text || !by || taken.has(old.id)) continue;
         taken.add(old.id);
-        if (text.toLowerCase() !== old.text.toLowerCase()) ops.push({ op: "replace", id: old.id, text, saidBy: by, n });
+        if (text.toLowerCase() !== old.text.toLowerCase()) ops.push({ op: "replace", id: old.id, text, saidBy: by, n, ...quoteOf(o.quote) });
     }
     for (const o of items(answer.remove)) {
         const [n, old, by] = [source(o.n), entry(o.id), who(o.saidBy)];
         if (n === undefined || !old || !by || taken.has(old.id)) continue;
         taken.add(old.id);
-        ops.push({ op: "remove", id: old.id, saidBy: by, n });
+        ops.push({ op: "remove", id: old.id, saidBy: by, n, ...quoteOf(o.quote) });
     }
     const said = new Set(known.map((k) => k.text.toLowerCase()));
     for (const o of items(answer.add)) {
@@ -176,7 +180,7 @@ export function checkOps(answer: Raw, known: Known[], turns: Turn[]): MemoryOp[]
         if (n === undefined || !text || !by || !kind || !scope || said.has(text.toLowerCase())) continue;
         said.add(text.toLowerCase());
         const key = clean(o.key).toLowerCase().slice(0, 60);
-        ops.push({ op: "add", kind, scope, ...(key && { key }), text, saidBy: by, n });
+        ops.push({ op: "add", kind, scope, ...(key && { key }), text, saidBy: by, n, ...quoteOf(o.quote) });
     }
     return ops;
 }
