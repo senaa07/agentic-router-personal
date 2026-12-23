@@ -59,6 +59,7 @@ export async function handoffFor(a: { sessionId: string; dirs: Dirs; agent: Agen
         if (t.status === "undone") continue;
         for (const s of steps) {
             for (const f of s.files) {
+                if (t.reverted?.some((r) => r.path === f.path && s.n >= r.from)) continue; // put back by a partial undo
                 const c = changed.get(f.path) ?? { added: 0, removed: 0 };
                 changed.set(f.path, { added: c.added + f.added, removed: c.removed + f.removed });
             }

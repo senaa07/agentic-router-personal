@@ -281,17 +281,30 @@ export async function undo(sessionId: string, from: { n: number; step?: number }
     // Every file that would change is one to leave alone: nothing is written, and no task changes
     if (!names.length && skipped.size && !attempt) return { left: [], conflicts: named("conflict"), unsure: named("unsure"), nothing: true };
 
-    const fresh = names.filter((p) => !old?.paths.includes(p));
-    const pre = old ? await compose(repo, old.snapshot, await Promise.all(fresh.map(async (p) => ({ path: p, entry: await entryAt(repo, now, p) })))) : now;
-    const earlier = (old?.paths ?? []).filter((p) => !names.includes(p));
-    const target = await compose(repo, pre, [...(await Promise.all(earlier.map(async (p) => ({ path: p, entry: await leftBy(repo, old!, p) })))), ...changed]);
+    // What a redo gives back for a file. For one an earlier partial undo changed, the record's "before" is from then:
+    // if the file was edited since, that older change is applied again to the file as it is now, so a redo keeps the edit.
+    // Where that can't be done, the record starts over (and a redo only goes back over this undo).
+    let record = old;
+    const again: { path: string; entry: Entry }[] = [];
+    for (const p of record && !attempt ? names.filter((p) => record!.paths.includes(p)) : []) {
+        const { entry, action } = await takeBack(repo, await entryAt(repo, now, p), [{ before: await entryAt(repo, record!.snapshot, p), after: await leftBy(repo, record!, p) }]);
+        if (action === "conflict") {
+            record = undefined;
+            break;
+        }
+        again.push({ path: p, entry });
+    }
+    const fresh = names.filter((p) => !record?.paths.includes(p));
+    const pre = record ? await compose(repo, record.snapshot, [...(await Promise.all(fresh.map(async (p) => ({ path: p, entry: await entryAt(repo, now, p) })))), ...again]) : now;
+    const earlier = (record?.paths ?? []).filter((p) => !names.includes(p));
+    const target = await compose(repo, pre, [...(await Promise.all(earlier.map(async (p) => ({ path: p, entry: await leftBy(repo, record!, p) })))), ...changed]);
     const was = planned.map((p) => asPatch(tasks.find((t) => t.n === p.n)!));
     const redoDoc: ValidRedo = {
         snapshot: pre,
         after: target,
         paths: [...earlier, ...names],
-        tasks: [...(old?.tasks ?? []), ...was.filter((b) => !old?.tasks.some((t) => t.n === b.n))],
-        partial: old?.partial || skipped.size > 0,
+        tasks: [...(record?.tasks ?? []), ...was.filter((b) => !record?.tasks.some((t) => t.n === b.n))],
+        partial: record?.partial || skipped.size > 0,
         attempt: attempt ?? { snapshot: now, tasks: was },
         pending: true,
     };
