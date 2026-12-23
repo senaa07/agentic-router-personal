@@ -2,10 +2,8 @@
 // what is measured is the context a provider is given. No model: tasks without a summary come from the messages.
 // bun tests/evals/handoff.ts
 import { join } from "node:path";
-import { db, fakeAgents, newChat, newProject, onTestDatabase, send, source, switchTo } from "../app";
-import { Glob } from "bun";
+import { db, fakeAgents, newChat, newProject, onTestDatabase, send, switchTo } from "../app";
 import { atLeast, atMost, finish, info, percent, skip, type Row } from "../lib";
-import { SRC } from "../app";
 
 const TITLE = "Handoff after a provider switch";
 
@@ -69,28 +67,24 @@ const work = async () => {
         atMost("largest context", t.size, 9500, " characters"),
     ];
 
-    // Memory entries reach a provider that never saw them (part C)
-    const usesMemory = (await Promise.all([...new Glob("services/{runs,memory}/*.ts").scanSync(SRC)].map(source))).some((code) => code.includes("MemoryModel"));
-    if (usesMemory) {
-        const base = { status: "active", saidBy: "user", pinned: false };
-        await db.MemoryModel.create([
-            { ...base, kind: "rule", scope: "user", scopeId: "user", key: "package manager", text: "Always use pnpm." },
-            { ...base, kind: "fact", scope: "project", scopeId: project.id, key: "port", text: "The API runs on port 4310." },
-        ]);
-        const chat = await newChat(project.id, "codex");
-        await send(chat, "start the api");
-        const context = runs.at(-1)!.ctx.context ?? "";
-        rows.push(atLeast("memory entries a new chat is given", percent(["pnpm", "4310"].filter((w) => context.includes(w)).length, 2), 100));
-    }
+    // Memory entries reach a provider that never saw them
+    const base = { status: "active", saidBy: "user", pinned: false };
+    await db.MemoryModel.create([
+        { ...base, kind: "rule", scope: "user", scopeId: "user", key: "package manager", text: "Always use pnpm." },
+        { ...base, kind: "fact", scope: "project", scopeId: project.id, key: "port", text: "The API runs on port 4310." },
+    ]);
+    const chat = await newChat(project.id, "codex");
+    await send(chat, "start the api");
+    const given = runs.at(-1)!.ctx.context ?? "";
+    rows.push(atLeast("memory entries a new chat is given", percent(["pnpm", "4310"].filter((w) => given.includes(w)).length, 2), 100));
     const notes = [...missed.slice(0, 10).map((m) => `- ${m}`)];
-    rows.push(info("long chat: the context says where the full text is", pointer ? "yes" : "no (conversation-*.md is part A/C)"));
-    if (!usesMemory) rows.push(info("memory entries in the context", "NOT RUN: nothing reads memory entries yet (part C)"));
-    return { rows, notes, partly: !usesMemory };
+    rows.push(info("long chat: the context says where the full text is", pointer ? "yes" : "no"));
+    return { rows, notes };
 };
 
 try {
-    const { rows, notes, partly } = await onTestDatabase("handoff", work);
-    finish(TITLE, rows, notes, partly);
+    const { rows, notes } = await onTestDatabase("handoff", work);
+    finish(TITLE, rows, notes);
 } catch (e) {
     skip(TITLE, (e as Error).message);
 }

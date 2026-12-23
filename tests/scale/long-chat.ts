@@ -65,7 +65,14 @@ const work = async () => {
         const big = await time(() => run(long, SIZE));
         rows.push(atMost(`${name}, p95`, big, 50, " ms"), info(`${name}, the same with 100 messages`, `${short} ms`));
     }
-    rows.push(atMost("search a word in all prompts, p95", await time(() => chat.searchPrompts("module5"), 10), 1000, " ms"));
+    // A rare word is the kind case. What a search costs grows with the prompts that match, so the common ones are measured too
+    const searches: [string, string, number][] = [
+        ["a word in few prompts", "module5", 1000],
+        ["a word in no prompt", "zzznowhere", 1000],
+        ["a word in every prompt", "please", 1000],
+        ["three words that are in every prompt", "please look at", 2000],
+    ];
+    for (const [name, query, goal] of searches) rows.push(atMost(`search ${name}, p95`, await time(() => chat.searchPrompts(query), 10), goal, " ms"));
     rows.push(atLeast("messages in a page", (await chat.page(long)).messages.length, 50, ""));
     const stats = await mongoose.connection.db!.stats();
     rows.push(atMost("database size with indexes", Math.round((stats.dataSize + stats.indexSize) / 1e6), 500, " MB"), info("time to fill", `${filled} s`));

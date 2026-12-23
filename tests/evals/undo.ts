@@ -2,7 +2,7 @@
 // stand-ins for the agents. bun tests/evals/undo.ts
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { exists, fakeAgents, newChat, newProject, onTestDatabase, send, type Run } from "../app";
+import { fakeAgents, newChat, newProject, onTestDatabase, send, type Run } from "../app";
 import { atLeast, finish, skip, type Row } from "../lib";
 
 const TITLE = "Undo with several chats";
@@ -35,8 +35,8 @@ const work = async () => {
         return { a, b, edit, read, path: project.path };
     }
     const check = (name: string, group: (typeof checks)[number]["group"], ok: boolean) => checks.push({ name, group, ok });
-    // what the preview says about a file, as text: the field names are part B's
-    const preview = async (chat: string, file: string) => JSON.stringify(((await previewUndo(chat, { n: 1 })) as any[]).find?.((i) => i.path === file) ?? (await previewUndo(chat, { n: 1 })));
+    // what the preview says about a file
+    const preview = async (chat: string, file: string) => (await previewUndo(chat, { n: 1 })).find((i) => i.path === file)?.action;
     // a refusal is an answer too; what matters is the files
     const tryUndo = (chat: string) => undo(chat, { n: 1 }).catch(() => null);
 
@@ -48,7 +48,7 @@ const work = async () => {
         await tryUndo(s.a);
         check("other lines of the same file: the other chat's line stays", "keeps", (await s.read("f.txt"))!.includes("\nB\n"));
         check("other lines of the same file: this chat's line goes", "own", (await s.read("f.txt")) === lines({ 15: "B" }));
-        check("other lines: the preview says merge", "preview", said.includes("merge"));
+        check("other lines: the preview says merge", "preview", said === "merge");
         await redo(s.a).catch(() => null);
         check("redo puts back exactly what the undo took", "redo", (await s.read("f.txt")) === lines({ 2: "A", 15: "B" }));
     }
@@ -59,7 +59,7 @@ const work = async () => {
         const said = await preview(s.a, "f.txt");
         await tryUndo(s.a);
         check("same line changed by both: the file is left alone", "keeps", (await s.read("f.txt")) === lines({ 2: "B" }));
-        check("same line: the preview says conflict", "preview", said.includes("conflict"));
+        check("same line: the preview says conflict", "preview", said === "conflict");
     }
     {
         const s = await scene({ "f.txt": lines() });
@@ -120,9 +120,7 @@ const work = async () => {
 };
 
 try {
-    const merged = await exists("services/memory/undone.ts"); // part B adds it
     const { rows, notes } = await onTestDatabase("undo", work);
-    if (!merged) skip(TITLE, `part B (undo that respects other chats) is not merged. On the old code these fail:\n\n${notes.join("\n")}`);
     finish(TITLE, rows, notes);
 } catch (e) {
     skip(TITLE, (e as Error).message);

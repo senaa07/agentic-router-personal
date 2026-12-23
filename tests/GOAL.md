@@ -6,6 +6,8 @@ the rest are listed at the end with where to read them.
 
 ## Memory: what the local model writes (`evals/memory.ts`)
 
+Measured on what the memory holds afterwards: the model's answer after the app's own checks.
+
 | goal | number | why |
 |---|---|---|
 | wanted changes found (recall) | ≥ 80% | a missed rule has to be said again; that is annoying, not harmful |
@@ -44,7 +46,8 @@ redo gives back what was taken. Anything less loses someone's work.
 | goal | number | script |
 |---|---|---|
 | open, page, jump, save, last tasks in a chat of 100,000 (1,000,000) messages, p95 | ≤ 50 ms | long-chat |
-| search a word in all prompts, p95 | ≤ 1 s | long-chat, many-chats |
+| search all prompts for one word (rare, absent or in every prompt), p95 | ≤ 1 s | long-chat, many-chats |
+| search for three words that are all in every prompt, p95 | ≤ 2 s | long-chat |
 | test database with indexes | ≤ 500 MB | long-chat |
 | first state of a new tab with 5,000 chats, p95 / size | ≤ 1 s / ≤ 1 MB | many-chats |
 | chats sent per project at first | ≤ 50 | many-chats |
@@ -52,6 +55,10 @@ redo gives back what was taken. Anything less loses someone's work.
 | streamed text to 50 tabs: delivered / delay p95 | 100% / ≤ 250 ms | sockets |
 | a tab that stops reading is closed | at ≤ 8 MB waiting | sockets |
 | a message above 200,000 characters | refused | sockets |
+
+Search is measured with common words on purpose: the database reads every prompt that matches before it can give the
+newest ones, so a rare word takes a few milliseconds and a word in every prompt of 1,000,000 messages over half a
+second. A search figure from a rare word alone says nothing about the slow case.
 
 ## Code (`types`, `unit`)
 

@@ -1,6 +1,6 @@
 // Many tabs on one server: streamed text reaches them all quickly, a tab that stops reading doesn't pile up memory,
 // and an oversized message is refused. The app's own tab handling on a free port. bun tests/scale/sockets.ts
-import { exists, fakeAgents, newChat, newProject, onTestDatabase } from "../app";
+import { fakeAgents, newChat, newProject, onTestDatabase } from "../app";
 import { atLeast, atMost, finish, info, quantile, skip, type Row } from "../lib";
 // The bare name, as the server imports it: Bun answers with its own version
 import { WebSocketServer } from "ws";
@@ -78,11 +78,8 @@ const work = async () => {
         tab.close();
         const refused = reply?.type === "error" && !runs.length;
 
-        const merged = await exists("../scripts/chats-to-v1.ts"); // part A adds it
-        const notes: string[] = [];
-        if (merged) rows.push(atMost("a tab that stops reading is closed (waiting MB)", closed ? 0 : waiting, 8, " MB"), atLeast("an oversized message is refused", refused ? 100 : 0, 100));
-        else notes.push(`NOT RUN until part A is merged: the slow tab (now ${closed ? "closed" : `kept, ${waiting} MB waiting`}) and the message limit (now ${refused ? "refused" : "accepted"}).`);
-        return { rows, notes, partly: !merged };
+        rows.push(atMost("a tab that stops reading is closed (MB still waiting)", closed ? 0 : waiting, 8, " MB"), atLeast("an oversized message is refused", refused ? 100 : 0, 100));
+        return rows;
     } finally {
         for (const ws of served) ws.terminate();
         server.close();
@@ -90,8 +87,7 @@ const work = async () => {
 };
 
 try {
-    const { rows, notes, partly } = await onTestDatabase("sockets", work);
-    finish(TITLE, rows, notes, partly);
+    finish(TITLE, await onTestDatabase("sockets", work));
 } catch (e) {
     skip(TITLE, (e as Error).message);
 }

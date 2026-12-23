@@ -1,8 +1,7 @@
 // Thousands of chats: what a new tab is sent, and the chat list, search and opening a chat.
 // bun tests/scale/many-chats.ts
-import { db, exists, fakeAgents, mongoose, newProject, onTestDatabase } from "../app";
+import { db, fakeAgents, mongoose, newProject, onTestDatabase } from "../app";
 import { atMost, finish, info, quantile, skip, type Row } from "../lib";
-import * as chat from "../../apps/backend/src/services/chat/store";
 
 const PROJECTS = 5;
 const PER_PROJECT = 1000;
@@ -47,30 +46,26 @@ const work = async () => {
     const ask = async (type: string, payload: object) => (await handleIncomingMessage({ type, payload } as never, tab).catch(() => undefined)) as any;
 
     const rows: Row[] = [];
-    const merged = await exists("../scripts/chats-to-v1.ts"); // part A adds it
     const initTime = await time(async () => ((sent = []), sendInit(tab)), 5);
     const init = sent.find((m) => m.type === "init");
     if (!init) throw new Error("no init message was sent");
     rows.push(atMost("first state of a new tab, p95", initTime, 1000, " ms"), atMost("first state, size", Math.round(JSON.stringify(init).length / 1000), 1000, " KB"), atMost("chats sent per project", Math.max(...init.workspaces.map((w: any) => w.sessions.length)), 50));
 
-    const list = await ask("list-sessions", { workspaceId: projects[0]!.id });
-    if (list?.type === "session-list") rows.push(atMost("a page of the chat list, p95", await time(() => ask("list-sessions", { workspaceId: projects[0]!.id, before: list.payload.next })), 200, " ms"));
-    else rows.push(info("a page of the chat list", "NOT RUN: list-sessions isn't handled yet (part A)"));
-
-    const open = await ask("open-session", { sessionId: first });
-    if (open?.type === "session-page") rows.push(atMost("open a chat, p95", await time(() => ask("open-session", { sessionId: first })), 100, " ms"));
-    else rows.push(atMost("open a chat (the store's page), p95", await time(() => chat.page(first)), 100, " ms"), info("open-session", "NOT RUN: not handled yet (part A)"));
-
-    const found = await ask("search-chats", { query: "topic42" });
-    if (found?.type === "search-results") rows.push(atMost("search all chats, p95", await time(() => ask("search-chats", { query: "topic42" })), 1000, " ms"));
-    else rows.push(atMost("search all prompts (the store's), p95", await time(() => chat.searchPrompts("topic42")), 1000, " ms"), info("search-chats", "NOT RUN: not handled yet (part A)"));
-    return { rows, merged };
+    const measure = async (name: string, type: string, payload: object, answer: string, goal: number) => {
+        const got = await ask(type, payload);
+        if (got?.type !== answer) throw new Error(`${type} answered ${got?.type ?? "nothing"} instead of ${answer}`);
+        rows.push(atMost(name, await time(() => ask(type, payload)), goal, " ms"));
+        return got;
+    };
+    const list = await measure("the first page of the chat list, p95", "list-sessions", { workspaceId: projects[0]!.id }, "session-list", 200);
+    await measure("the next page of the chat list, p95", "list-sessions", { workspaceId: projects[0]!.id, before: list.payload.next }, "session-list", 200);
+    await measure("open a chat, p95", "open-session", { sessionId: first }, "session-page", 100);
+    await measure("search all chats, p95", "search-chats", { query: "topic42" }, "search-results", 1000);
+    return rows;
 };
 
 try {
-    const { rows, merged } = await onTestDatabase("many", work);
-    if (!merged) skip(TITLE, `part A (storage) is not merged, so a new tab is still sent every chat. Measured on the old code:\n\n${rows.map((r) => `- ${r.metric}: ${r.value}`).join("\n")}`);
-    finish(TITLE, rows);
+    finish(TITLE, await onTestDatabase("many", work));
 } catch (e) {
     skip(TITLE, (e as Error).message);
 }
