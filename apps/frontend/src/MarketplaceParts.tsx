@@ -144,7 +144,7 @@ export type CursorStatus = { written: string[]; problems: { server?: string; tex
 export type Test = { ok: boolean; status: string; error?: string };
 // What the installed list needs from the dialog
 export type Ctx = {
-    project?: Workspace;
+    project?: Omit<Workspace, "sessions">;
     busy: string | null; // key of the change in flight: every control is off meanwhile
     errors: Record<string, string>; // by key, "<action>:<id>[:<server>]"
     tests: Record<string, Test>;

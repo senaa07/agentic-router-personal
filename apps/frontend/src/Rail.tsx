@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { Download, Folder, MessageSquare, Settings, Telescope } from "lucide-react";
+import { Brain, Download, Folder, MessageSquare, Settings, Telescope } from "lucide-react";
 import { Popover } from "radix-ui";
 import { useContext, useEffect, useState } from "react";
 import { AppContext } from "./context/AppContext";
@@ -27,6 +27,7 @@ export function Rail({ view, onSettings }: { view: View; onSettings: (from: HTML
         ["chat", "#/", "Chat", MessageSquare],
         ["discover", "#/discover", "Discover", Telescope],
         ["models", "#/models", "My Models", Folder],
+        ["memory", "#/memory", "Memory", Brain],
     ];
     return (
         <nav aria-label="Views" className="flex w-12 shrink-0 flex-col items-center gap-1 border-r py-2">

@@ -17,7 +17,8 @@ import { isInside, realPath } from "./policy";
 import { carriesContext, killTree, runServer, withContext } from "./codexServer";
 import { replyText } from "./reply";
 import { errorKind } from "../lib/errors";
-import type { AgentAdapter, RunContext, RunIntegration, RunResult } from "./types";
+import type { Patch } from "../services/history/patch"; // type only
+import type { AgentAdapter, RunContext, RunIntegration, RunResult, Step } from "./types";
 
 // OpenAI Codex, via @openai/codex-sdk (which drives the bundled `codex exec` CLI).
 //
@@ -32,6 +33,26 @@ import type { AgentAdapter, RunContext, RunIntegration, RunResult } from "./type
 //  - MCP tools also run without asking, so only integrations marked trusted are passed.
 //  - Text arrives per message (item.updated/completed), not token by token.
 //  - Usage has tokens but no cost; no turn/budget limits in the SDK.
+
+// A moved file is two paths
+const changedPaths = (changes: { path: string }[]) => (changes as { path: string; movedTo?: string }[]).flatMap((c) => (c.movedTo ? [c.path, c.movedTo] : [c.path]));
+
+// Codex asks nobody before a tool, so its item.started is the closest there is: it may be writing by then
+export function toolStart(item: ThreadItem): { paths?: string[] } | undefined {
+    if (item.type === "file_change") return { paths: changedPaths(item.changes) };
+    if (item.type === "command_execution" || item.type === "mcp_tool_call") return {};
+}
+
+// A finished item that can have changed files, as the step log records it
+export function stepOf(item: ThreadItem): Step | undefined {
+    const id = item.id;
+    if (item.type === "command_execution") return { id, ungated: {}, name: "Shell", kind: "command", command: item.command, ok: item.exit_code === 0, exitCode: item.exit_code, output: item.aggregated_output };
+    if (item.type === "mcp_tool_call") return { id, ungated: {}, name: `mcp__${item.server}__${item.tool}`, kind: "mcp", ok: item.status === "completed" };
+    if (item.type !== "file_change") return;
+    // The app server sends each file's diff; `codex exec` (the SDK) sends only paths and kinds
+    const patches = (item.changes as Partial<Patch>[]).filter((c): c is Patch => typeof c.diff === "string");
+    return { id, ungated: { patches }, name: "Edit", kind: "edit", file: item.changes.map((c) => c.path).join(", "), paths: changedPaths(item.changes), ok: item.status === "completed" };
+}
 
 // ---- The bundled CLI (for models / skills / login status; runs use the SDK) -----------
 
@@ -221,6 +242,29 @@ export async function threadTotal(thread: string | undefined, home = process.env
     return null;
 }
 
+// How often the thread was summarised so far, as its session file records it
+export async function compactions(thread: string | undefined, home = process.env.CODEX_HOME ?? join(homedir(), ".codex")): Promise<number> {
+    if (!thread) return 0;
+    let n = 0;
+    try {
+        for await (const f of new Bun.Glob(`sessions/**/rollout-*-${thread}.jsonl`).scan({ cwd: home, absolute: true })) {
+            n += (await Bun.file(f).text()).match(/"type":"(context_compacted|compacted)"/g)?.length ?? 0;
+        }
+    } catch (e) {
+        console.error(`Couldn't look for a compaction of the Codex thread: ${errorKind(e)}`);
+    }
+    return n;
+}
+
+function reportingCompaction(run: (ctx: RunContext) => Promise<RunResult>) {
+    return async (ctx: RunContext): Promise<RunResult> => {
+        let thread = ctx.resume;
+        const before = await compactions(thread);
+        const result = await run({ ...ctx, onSession: (id) => ((thread = id), ctx.onSession(id)) });
+        return (await compactions(thread)) > before ? { ...result, compacted: true } : result;
+    };
+}
+
 // This run's share of a running total
 export function minus(after: CodexUsage, before: CodexUsage | null): CodexUsage {
     if (!before) return after;
@@ -300,7 +344,7 @@ async function prepare(ctx: RunContext) {
         : undefined;
     // Giving the SDK an environment replaces the one it would inherit, so it is the app's own plus the headers
     const env = Object.keys(headerEnv).length ? codexEnv(headerEnv) : undefined;
-    const cwd = ctx.notesOnly && ctx.notesDir ? ctx.notesDir : ctx.cwd; // a follow-up can't write in the project
+    const cwd = ctx.cwd;
     const options: ThreadOptions = {
         model: ctx.model,
         workingDirectory: cwd,
@@ -309,7 +353,6 @@ async function prepare(ctx: RunContext) {
         sandboxMode: ctx.mode === "plan" ? "read-only" : "workspace-write",
         approvalPolicy: "never",
         ...(ctx.effort && { modelReasoningEffort: ctx.effort }),
-        ...(ctx.memoryDir && !ctx.notesOnly && { additionalDirectories: [ctx.memoryDir, ...(ctx.notesDir ? [ctx.notesDir] : [])] }),
     };
     return { skipped, lost, pluginOverride, apiKey, config, env, cwd, options };
 }
@@ -461,7 +504,7 @@ export const codexAdapter: AgentAdapter = {
         if (out.kind !== "done") throw new Error(out.kind === "failed" ? out.message : out.kind === "unsupported" ? out.reason : "stopped");
     },
 
-    async run(ctx): Promise<RunResult> {
+    run: reportingCompaction(async (ctx): Promise<RunResult> => {
         const started = Date.now();
         if (!MODES.includes(ctx.mode)) {
             return {
@@ -489,7 +532,7 @@ export const codexAdapter: AgentAdapter = {
         // new part is streamed
         const reported = new Set<string>(); // item ids already shown as tool use
         const sentLength = new Map<string, number>();
-        const reply = replyText([ctx.memoryDir, ctx.sessionDir]);
+        const reply = replyText([ctx.sessionDir]);
         let wrote = false;
         let usage: CodexUsage | null = null;
         let failure: string | undefined;
@@ -500,8 +543,6 @@ export const codexAdapter: AgentAdapter = {
         let served = false; // the app server ran it: there is nothing for the SDK to run
         let fallback = false; // it couldn't: the SDK gets the fallback prompt
         const warnings: string[] = [];
-        const memoryDir = ctx.memoryDir && (await realPath(ctx.memoryDir));
-        const notesDir = ctx.notesDir && (await realPath(ctx.notesDir));
         const notes = skipped.length
             ? `_Skipped MCP servers not marked trusted (Codex can't ask before using them): ${skipped.join(", ")}._\n\n`
             : "";
@@ -512,6 +553,8 @@ export const codexAdapter: AgentAdapter = {
             item: ThreadItem,
             phase: "started" | "updated" | "completed",
         ) => {
+            const starts = phase === "started" ? toolStart(item) : undefined;
+            if (starts) await ctx.onToolStart?.(item.id, starts.paths);
             switch (item.type) {
                 case "agent_message": {
                     const already = sentLength.get(item.id);
@@ -531,14 +574,7 @@ export const codexAdapter: AgentAdapter = {
                         reply.tool(item.command);
                     }
                     if (phase === "completed")
-                        await ctx.onStep({
-                            name: "Shell",
-                            kind: "command",
-                            command: item.command,
-                            ok: item.exit_code === 0,
-                            exitCode: item.exit_code,
-                            output: item.aggregated_output,
-                        });
+                        await ctx.onStep(stepOf(item)!);
                     break;
                 case "file_change":
                     // Codex sends it on item.started and again on item.completed: report once
@@ -563,20 +599,11 @@ export const codexAdapter: AgentAdapter = {
                             const real = await realPath(
                                 resolve(cwd, change.path),
                             );
-                            if (
-                                !isInside(cwd, real) &&
-                                !(memoryDir && isInside(memoryDir, real)) &&
-                                !(notesDir && isInside(notesDir, real))
-                            )
+                            if (!isInside(cwd, real))
                                 failure = `Codex changed a file outside the workspace (${real}); the run was stopped.`;
                         }
                     if (phase === "completed")
-                        await ctx.onStep({
-                            name: "Edit",
-                            kind: "edit",
-                            file: item.changes.map((c) => c.path).join(", "),
-                            ok: item.status === "completed",
-                        });
+                        await ctx.onStep(stepOf(item)!);
                     break;
                 case "mcp_tool_call":
                     if (phase === "started") reply.tool();
@@ -585,11 +612,7 @@ export const codexAdapter: AgentAdapter = {
                             name: `mcp__${item.server}__${item.tool}`,
                         });
                     if (phase === "completed")
-                        await ctx.onStep({
-                            name: `mcp__${item.server}__${item.tool}`,
-                            kind: "mcp",
-                            ok: item.status === "completed",
-                        });
+                        await ctx.onStep(stepOf(item)!);
                     break;
                 case "web_search":
                     if (phase === "started") reply.tool();
@@ -646,7 +669,7 @@ export const codexAdapter: AgentAdapter = {
                     effort: ctx.effort,
                     onGoal: ctx.onGoal,
                     sandbox: options.sandboxMode === "read-only" ? "read-only" : "workspace-write",
-                    config: { ...prep.config, ...(options.additionalDirectories && { sandbox_workspace_write: { writable_roots: options.additionalDirectories } }) },
+                    config: { ...prep.config },
                     command: ctx.command,
                     context: ctx.context,
                     failed: () => failure,
@@ -731,5 +754,5 @@ export const codexAdapter: AgentAdapter = {
                 ...route,
             };
         return { type: "result", message: notes + (said || `Codex ran /${ctx.command?.name}.`), usage: u, proof, ...route };
-    },
+    }),
 };

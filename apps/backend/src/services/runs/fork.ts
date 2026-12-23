@@ -1,12 +1,11 @@
-import { cp, readFile, stat, writeFile } from "node:fs/promises";
 import type { AgentId, OutgoingMessageType } from "commons/types";
-import { SessionModel, WorkspaceModel } from "db/client";
+import { MemoryModel, SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter, realPath, requireAvailable } from "../../adapters/index";
-import { dirsFor } from "../memory/store";
 import { pauseOpenGoal } from "./goal";
-import { rulesDir, rulesFile } from "../memory/rules";
+import { copyMessages, deleteChat } from "../chat/store";
+import { sessionInfo } from "../chat/info";
 
-// /fork: a new session in the same workspace. The provider copies its thread; the chat and the session rules are copied here.
+// /fork: a new session in the same workspace. The provider copies its thread; the chat and its memory are copied here.
 // Tasks and undo history are not: the copy starts with none. The caller holds the session (runningSessions).
 export async function forkSession(sessionId: string, signal: AbortSignal): Promise<OutgoingMessageType> {
     const session = await SessionModel.findById(sessionId);
@@ -24,7 +23,11 @@ export async function forkSession(sessionId: string, signal: AbortSignal): Promi
     const made = await SessionModel.create({
         workspace: session.workspace,
         agent,
-        conversation: session.conversation,
+        storage: 2,
+        count: session.count,
+        lastSeq: session.lastSeq,
+        title: session.title,
+        totals: session.totals,
         threads: { [agent]: copy },
         ...(total !== undefined && { costTotals: { [agent]: total } }),
         skills: session.skills,
@@ -36,14 +39,16 @@ export async function forkSession(sessionId: string, signal: AbortSignal): Promi
         pendingReview: session.pendingReview,
         name,
     });
-    // A copy of the rules the session has learned; a session without any has nothing to copy
-    const from = rulesDir(dirsFor({ id: String(workspace._id), name: workspace.name }, sessionId).session);
-    if (await stat(from).then(() => true, () => false)) {
-        const to = dirsFor({ id: String(workspace._id), name: workspace.name }, String(made._id)).session;
-        await cp(from, rulesDir(to), { recursive: true });
-        // The copy has no tasks yet: its first ones are checked from task 1
-        const file = rulesFile(to);
-        if (await stat(file).then(() => true, () => false)) await writeFile(file, (await readFile(file, "utf8")).replace(/^Checked up to task \d+/im, "Checked up to task 0"));
+    try {
+        await copyMessages(sessionId, String(made._id));
+    } catch (e) {
+        // Half a copy would pass for the whole chat
+        await deleteChat(String(made._id));
+        await SessionModel.deleteOne({ _id: made._id });
+        throw e;
     }
-    return { type: "session-created", payload: { id: String(made._id), workspaceId: String(workspace._id), agent, name, messages: made.toObject().conversation as never } };
+    // What was remembered for this chat only holds in the copy too. Where it was said stays the first chat
+    const kept = await MemoryModel.find({ scope: "session", scopeId: sessionId, status: "active" }).select("-_id").lean();
+    if (kept.length) await MemoryModel.insertMany(kept.map((d) => ({ ...d, scopeId: String(made._id) })));
+    return { type: "session-created", payload: { id: String(made._id), workspaceId: String(workspace._id), agent, name, session: await sessionInfo(String(made._id)) } };
 }

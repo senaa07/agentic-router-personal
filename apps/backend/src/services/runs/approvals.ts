@@ -1,6 +1,7 @@
 import type { OutgoingMessageType, PermissionRequest } from "commons/types";
 import type { ToolCall } from "../../adapters/index";
 import type { Client } from "../../lib/client";
+import { flush } from "../chat/live";
 
 // How many tabs are open; the server tells us (tabOpened, tabClosed), we never import from server/
 let openTabs = 0;
@@ -60,6 +61,7 @@ export function askUser(
             // The card goes away in every tab, whoever answered or whatever ended the run
             client.broadcast({ type: "permission-resolved", payload: { sessionId, requestId } });
         };
+        flush(sessionId); // the words before the card are there before it
         pendingApprovals.set(requestId, { sessionId, request, answer });
         signal.addEventListener("abort", () => answer(false), {
             once: true,

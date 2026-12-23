@@ -53,7 +53,7 @@ export function toSdkItem(item: Raw): ThreadItem | undefined {
         case "commandExecution":
             return { id, type: "command_execution", command: String(item.command), aggregated_output: item.aggregatedOutput ?? "", exit_code: item.exitCode ?? undefined, status: status(item.status) } as ThreadItem;
         case "fileChange":
-            return { id, type: "file_change", changes: (item.changes ?? []).map((c: Raw) => ({ path: c.path, kind: c.kind?.type })), status: item.status === "completed" ? "completed" : "failed" } as ThreadItem;
+            return { id, type: "file_change", changes: (item.changes ?? []).map((c: Raw) => ({ path: c.path, kind: c.kind?.type, diff: c.diff, movedTo: c.kind?.move_path ?? undefined })), status: item.status === "completed" ? "completed" : "failed" } as ThreadItem;
         case "mcpToolCall":
             return { id, type: "mcp_tool_call", server: item.server, tool: item.tool, arguments: item.arguments, status: status(item.status) } as ThreadItem;
         case "webSearch":
@@ -304,11 +304,8 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     });
 
     // The request that starts our turn: its answer comes after the resume's replayed usage, so counting starts then
-    const begin = async (method: string, params: Raw, onAnswer?: (r: Raw) => void) => {
-        const answer = await call(method, params, onAnswer);
-        counting = true;
-        return answer;
-    };
+    // (in the answer's own handler: the first usage may arrive in the same chunk, before an await goes on)
+    const begin = (method: string, params: Raw, onAnswer?: (r: Raw) => void) => call(method, params, (r) => ((counting = true), onAnswer?.(r)));
     const start = async () => {
         const { command } = o;
         await call("initialize", { clientInfo: { name: "agentic-router", title: null, version: "0" }, capabilities: { experimentalApi: true } });

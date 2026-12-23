@@ -190,6 +190,7 @@ function toStep(
         kind: call.kind,
         file: call.file,
         ok: response.ok,
+        ...(call.kind === "edit" && { paths: call.paths }),
     };
     const str = (v: unknown) => (typeof v === "string" ? v : "");
     if (call.kind === "command") {
@@ -456,15 +457,15 @@ export type Backend = {
 };
 
 export async function runClaude(ctx: RunContext, backend: Backend): Promise<RunResult> {
-    const found: { proof?: string } = {};
+    const found: { proof?: string; compacted?: boolean } = {};
     const result = await runQuery(ctx, found, backend);
     // A side question ran in a copy: its cost total and what it was told are not the session's thread's
     if (ctx.command?.name === "side") return { ...result, totalCostUsd: undefined, delivered: false, ...(found.proof && { proof: found.proof }) };
-    return found.proof ? { ...result, proof: found.proof } : result;
+    return { ...result, ...(found.proof && { proof: found.proof }), ...(found.compacted && { compacted: true }) };
 }
 
 // found.proof: the provider's own signal that the command ran
-async function runQuery(ctx: RunContext, found: { proof?: string }, backend: Backend): Promise<RunResult> {
+async function runQuery(ctx: RunContext, found: { proof?: string; compacted?: boolean }, backend: Backend): Promise<RunResult> {
     {
         // The latest API call; its usage is the context size, since result.usage sums all turns
         let lastCall: SDKAssistantMessage["message"] | undefined;
@@ -473,7 +474,7 @@ async function runQuery(ctx: RunContext, found: { proof?: string }, backend: Bac
         let synthetic = false; // Claude Code answered in its own words: a built-in command ran
         const own = !!ctx.command && (ctx.command.builtin || OWN_BUILTIN.includes(ctx.command.name));
         const local = { stdout: [] as string[], stderr: [] as string[] }; // what a local command printed
-        const reply = replyText([ctx.memoryDir, ctx.sessionDir]);
+        const reply = replyText([ctx.sessionDir]);
         const side = ctx.command?.name === "side" && !!ctx.resume;
         const { mcpServers, plugins } = toSdkOptions(ctx.integrations);
 
@@ -547,11 +548,9 @@ async function runQuery(ctx: RunContext, found: { proof?: string }, backend: Bac
                 model: ctx.model,
                 maxTurns: ctx.limits.maxTurns,
                 maxBudgetUsd: ctx.limits.maxBudgetUsd,
-                env: await backend.env(),
+                // The app keeps the one memory: Claude's own auto memory stays off
+                env: { ...((await backend.env()) ?? process.env), CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
                 permissionMode: ctx.mode,
-                // No additionalDirectories for memoryDir: the SDK loads skills (and their
-                // allowed-tools) from those folders, so memory could pre-approve tools
-                // in later runs. Reads go through allowedTools + the policy instead.
                 skills: ctx.skills,
                 mcpServers,
                 plugins,
@@ -565,16 +564,16 @@ async function runQuery(ctx: RunContext, found: { proof?: string }, backend: Bac
                                 async (input, _id, { signal }) => {
                                     if (input.hook_event_name !== "PreToolUse")
                                         return {};
-                                    const result = await ctx.checkTool(
-                                        toToolCall(
-                                            input.tool_name,
-                                            (input.tool_input ?? {}) as Record<
-                                                string,
-                                                unknown
-                                            >,
-                                        ),
-                                        signal,
+                                    const call = toToolCall(
+                                        input.tool_name,
+                                        (input.tool_input ?? {}) as Record<
+                                            string,
+                                            unknown
+                                        >,
                                     );
+                                    // Todo tools change no file and aren't reported as steps
+                                    if (!TODO_TOOLS.includes(input.tool_name)) call.id = input.tool_use_id;
+                                    const result = await ctx.checkTool(call, signal);
                                     if (result.decision === "deny")
                                         denied.add(input.tool_use_id);
                                     if (result.decision === "pass") return {};
@@ -613,10 +612,10 @@ async function runQuery(ctx: RunContext, found: { proof?: string }, backend: Bac
                                         )
                                     )
                                         await ctx.onStep(
-                                            toStep(input.tool_name, args, {
+                                            { ...toStep(input.tool_name, args, {
                                                 ok: true,
                                                 value: input.tool_response,
-                                            }),
+                                            }), id: input.tool_use_id },
                                         );
                                     return {};
                                 },
@@ -637,10 +636,10 @@ async function runQuery(ctx: RunContext, found: { proof?: string }, backend: Bac
                                     // A failed todo call changed nothing, and isn't a step either
                                     if (!TODO_TOOLS.includes(input.tool_name))
                                         await ctx.onStep(
-                                            toStep(input.tool_name, args, {
+                                            { ...toStep(input.tool_name, args, {
                                                 ok: false,
                                                 error: String(input.error),
-                                            }),
+                                            }), id: input.tool_use_id },
                                         );
                                     return {};
                                 },
@@ -686,7 +685,7 @@ async function runQuery(ctx: RunContext, found: { proof?: string }, backend: Bac
                     ...SANDBOX,
                     filesystem: {
                         denyRead: [...SANDBOX.filesystem.denyRead, ...(backend.denyRead ?? [])],
-                        allowWrite: [ctx.memoryDir, ctx.notesDir].filter((d): d is string => !!d),
+                        allowWrite: [],
                     },
                 },
                 // Emits the API's raw SSE events as "stream_event", for live text
@@ -716,6 +715,7 @@ async function runQuery(ctx: RunContext, found: { proof?: string }, backend: Bac
                 } else if (event.type === "system" && event.subtype === "compact_boundary") {
                     // An automatic compact in another command's run proves nothing
                     if (ctx.command?.name === "compact") found.proof = "compact_boundary";
+                    found.compacted = true;
                 } else if (
                     event.type === "stream_event" &&
                     !event.parent_tool_use_id // subagents' text isn't part of the reply

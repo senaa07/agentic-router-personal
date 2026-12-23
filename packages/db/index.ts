@@ -14,6 +14,7 @@ export const Session = new mongoose.Schema(
         // Before storage 2; now in the messages and tasks collections. Read only by the migration
         conversation: { type: [mongoose.Schema.Types.Mixed], default: [] },
         storage: { type: Number, required: false }, // 2: messages and tasks are in their own collections
+        convertError: { type: String, required: false }, // why it could not get there
         // The number of the last message, and what the page shows of a chat without loading its messages
         lastSeq: { type: Number, default: 0 },
         count: { type: Number, default: 0 },
@@ -47,6 +48,9 @@ export const Session = new mongoose.Schema(
         // Agent -> number of the last task whose context was delivered to it
         seen: { type: mongoose.Schema.Types.Mixed, required: false },
         redo: { type: mongoose.Schema.Types.Mixed, required: false },
+        // The last task the memory has read, and agent -> when the memory was last given to it
+        memoryUpTo: { type: Number, required: false },
+        told: { type: mongoose.Schema.Types.Mixed, required: false },
         // Claude's /code-review result ({ agent, text }): its next run is told, once
         pendingReview: { type: mongoose.Schema.Types.Mixed, required: false },
         // Providers whose thread was compacted: the next message carries the memory and the rules again
@@ -72,6 +76,7 @@ export const ChatMessage = new mongoose.Schema(
 );
 ChatMessage.index({ s: 1, seq: 1 }, { unique: true });
 ChatMessage.index({ s: 1, mid: 1 }, { unique: true });
+ChatMessage.index({ s: 1, n: 1, seq: 1 }); // the messages of a task, wherever it is in the chat
 // Prompts only: an index over answers too would be larger than the data
 ChatMessage.index({ "payload.message": "text" }, { partialFilterExpression: { role: "user" }, default_language: "none" });
 
@@ -80,10 +85,11 @@ export const ChatTask = new mongoose.Schema({ s: { type: ObjectId, required: tru
 ChatTask.index({ s: 1, n: 1 }, { unique: true });
 ChatTask.index({ status: 1 }, { partialFilterExpression: { status: "running" } });
 ChatTask.index({ s: 1, status: 1, n: -1 });
+ChatTask.index({ s: 1, continues: 1 }, { partialFilterExpression: { continues: { $exists: true } } });
 
 // One fact, rule or preference; the fields of MemoryEntry in commons
 export const Memory = new mongoose.Schema(
-    { kind: { type: String, required: true }, scope: { type: String, required: true }, scopeId: { type: String, required: true }, key: String, text: { type: String, required: true }, saidBy: { type: String, required: true }, source: Mixed, status: { type: String, required: true, default: "active" }, statusBefore: String, replacedBy: String, files: Mixed, pinned: { type: Boolean, default: false }, lastUsedAt: Date },
+    { kind: { type: String, required: true }, scope: { type: String, required: true }, scopeId: { type: String, required: true }, key: String, text: { type: String, required: true }, saidBy: { type: String, required: true }, source: Mixed, status: { type: String, required: true, default: "active" }, statusBefore: String, replacedBy: String, edited: Boolean, waiting: { type: [String], default: undefined }, files: Mixed, pinned: { type: Boolean, default: false }, lastUsedAt: Date },
     { timestamps: true, versionKey: false },
 );
 Memory.index({ scopeId: 1, status: 1, kind: 1 });
@@ -143,7 +149,7 @@ export const Settings = new mongoose.Schema(
     { minimize: false },
 );
 
-Session.index({ workspace: 1, updatedAt: -1 });
+Session.index({ workspace: 1, updatedAt: -1, _id: -1 }); // a project's list, newest first
 
 export const ChatMessageModel = mongoose.model("ChatMessage", ChatMessage, "messages");
 export const ChatTaskModel = mongoose.model("ChatTask", ChatTask, "tasks");

@@ -1,13 +1,8 @@
-import type { IncomingMessgageType, Session, ToolUse, PermissionRequest, Usage } from "commons/types";
+import type { IncomingMessgageType, SessionInfo, Usage } from "commons/types";
 import { toast } from "sonner";
 import { useEffect, useState } from "react";
 
-export function sessionLabel(s: Session) {
-    if (s.name) return s.name;
-    return s.messages[0]?.role === "user"
-        ? s.messages[0].payload.message
-        : "New session";
-}
+export const sessionLabel = (s: SessionInfo) => s.name || s.title || "New session";
 
 // Typed send. When disconnected it tells the user instead of throwing; returns whether it was sent
 export function send(socket: WebSocket | null, msg: IncomingMessgageType): boolean {
@@ -45,20 +40,6 @@ export const inputTotal = (u: Usage) =>
 
 export const inputBreakdown = (u: Usage) =>
     `${u.inputTokens.toLocaleString()} new · ${u.cacheReadTokens.toLocaleString()} cache read · ${u.cacheCreationTokens.toLocaleString()} cache write`;
-
-export type LiveRun = {
-    tools: ToolUse[];
-    text: string;
-    stopping: boolean;
-    approvals: PermissionRequest[]; // tool calls waiting for Approve/Deny
-};
-
-export const NEW_RUN: LiveRun = {
-    tools: [],
-    text: "",
-    stopping: false,
-    approvals: [],
-};
 
 export type EditMode = "default" | "acceptEdits" | "plan";
 

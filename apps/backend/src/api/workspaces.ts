@@ -1,12 +1,13 @@
 import { rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { CreateWorkspaceSchema, DeleteWorkspaceSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
-import { SessionModel, WorkspaceModel } from "db/client";
+import { MemoryModel, SessionModel, WorkspaceModel } from "db/client";
 import { dropCursor } from "../services/cursor/sync";
 import { invalid } from "../middleware/validate";
 import { holdWorkspace } from "../middleware/hold";
 import { realPath, unsafeWorkspace } from "../adapters/index";
 import { dirsFor } from "../services/memory/store";
+import { deleteChat } from "../services/chat/store";
 import type { Client } from "../lib/client";
 
 // Only ever called with paths from dirsFor
@@ -80,6 +81,13 @@ export async function deleteWorkspace(client: Client, msg: Extract<IncomingMessg
                 data.workspaceId,
             );
             if (workspace) await dropCursor(workspace, (m) => client.broadcast(m)); // its Cursor entries and env files; never fails
+            // The chats first: a stop half way leaves a project that can be deleted again
+            for (const id of sessionIds) await deleteChat(String(id));
+            // A session can't exist without its workspace
+            await SessionModel.deleteMany({
+                workspace: data.workspaceId,
+            });
+            await MemoryModel.deleteMany({ scope: "project", scopeId: data.workspaceId });
             const result = await WorkspaceModel.deleteOne({
                 _id: data.workspaceId,
             });
@@ -88,10 +96,6 @@ export async function deleteWorkspace(client: Client, msg: Extract<IncomingMessg
                     "Workspace not found. It may have been deleted.",
                 );
             }
-            // A session can't exist without its workspace
-            await SessionModel.deleteMany({
-                workspace: data.workspaceId,
-            });
             // The records are gone, so a failed folder delete is only logged
             if (workspace) {
                 const ws = {

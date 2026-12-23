@@ -1,4 +1,4 @@
-import type { ChatOutgoing, SessionInfo } from "./chat";
+import type { ChatOutgoing, ProjectInfo, SessionInfo } from "./chat";
 import type { MemoryOutgoing } from "./memory";
 import z from "zod";
 import {
@@ -27,6 +27,8 @@ export const SessionCreatedSchema = z.object({
     // A copy (/fork) comes with its name and chat
     name: z.string().optional(),
     messages: z.custom<Message[]>().optional(),
+    // The chat's row, so a copy shows its name and size before it is opened
+    session: z.custom<SessionInfo>().optional(),
 });
 
 export type SessionCreatedSchemaType = z.infer<typeof SessionCreatedSchema>;
@@ -37,6 +39,10 @@ export const MessageAddedSchema = z.object({
         id: z.string(),
         role: z.literal("user"),
         payload: z.object({ message: z.string() }),
+        // Where it is in the chat, as in ChatMessage
+        seq: z.number().optional(),
+        n: z.number().optional(),
+        at: z.string().optional(),
     }),
 });
 
@@ -67,7 +73,8 @@ type OutgoingBody =
       }
     | {
           type: "init";
-          workspaces: Workspace[];
+          // Each project with its newest chats, without messages
+          workspaces: ProjectInfo[];
       }
     | {
           type: "assistant-message";
@@ -420,6 +427,7 @@ export type Task = {
     reason?: string;
     todos: Todo[];
     undoneFrom?: number; // steps from this number on were undone
+    reverted?: { path: string; from: number }[]; // files an undo has put back while the task stayed: their changes from that step on are gone
     startedAt: string;
     endedAt?: string; // ISO
 };
@@ -434,7 +442,8 @@ export type UndoPreview = {
     step?: number;
     // restore: back to the state before. merge: only this chat's lines go, later changes stay. conflict: both changed the same lines, so it is left alone unless chosen
     // others: later tasks of other chats in this file
-    files: { path: string; changedSince: boolean; action?: "restore" | "merge" | "conflict"; others?: { sessionId: string; label: string; n: number }[] }[];
+    // unsure: changed while a command ran, so it may include the user's own edits: left alone unless in overwrite
+    files: { path: string; changedSince: boolean; unsure?: boolean; action?: "restore" | "merge" | "conflict"; others?: { sessionId: string; label: string; n: number }[] }[];
 };
 export type TaskStep = {
     n: number;

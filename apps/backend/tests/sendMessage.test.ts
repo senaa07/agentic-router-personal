@@ -8,6 +8,7 @@ const sandbox = mkdtempSync("/tmp/ar-send-"); // unsafeWorkspace accepts /tmp, n
 const { SessionModel, WorkspaceModel } = await import("db/client");
 const { ROOT } = await import("../src/lib/paths");
 const { sendMessage } = await import("../src/services/runs/sendMessage");
+const chat = await import("../src/services/chat/store");
 const { claudeAdapter } = await import("../src/adapters/claude");
 const { codexAdapter } = await import("../src/adapters/codex");
 type Ctx = Parameters<typeof claudeAdapter.run>[0];
@@ -26,7 +27,7 @@ afterAll(async () => {
     await mongoose.disconnect();
 });
 
-const newSession = async (agent: "claude" | "codex", fields: object = {}): Promise<{ _id: any }> => (await SessionModel.create({ workspace: workspaceId, agent, conversation: [], ...fields })) as any;
+const newSession = async (agent: "claude" | "codex", fields: object = {}): Promise<{ _id: any }> => (await SessionModel.create({ workspace: workspaceId, agent, storage: 2, ...fields })) as any;
 const fake = (adapter: typeof claudeAdapter, result: (ctx: Ctx) => object, list: object[] = []) => {
     const calls: Ctx[] = [];
     adapter.run = async (ctx) => (calls.push(ctx), result(ctx)) as never;
@@ -35,7 +36,7 @@ const fake = (adapter: typeof claudeAdapter, result: (ctx: Ctx) => object, list:
 };
 const send = (sessionId: unknown, message: string, extra: object = {}) => sendMessage(client, { sessionId: String(sessionId), message, ...extra } as never);
 // the id of what was just created; a cast keeps mongoose's types out of the tests
-const reload = async (id: unknown) => (await SessionModel.findById(id))!.toObject() as any;
+const reload = async (id: unknown) => ({ ...(await SessionModel.findById(id))!.toObject(), tasks: await chat.tasksOf(String(id)) }) as any;
 
 test("A1: Claude's review result is kept by the run that made it, handed to the next run once", async () => {
     const calls = fake(claudeAdapter, (ctx) => ({ type: "result", message: ctx.command ? "REVIEW: one problem in a.ts" : "ok", proof: ctx.command ? "UserPromptExpansion" : undefined }));
@@ -150,16 +151,19 @@ test("B3: /fork copies the chat, the thread and the cost, not the tasks; it take
     const { forkSessionMessage } = await import("../src/api/sessions");
     const { runningSessions } = await import("../src/lib/running");
     claudeAdapter.fork = async ({ thread }) => `${thread}-copy`;
-    const chat = [{ id: "m1", role: "user", payload: { message: "hello" } }];
-    const s = await newSession("claude", { name: "Work", conversation: chat, threads: { claude: "t" }, costTotals: { claude: 1.5 }, tasks: [{ n: 1 }] });
+    const hello = { id: "m1", role: "user" as const, payload: { message: "hello" } };
+    const s = await newSession("claude", { name: "Work", threads: { claude: "t" }, costTotals: { claude: 1.5 } });
+    await chat.addTask(String(s._id), { agent: "claude", prompt: "hello", messageId: "m1", status: "done", todos: [], startedAt: "", base: "b" });
+    await chat.addMessage(String(s._id), hello, 1);
     const fork = (id: unknown) => forkSessionMessage({ type: "fork-session", payload: { sessionId: String(id) } } as never);
     runningSessions.set(String(s._id), new AbortController());
     expect(await fork(s._id)).toMatchObject({ type: "error", payload: { message: expect.stringContaining("Stop the running task") } });
     runningSessions.delete(String(s._id));
     const made: any = await fork(s._id);
-    expect(made).toMatchObject({ type: "session-created", payload: { name: "Work (fork)", messages: chat } });
+    expect(made).toMatchObject({ type: "session-created", payload: { name: "Work (fork)", session: { count: 1, title: "hello" } } });
     expect(runningSessions.has(String(s._id))).toBe(false); // released
     const copy = await reload(made.payload.id);
+    expect((await chat.page(made.payload.id)).messages).toMatchObject([{ ...hello, seq: 1 }]); // the same message id in both chats
     expect(copy).toMatchObject({ threads: { claude: "t-copy" }, costTotals: { claude: 1.5 }, tasks: [], name: "Work (fork)" });
     expect(String(copy.workspace)).toBe(String(workspaceId));
     const bare = await newSession("claude");
@@ -177,31 +181,34 @@ test("C1: a goal the last run left open is paused first; if that fails nothing r
     expect(calls).toHaveLength(0);
     expect((await reload(s._id)).goalOpen).toBe(true);
     await send(s._id, "hello", { mode: "acceptEdits" });
-    expect(calls[0]!.prompt).toBe("hello"); // (a rules follow-up may come after it)
+    expect(calls[0]!.prompt).toBe("hello");
     expect((await reload(s._id)).goalOpen).toBeUndefined();
 });
 
-test("D1: no paid rules follow-up after a command Claude answered itself; one after a /goal that worked", async () => {
-    const { LOCAL_PROOF } = await import("commons/types");
-    for (const [turns, calls] of [[0, 1], [2, 2]] as const) {
-        const seen = fake(claudeAdapter, () => ({ type: "result", message: "Goal set", proof: LOCAL_PROOF, usage: { numTurns: turns } }), [{ name: "goal", description: "", builtin: true }]);
-        const s = await newSession("claude", { threads: { claude: "t" } });
-        await send(s._id, "/goal ship it", { command: "goal" });
-        expect([turns, seen.length]).toEqual([turns, calls]);
-    }
-});
-
-test("D2: a fork carries what the thread was told, and its rules start checking at task 1", async () => {
+test("D2: a fork carries what the thread was told, and the chat's own memory", async () => {
     const { forkSessionMessage } = await import("../src/api/sessions");
-    const { dirsFor } = await import("../src/services/memory/store");
-    const { rulesFile, template } = await import("../src/services/memory/rules");
-    const { mkdir, writeFile, readFile } = await import("node:fs/promises");
+    const { listEntries, saveEntry } = await import("../src/services/memory/entries");
     claudeAdapter.fork = async ({ thread }) => `${thread}-copy`;
     const s = await newSession("claude", { threads: { claude: "t" }, pendingNote: "undo note", noteSeenBy: ["claude"], compacted: ["claude"] });
-    const dirs = (id: unknown) => dirsFor({ id: String(workspaceId), name: "p" }, String(id)).session;
-    await mkdir(dirs(s._id) + "/rules", { recursive: true });
-    await writeFile(rulesFile(dirs(s._id)), template(7));
+    await saveEntry({ kind: "rule", scope: "session", sessionId: String(s._id), text: "Only touch the docs here.", pinned: false });
     const made: any = await forkSessionMessage({ type: "fork-session", payload: { sessionId: String(s._id) } } as never);
     expect(await reload(made.payload.id)).toMatchObject({ pendingNote: "undo note", noteSeenBy: ["claude"], compacted: ["claude"] });
-    expect(await readFile(rulesFile(dirs(made.payload.id)), "utf8")).toContain("Checked up to task 0");
+    expect((await listEntries({ sessionId: made.payload.id })).map((e) => e.text)).toContain("Only touch the docs here.");
+});
+
+test("a provider that compacted its own thread is given the memory again", async () => {
+    const { saveEntry } = await import("../src/services/memory/entries");
+    await saveEntry({ kind: "rule", scope: "user", text: "Keep answers short.", pinned: false });
+    let compact = false;
+    const calls = fake(claudeAdapter, (ctx) => (ctx.onSession("t"), { type: "result", message: "ok", ...(compact && { compacted: true }) }));
+    const s = await newSession("claude");
+    await send(s._id, "one");
+    expect(calls[0]!.context).toContain("Keep answers short.");
+    compact = true;
+    await send(s._id, "two");
+    expect(calls[1]!.context ?? "").not.toContain("Keep answers short."); // told already
+    expect((await reload(s._id)).compacted).toEqual(["claude"]);
+    compact = false;
+    await send(s._id, "three");
+    expect(calls[2]!.context).toContain("Keep answers short.");
 });

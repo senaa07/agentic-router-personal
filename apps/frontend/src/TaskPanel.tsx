@@ -1,12 +1,11 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Bot, ChevronDown } from "lucide-react";
-import { continuable } from "commons/types";
 import type {
     AgentInfo,
     IncomingMessgageType,
     OutgoingMessageType,
-    Session,
+    SessionInfo,
     Task,
     TaskStep,
     UndoPreview,
@@ -15,6 +14,7 @@ import { AppContext } from "./context/AppContext";
 import type { PendingModel } from "./localModelsFlow";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import type { TaskDiff } from "./DiffPanel";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -46,6 +46,7 @@ export function useTaskMessages(socket: WebSocket | null) {
     const [steps, setSteps] = useState<Record<string, TaskStep[]>>({});
     const [preview, setPreview] = useState<UndoPreview | null>(null);
     const [conflict, setConflict] = useState<{ sessionId: string; files: string[] } | null>(null);
+    const [diff, setDiff] = useState<TaskDiff | null>(null);
     useEffect(() => {
         if (!socket) return;
         const onMessage = (event: MessageEvent) => {
@@ -61,18 +62,19 @@ export function useTaskMessages(socket: WebSocket | null) {
             }
             if (data.type === "undo-preview") setPreview(data.payload);
             if (data.type === "redo-conflict") setConflict(data.payload);
+            if (data.type === "task-diff") setDiff(data.payload);
         };
         socket.addEventListener("message", onMessage);
         return () => socket.removeEventListener("message", onMessage);
     }, [socket]);
-    return { steps, preview, setPreview, conflict, setConflict };
+    return { steps, preview, setPreview, conflict, setConflict, diff, setDiff };
 }
 
 export type RunOptions = { model?: string; mode: "default" | "acceptEdits" | "plan" }; // what a message from the composer would send
 
 // What the buttons do; the typed /continue, /undo and /redo call the same
-export const continueTask = (socket: WebSocket | null, session: Session, task: Task, runOptions: RunOptions) =>
-    send(socket, { type: "add-message", payload: { sessionId: session.id, message: "Continue", continues: task.n, agent: session.agent, ...runOptions } });
+export const continueTask = (socket: WebSocket | null, session: SessionInfo, n: number, runOptions: RunOptions) =>
+    send(socket, { type: "add-message", payload: { sessionId: session.id, message: "Continue", continues: n, agent: session.agent, ...runOptions } });
 export const previewUndo = (socket: WebSocket | null, sessionId: string, n: number, step?: number) =>
     send(socket, { type: "undo-preview", payload: { sessionId, n, ...(step && { step }) } });
 export const redoSession = (socket: WebSocket | null, sessionId: string) => send(socket, { type: "redo", payload: { sessionId } });
@@ -89,20 +91,21 @@ export function TaskPanel({
     task,
     steps,
     running,
+    latest,
     socket,
     runOptions,
 }: {
-    session: Session;
+    session: SessionInfo;
     task: Task;
     steps?: TaskStep[];
     running: boolean;
+    latest: boolean; // the newest task of the chat
     socket: WebSocket | null;
-    runOptions: RunOptions;
+    runOptions: { current: RunOptions }; // a ref: a changed choice must not redraw every task
 }) {
     const [open, setOpen] = useState(false);
     const undone = task.status === "undone";
     const busy = running || task.status === "running";
-    const latest = session.tasks.reduce((max, t) => Math.max(max, t.n), 0) === task.n;
     const doneTodos = task.todos.filter((t) => t.done).length;
     // Kept fresh while open: an undo, a redo or the end of the task changes which steps count
     useEffect(() => {
@@ -133,13 +136,16 @@ export function TaskPanel({
                 >
                     {open ? "Hide steps" : "Steps"}
                 </Button>
-                {continuable(session.tasks)?.n === task.n && (
+                <Button type="button" variant="ghost" size="sm" disabled={task.status === "running"} onClick={() => send(socket, { type: "task-diff", payload: { sessionId: session.id, n: task.n } })}>
+                    Diff
+                </Button>
+                {session.continuable === task.n && (
                     <Button
                         type="button"
                         variant="outline"
                         size="sm"
                         disabled={busy}
-                        onClick={() => continueTask(socket, session, task, runOptions)}
+                        onClick={() => continueTask(socket, session, task.n, runOptions.current)}
                     >
                         Continue
                     </Button>
@@ -194,15 +200,26 @@ export function TaskPanel({
     );
 }
 
+const ACTIONS = { restore: "put back", merge: "only this chat's lines go", conflict: "conflict: left as it is" } as const;
+
 export function UndoDialog({
     preview,
     onConfirm,
     onClose,
 }: {
     preview: UndoPreview | null;
-    onConfirm(): void;
+    onConfirm(overwrite: string[]): void;
     onClose(): void;
 }) {
+    // Conflicts are off unless ticked
+    const [overwrite, setOverwrite] = useState<string[]>([]);
+    useEffect(() => setOverwrite([]), [preview]);
+    const files = preview?.files ?? [];
+    // Unsure ones share one tick; the others are listed one by one
+    const unsure = files.filter((f) => f.unsure).map((f) => f.path);
+    const unsureTicked = unsure.every((p) => overwrite.includes(p));
+    const nothing = files.length > 0 && files.every((f) => (f.unsure || f.action === "conflict") && !overwrite.includes(f.path));
+    const tick = (paths: string[], on: boolean) => setOverwrite((o) => (on ? [...o, ...paths] : o.filter((p) => !paths.includes(p))));
     return (
         <AlertDialog open={!!preview} onOpenChange={(open) => !open && onClose()}>
             <AlertDialogContent>
@@ -211,20 +228,53 @@ export function UndoDialog({
                         Undo {preview?.step ? `task ${preview.n} from step ${preview.step}` : `task ${preview?.n}`}?
                     </AlertDialogTitle>
                     <AlertDialogDescription>
-                        These files go back to how they were before. The conversation stays. You can redo this until the next message.
+                        This takes back the task's changes to these files. The conversation stays. You can redo this until the next message.
                     </AlertDialogDescription>
                 </AlertDialogHeader>
-                <ul className="max-h-60 space-y-1 overflow-y-auto text-sm">
-                    {preview?.files.map((f) => (
-                        <li key={f.path} className="flex items-center gap-2">
-                            <code className="truncate">{f.path}</code>
-                            {f.changedSince && <Badge variant="secondary">changed since</Badge>}
+                <ul className="max-h-60 space-y-2 overflow-y-auto text-sm">
+                    {files.filter((f) => !f.unsure).map((f) => (
+                        <li key={f.path} className="space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <code className="min-w-0 break-all">{f.path}</code>
+                                <Badge variant={f.action === "conflict" ? "destructive" : "secondary"}>{f.action ? ACTIONS[f.action] : f.changedSince ? "changed since" : ACTIONS.restore}</Badge>
+                            </div>
+                            {f.others?.length ? (
+                                <p className="text-xs text-muted-foreground">Also changed by {f.others.map((o) => `"${o.label}" (task ${o.n})`).join(", ")}</p>
+                            ) : null}
+                            {f.action === "conflict" && (
+                                <label className="flex items-center gap-2 text-xs">
+                                    <input
+                                        type="checkbox"
+                                        className="accent-destructive"
+                                        checked={overwrite.includes(f.path)}
+                                        onChange={(e) => tick([f.path], e.target.checked)}
+                                    />
+                                    Overwrite anyway (the later changes in this file are lost)
+                                </label>
+                            )}
                         </li>
                     ))}
+                    {unsure.length > 0 && (
+                        <li className="space-y-1 rounded-md border border-amber-500/50 p-2">
+                            <p className="text-xs">These files were changed while a command ran and may include your own edits.</p>
+                            {unsure.map((p) => (
+                                <code key={p} className="block break-all">{p}</code>
+                            ))}
+                            <label className="flex items-center gap-2 text-xs">
+                                <input type="checkbox" className="accent-destructive" checked={unsureTicked} onChange={(e) => tick(unsure, e.target.checked)} />
+                                Undo these too
+                            </label>
+                        </li>
+                    )}
                 </ul>
+                {nothing && (
+                    <p role="status" className="text-sm text-muted-foreground">
+                        Nothing would be undone: every file is left as it is unless you tick it.
+                    </p>
+                )}
                 <AlertDialogFooter>
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction variant="destructive" onClick={onConfirm}>
+                    <AlertDialogAction variant="destructive" disabled={nothing} onClick={() => onConfirm(overwrite)}>
                         Undo
                     </AlertDialogAction>
                 </AlertDialogFooter>
@@ -322,6 +372,7 @@ export type SwitchRequest = { agent: AgentInfo["id"]; model?: string };
 // The header's provider name as a picker. Same mode rule as the composer: keep the mode if the new provider supports it, else its first.
 export function ProviderPicker({
     session,
+    tasks,
     agents,
     mode,
     running,
@@ -331,7 +382,8 @@ export function ProviderPicker({
     onRequestDone,
     onModelSwitch,
 }: {
-    session: Session;
+    session: SessionInfo;
+    tasks: Task[]; // the loaded ones
     agents: AgentInfo[];
     mode: string; // the saved default mode
     running: boolean;
@@ -359,13 +411,13 @@ export function ProviderPicker({
             onModelSwitch({ id: requestId, agent: a.id, model });
     };
     const use = { limits: settings?.limits.maxTurns != null || settings?.limits.maxBudgetUsd != null, skills: (session.skills?.length ?? 0) > 0 };
-    const lines = (a: AgentInfo) => switchLines(current, a, mode, session.tasks.map((t) => t.agent), modeLabel, use);
+    const lines = (a: AgentInfo) => switchLines(current, a, mode, tasks.map((t) => t.agent), modeLabel, use);
     const choose = (a: AgentInfo, model?: string) => (lines(a).length ? setTarget({ agent: a, model }) : doSwitch(a, model));
     return (
         <>
             <DropdownMenu modal={false}>
                 <DropdownMenuTrigger asChild>
-                    <Button ref={trigger} variant="ghost" size="sm" disabled={running || session.tasks.some((t) => t.status === "running")} className="mr-auto text-muted-foreground" aria-label={`Provider: ${current.name}. Change provider`}>
+                    <Button ref={trigger} variant="ghost" size="sm" disabled={running} className="mr-auto text-muted-foreground" aria-label={`Provider: ${current.name}. Change provider`}>
                         <Bot className="size-4" />
                         {current.name}
                         <ChevronDown className="size-3.5" />

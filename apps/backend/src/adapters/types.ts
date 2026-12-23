@@ -1,3 +1,4 @@
+import type { Patch } from "../services/history/patch"; // type only
 import type {
     AgentId,
     Effort,
@@ -20,7 +21,7 @@ export type EditMode = "default" | "acceptEdits" | "plan";
 export type Step = Pick<
     StepLine,
     "name" | "kind" | "file" | "command" | "ok" | "exitCode" | "output"
->;
+> & { id?: string; paths?: string[]; ungated?: { patches?: Patch[] } }; // ungated: Codex, which asks nobody before a tool. id: the tool call's, as given to checkTool or onToolStart. paths, for an edit: the files it wrote, so another chat's changes aren't taken for its own
 
 // An MCP server or plugin enabled for a session (agent-neutral; from the DB)
 export type RunIntegration = {
@@ -39,6 +40,7 @@ export type ToolCall = {
     paths: string[];
     mcpServer?: string; // kind "mcp": which server, for the "trusted" check
     plan?: string; // kind "plan": the full plan (detail is cut to 2,000 characters)
+    id?: string; // a call that will be reported to onStep under this id
 } & Omit<PermissionRequest, "requestId" | "name">; // file + detail for the approval card
 
 // allow: run it. deny: refuse (reason goes back to the agent).
@@ -62,10 +64,7 @@ export type RunContext = {
     signal: AbortSignal; // the user pressed Stop: end the run as soon as possible
     context?: string; // extra context for this run; never shown in the chat
     sessionDir?: string; // readable: this session's checkpoints
-    memoryDir?: string; // readable and writable: the project memory
     costBefore?: number; // the thread's running total cost before this run; an adapter whose cost is a running total subtracts it
-    notesOnly?: boolean; // the rules follow-up: may write only in notesDir (an adapter that can, also runs there)
-    notesDir?: string; // readable and writable: the session's rules/ folder
     // Set when the provider's own command runs: prompt is its text as the provider takes it. A route "mode" has the provider's mode (mode: "plan") and the user's text.
     command?: { name: string; args: string; route: "command" | "mode"; extra: string; builtin?: boolean; fallback: string }; // fallback: the prompt for a provider that can't run it itself
     onGoal?(open: boolean): Promise<void> | void; // Codex /goal: the goal is about to be active (true), or known not to be (false)
@@ -80,6 +79,8 @@ export type RunContext = {
     checkTool(call: ToolCall, signal: AbortSignal): Promise<ToolDecision>;
     // Every tool call that finished (not denied ones: they never ran). Never throws
     onStep(step: Step): Promise<void>;
+    // For an agent that can't be gated by checkTool: a tool that can change files has started, and may be writing already
+    onToolStart?(id: string, paths?: string[]): Promise<void>;
     onTodos(todos: Todo[]): void; // the full current list
 };
 
@@ -89,6 +90,7 @@ export type RunResult = {
     message: string;
     usage?: Usage;
     totalCostUsd?: number; // the thread's running total after this run, for an adapter whose cost is one
+    compacted?: boolean; // the provider summarised its own thread in this run, so it has lost what it was told
     delivered?: boolean; // false: the run couldn't carry ctx.context, so nothing in it counts as told (default true)
     route?: "prompt"; // the provider couldn't run its own command, so the fallback prompt ran instead
     proof?: string; // the provider's own signal that the command ran (see expectedProof in commons)

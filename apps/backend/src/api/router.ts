@@ -3,12 +3,13 @@ import { handleIntegration } from "./marketplace";
 import type { Client } from "../lib/client";
 import { createWorkspace, deleteWorkspace } from "./workspaces";
 import { compactSession, createSession, forkSessionMessage, deleteSession, renameSession, sessionInfo, setEffort, switchAgent, updateSessionTools } from "./sessions";
-import { addMessage, stopRun } from "./chat";
+import { addMessage, readChats, stopRun } from "./chat";
 import { permissionResponse } from "./approvals";
 import { undoMessage } from "./undo";
 import { createSkill, listSkills } from "./skills";
 import { changeSettings, verifyProvider } from "./settings";
 import { handleModels } from "./models";
+import { memoryMessage } from "./memory";
 
 const SHARED = new Set<string>(["integrations", "workspace-updated", "workspace-created", "workspace-deleted", "session-deleted", "session-renamed", "session-updated"]);
 
@@ -26,6 +27,9 @@ function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMess
         case "create-workspace": return createWorkspace(msg);
         case "create-session": return createSession(msg);
         case "add-message": return addMessage(client, msg);
+        case "open-session":
+        case "list-sessions":
+        case "search-chats": return readChats(msg);
         case "switch-agent": return switchAgent(msg);
         case "compact-session": return compactSession(msg);
         case "session-info": return sessionInfo(msg);
@@ -39,7 +43,8 @@ function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMess
         case "list-steps":
         case "undo-preview":
         case "undo":
-        case "redo": return undoMessage(client, msg);
+        case "redo":
+        case "task-diff": return undoMessage(client, msg);
         case "list-skills": return listSkills(msg);
         case "update-session-tools": return updateSessionTools(msg);
         case "create-skill": return createSkill(msg);
@@ -54,6 +59,10 @@ function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMess
         case "set-model-settings":
         case "load-model":
         case "eject-model": return handleModels(client, msg);
+        case "list-memories":
+        case "save-memory":
+        case "delete-memory":
+        case "update-memory-now": return memoryMessage(client, msg);
         default: throw new Error(`Unknown message type: ${(msg as any).type}`);
     }
 }
