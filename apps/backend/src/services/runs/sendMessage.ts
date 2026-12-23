@@ -1,11 +1,11 @@
 import { stat } from "node:fs/promises";
-import { FALLBACKS, LOCAL_PROOF, isConfirmed, parseSlash, readOnlyCommand, type AgentId, type CommandRecord, type Message, type OutgoingMessageType, type Task } from "commons/types";
+import { FALLBACKS, isConfirmed, parseSlash, readOnlyCommand, type AgentId, type CommandRecord, type Message, type OutgoingMessageType, type Task } from "commons/types";
 import type { AddMessageSchemaType } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { resolveRun, skippedNote } from "../marketplace/resolve";
 import { busyWorkspaces, runningSessions } from "../../lib/running";
 import { errorKind } from "../../lib/errors";
-import { getAdapter, realPath, requireAvailable, unsafeWorkspace, type EditMode } from "../../adapters/index";
+import { getAdapter, requireAvailable, unsafeWorkspace, type EditMode } from "../../adapters/index";
 import { getSettings } from "../settings/settings";
 import type { Client } from "../../lib/client";
 import { startTask } from "./tasks";
@@ -13,15 +13,14 @@ import { compactThread } from "./compact";
 import { pauseOpenGoal } from "./goal";
 import { dirsFor } from "../memory/store";
 import { argOf, chainOf, firstLine, logCommand, originalPrompt, resolveFor, savePlan } from "./commands";
-import { contextFor, markDelivered } from "./context";
+import { contextFor, markCompacted, markDelivered, threadCost, windowOf } from "./context";
+import { memoryWriter } from "../memory/writer";
 import * as chat from "../chat/store";
 import { answering, endRun, startRun } from "../chat/live";
 import { saveAnswer } from "../chat/save";
 import { record, timed } from "../../lib/metrics";
 import { runAgent } from "./runAgent";
 import { sendSessionState } from "./status";
-import { verifyRules } from "./rulesRun";
-import { ensureRules, rulesDir } from "../memory/rules";
 import { writeConversation } from "../memory/conversation";
 
 // The chat's Markdown copy; a failure only means a stale file
@@ -159,9 +158,6 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             role: "user" as const,
             payload: { message: data.message },
         };
-        // The chat as it was before this message, for what the agent is told
-        const tasks = await chat.tasksOf(data.sessionId, { last: 200 }); // part C replaces this
-        const { messages: recent } = await chat.page(data.sessionId, {}, 20); // part C replaces this
         // Throws if the base snapshot fails: the task doesn't start
         const run = await startTask({
             sessionId: data.sessionId,
@@ -215,35 +211,23 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
 
         let reply: Message;
         let note: string | undefined;
-        const adapterStarted: { value: boolean; thread?: string; total?: number; proof?: string; route?: "prompt"; delivered?: boolean } = { value: false };
+        const adapterStarted: { value: boolean; thread?: string; total?: number; proof?: string; route?: "prompt"; delivered?: boolean; compacted?: boolean } = { value: false };
         let planned: string | undefined;
-        let followUp: (() => Promise<void>) | undefined;
         // The review result the context of this run carries (contextFor adds it); only a run that carried it clears it
         const review = (session.pendingReview ?? {}) as { agent?: string; text?: string };
         const carriedReview = review.agent === agent && typeof review.text === "string" ? review.text : undefined;
         try {
-            // Built from the session as it was before this message's task was added
-            const memoryDir = await realPath(run.dirs.memory);
             // Each provider is told once; see markDelivered
             const told = Array.isArray(session.noteSeenBy) ? session.noteSeenBy : [];
             note = session.pendingNote && !told.includes(agent) ? session.pendingNote : undefined;
-            // A problem with the rules never fails the run: it runs without them
-            const costBefore = (session.threads?.[agent] && (session.costTotals as Partial<Record<AgentId, number>> | undefined)?.[agent]) || 0;
+            const costBefore = await threadCost(session, agent);
             // 0 is what a crashed start reports, not the thread's total
             const saveTotal = (total: number) =>
                 total > 0 && SessionModel.updateOne({ _id: data.sessionId }, { $set: { [`costTotals.${agent}`]: total } }).catch((e) => console.error(`Couldn't save the thread's cost: ${errorKind(e)}`));
-            let rules: { before: string; notesDir: string } | undefined;
-            try {
-                const before = await ensureRules(run.dirs.session, session.lastTask, memoryDir);
-                rules = { before, notesDir: await realPath(rulesDir(run.dirs.session)) };
-            } catch (e) {
-                console.error(`Session rules unavailable: ${errorKind(e)}`);
-            }
             // A failure here (e.g. Ollama not running) is reported by the run itself
             const cap = await adapter.contextCap?.(data.model, controller.signal).catch(() => undefined);
-            // part C replaces this
-            const history = { tasks, conversation: recent as Message[], threads: session.threads, seen: session.seen, compacted: session.compacted, pendingReview: session.pendingReview };
-            const context = await timed("context build", () => contextFor(history, agent, run.dirs, memoryDir, note, mode === "plan", rules?.before, chain, cap));
+            // Built from the session as it was before this message's task was added
+            const context = await timed("context build", () => contextFor(session, agent, commandPrompt ?? data.message, windowOf(cap), { dirs: run.dirs, pendingNote: note, chain }));
             record("send without the model", performance.now() - askedAt);
             reply = await runAgent(
                 client,
@@ -277,8 +261,6 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                             settings.limits.maxBudgetUsd ?? undefined,
                     },
                     context,
-                    memoryDir,
-                    notesDir: rules?.notesDir,
                     costBefore,
                     started: adapterStarted,
                     // /plan records the plan and stops; a review has no plan to keep
@@ -310,10 +292,6 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
                     await SessionModel.updateOne({ _id: data.sessionId }, { $set: { pendingReview: { agent, text: reply.payload.message.slice(0, 2000) } } }).catch((e) => console.error(`Couldn't keep the review result: ${errorKind(e)}`));
                 }
             }
-            // The session still counts as running: the follow-up may take a while, and Stop ends it
-            // Not after a side question or a command the provider answered itself (no model turn: a paid call for nothing)
-            const answeredAlone = adapterStarted.proof === "answered" || (adapterStarted.proof === LOCAL_PROOF && !("usage" in reply.payload && reply.payload.usage?.numTurns));
-            if (rules && command !== "side" && !answeredAlone) followUp = () => verifyRules(adapter, run, reply, { agent, prompt: data.message, cwd: workspace.path, thread: adapterStarted.thread ?? session.threads?.[agent] ?? undefined, model: data.model, before: rules.before, memoryDir, notesDir: rules.notesDir, readOnly: mode === "plan", costBefore: adapterStarted.total ?? costBefore, onTotal: saveTotal, maxBudgetUsd: settings.limits.maxBudgetUsd ?? undefined }, controller.signal);
         } catch (e) {
             // runAgent shouldn't throw; the task must still be closed if it does
             console.error(`runAgent failed: ${errorKind(e)}`);
@@ -352,9 +330,11 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
         if (adapterStarted.value && adapterStarted.delivered !== false && "type" in reply.payload && reply.payload.type !== "error") {
             await markDelivered(data.sessionId, agent, run.n, note, carriedReview).catch((e) => console.error(`Couldn't record what the agent was told: ${errorKind(e)}`));
         }
-        await followUp?.();
+        // After markDelivered, which clears the flag
+        if (adapterStarted.compacted) await markCompacted(data.sessionId, agent).catch((e) => console.error(`Couldn't record the compaction: ${errorKind(e)}`));
         await saveConversation(data.sessionId, run.dirs.session, run.n);
         await sendSessionState(client, data.sessionId, [run.n]);
+        void memoryWriter.taskFinished(data.sessionId, client);
 
         // Returned to this tab; every other tab gets it here
         const done: OutgoingMessageType = { type: "assistant-message", payload: { sessionId: data.sessionId, message: saved.message ?? reply } };

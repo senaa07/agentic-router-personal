@@ -7,7 +7,7 @@ export type Known = { id: string; kind: MemoryKind; scope: MemoryScope; key?: st
 export type MemoryOp =
     | { op: "add"; kind: MemoryKind; scope: MemoryScope; key?: string; text: string; saidBy: "user" | "agent"; n: number }
     | { op: "replace"; id: string; text: string; saidBy: "user" | "agent"; n: number }
-    | { op: "remove"; id: string; n: number };
+    | { op: "remove"; id: string; saidBy: "user" | "agent"; n: number };
 export type Extracted = { ops: MemoryOp[]; summaries: { n: number; text: string }[]; model: string; ms: number };
 
 // The model that will be used, or null if there is none

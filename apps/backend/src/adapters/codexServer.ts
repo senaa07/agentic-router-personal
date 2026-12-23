@@ -304,11 +304,8 @@ export async function runServer(o: ServerOptions): Promise<ServerOutcome> {
     });
 
     // The request that starts our turn: its answer comes after the resume's replayed usage, so counting starts then
-    const begin = async (method: string, params: Raw, onAnswer?: (r: Raw) => void) => {
-        const answer = await call(method, params, onAnswer);
-        counting = true;
-        return answer;
-    };
+    // (in the answer's own handler: the first usage may arrive in the same chunk, before an await goes on)
+    const begin = (method: string, params: Raw, onAnswer?: (r: Raw) => void) => call(method, params, (r) => ((counting = true), onAnswer?.(r)));
     const start = async () => {
         const { command } = o;
         await call("initialize", { clientInfo: { name: "agentic-router", title: null, version: "0" }, capabilities: { experimentalApi: true } });

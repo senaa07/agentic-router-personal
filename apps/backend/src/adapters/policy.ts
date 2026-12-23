@@ -86,7 +86,7 @@ export function createPolicy(opts: {
             if (opts.writableRoots.some((r) => isInside(r, real))) continue;
             inWritable = false;
             if (writes && opts.protectedRoots?.some((r) => isInside(r, real)))
-                return deny(`Blocked: ${real} is AgenticRouter's own data. Only the project memory folder can be edited.`);
+                return deny(`Blocked: ${real} is AgenticRouter's own data.`);
             if (isInside(opts.root, real)) continue;
             if (!writes && opts.readOnlyRoots.some((r) => isInside(r, real)))
                 continue;

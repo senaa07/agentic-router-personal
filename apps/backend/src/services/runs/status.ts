@@ -3,9 +3,11 @@ import { tasksOf } from "../chat/store";
 import { metrics } from "../../lib/metrics";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter } from "../../adapters/index";
-import { rulesStatus } from "../memory/rules";
+import { memoryNotice } from "../memory/entries";
+import { importOld } from "../memory/importOld";
+import { memoryWriter } from "../memory/writer";
 import { projectDiff } from "../../adapters/gitRead";
-import { dirsFor, readMemoryFiles, readSteps } from "../memory/store";
+import { dirsFor, readSteps } from "../memory/store";
 import { sessionState } from "./tasks";
 import type { Client } from "../../lib/client";
 
@@ -39,9 +41,9 @@ export async function sessionStatus(data: { sessionId: string; what: string }): 
 ${await projectDiff(workspace.path)}
 ~~~` } };
     if (data.what === "memory") {
-        const files = await readMemoryFiles(dirs.memory);
-        const text = files.map((f) => `## ${f.name}\n\n${f.text}${f.cut ? "\n\n(cut here)" : ""}`).join("\n\n");
-        return { type: "notice", payload: { sessionId, title: "Project memory", text: text || "No memory files yet." } };
+        const ids = { workspaceId: String(workspace._id), sessionId };
+        await importOld(dirs, ids);
+        return { type: "notice", payload: { sessionId, title: "Memory", text: (await memoryNotice(ids)) || "Nothing is in the memory yet." } };
     }
     // ponytail: the files changed are counted over the newest 200 tasks
     const tasks = await tasksOf(sessionId, { last: 200 });
@@ -65,7 +67,8 @@ ${await projectDiff(workspace.path)}
             }
         }
     }
-    lines.push(await rulesStatus(dirs.session, tasks).catch(() => "Rules: couldn't be read"));
+    const memory = await memoryWriter.status(sessionId);
+    lines.push(`**Memory:** ${memory.model ?? "no model"}, ${memory.pending} task${memory.pending === 1 ? "" : "s"} waiting${memory.error ? ` (${inline(memory.error)})` : ""}`);
     lines.push(`**Files changed ${tasks[0] && tasks[0].n > 1 ? `since task ${tasks[0].n}` : "this session"}:** ${changed.size || "none"}`);
     // ponytail: 50 files at most
     for (const [f, c] of [...changed].slice(0, 50)) lines.push(`- ${inline(f, 120)} +${c.added} -${c.removed}`);

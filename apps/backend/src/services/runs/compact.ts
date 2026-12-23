@@ -54,7 +54,7 @@ export async function compactThread(sessionId: string, signal: AbortSignal, args
     if (result.totalCostUsd) await SessionModel.updateOne({ _id: sessionId }, { $set: { [`costTotals.${agent}`]: result.totalCostUsd } });
     await logCommand(dirs.session, { provider: agent, name: "compact", route: "command", sent: `/compact${args ? " " + args : ""}`, confirmed, files: [] });
     if (!confirmed) return `${adapter.name} did not compact the thread: ${result.message.trim() || (result.type === "stopped" ? "stopped" : "no sign that it ran")}`;
-    // The rules and the memory were in the thread that is now a summary: the next message brings them again
+    // The memory was in the thread that is now a summary: the next message brings them again
     await SessionModel.updateOne({ _id: sessionId }, { $addToSet: { compacted: agent } });
-    return `Compacted ${adapter.name}'s thread with its own /compact. The next message carries the project memory and the rules again.`;
+    return `Compacted ${adapter.name}'s thread with its own /compact. The next message carries the memory again.`;
 }

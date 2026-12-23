@@ -7,7 +7,7 @@ import type { AgentId, Task, TaskStep, Todo } from "commons/types";
 import { realPath, type RunResult, type Step } from "../../adapters/index";
 import { CURSOR_FILE, diff, ignoredRemovals, openRepo, restore, snapshot } from "../history/history";
 import { recorder } from "../history/live";
-import { appendStep, dirsFor, ensureMemory, planUndo, readSteps, writeCheckpoint, writeSessionFile, type Dirs, type StepLine } from "../memory/store";
+import { appendStep, dirsFor, planUndo, readSteps, writeCheckpoint, writeSessionFile, type Dirs, type StepLine } from "../memory/store";
 import { ROOT } from "../../lib/paths";
 import { firstLine, plainObject } from "../../lib/values";
 import { dropPending } from "./undo";
@@ -49,7 +49,6 @@ export async function startTask(opts: {
     await writeFile(join(ROOT, ".gitignore"), "*\n", { flag: "wx" }).catch((e) => e?.code === "EEXIST" || console.warn("Couldn't write .AgenticRouter/.gitignore:", e?.code));
     await mkdir(dirs.history, { recursive: true, mode: 0o700 });
     await mkdir(dirs.memory, { recursive: true, mode: 0o700 });
-    await ensureMemory(dirs.memory, await realPath(opts.workspace.path)); // never throws; Claude names its folders by the real path
     // The same canonical root the agent runs in
     const repo = await openRepo(dirs.history, await realPath(opts.workspace.path), sessionId);
     const base = await snapshot(repo); // throws: without a base there's nothing to undo to
