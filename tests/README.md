@@ -27,6 +27,7 @@ The report is printed and written to `tests/results/<date>.md` (a second run on 
 | unit | `apps/backend/tests`, each file on its own | MongoDB | 20 s |
 | memory | what the local model saves and summarizes (`datasets/memory.jsonl`) | Ollama | 1 min |
 | handoff | what a provider is told after another one worked | MongoDB | 10 s |
+| retrieval | is what a prompt needs in the context (`datasets/retrieval.jsonl`); `--errors` lists every miss | MongoDB | 4 min |
 | undo | two chats on one project: whose changes an undo takes back | MongoDB, git | 20 s |
 | long-chat | one chat of 100,000 messages beside one of 100 | MongoDB | 10 s (`--full`: about 1 min) |
 | many-chats | 5,000 chats: first state of a tab, list, search, open | MongoDB | 20 s |

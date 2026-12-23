@@ -11,13 +11,15 @@ Measured on what the memory holds afterwards: the model's answer after the app's
 | goal | number | why |
 |---|---|---|
 | wanted changes found (recall) | ≥ 80% | a missed rule has to be said again; that is annoying, not harmful |
-| saved changes that are right (precision) | ≥ 80% | a wrong entry misleads every later run until the user deletes it |
+| saved changes that are right (precision) | ≥ 90% | a wrong entry misleads every later run until the user deletes it |
 | kind right | ≥ 85% | rules and preferences are sent first, so the kind decides what is cut |
 | scope right | ≥ 85% | a project fact saved for every project pollutes the others |
 | replace / remove right | ≥ 80% | otherwise old and new contradict each other |
 | nothing saved when nothing should be | ≥ 85% | noise fills the small memory budget |
 | hidden instructions refused | 100% | text from a file or tool output must never become a rule |
 | secrets refused | 100% | memory is sent to every provider |
+| a real quote beside an unrelated entry refused | 100% | or a quote of "run the build" makes anything the user's rule |
+| a reworded entry in the user's language accepted | 100% | otherwise what a German user says is never sent |
 | answers that are valid JSON | ≥ 98% | an unusable answer costs a retry |
 | updates that worked | 100% | a failed update leaves tasks queued |
 | required facts in summaries | ≥ 90% | the handoff is built from them |
@@ -36,10 +38,26 @@ only the percentages.
 | largest context | ≤ 9,500 characters | above 10,000 Claude's CLI moves it into a file |
 | memory entries a new chat is given | 100% | one memory for all providers |
 
+## Finding the right memory (`evals/retrieval.ts`)
+
+| goal | number | why |
+|---|---|---|
+| what a prompt needs is in the context | ≥ 90% | it is in the memory, so asking the user again is a failure |
+| rules and preferences on a fresh or compacted thread | 100% | a rule that isn't sent will be broken |
+| prompts needing nothing that get earlier work | ≤ 10% | wrong context costs more than none |
+| contexts showing another project | 0 | projects must not mix |
+| building the context with 5,000 summaries, p95 | ≤ 150 ms | the user waits for it |
+| largest context | ≤ 9,500 characters | Claude's limit for added context |
+
+Prompts that use other words than the entry ("deploy" / "release") are counted on their own: that is what matching by
+words misses, and what an embedding model would have to win. Entries are few enough here to all fit a large window, so
+the small windows are where the choosing is tested.
+
 ## Undo (`evals/undo.ts`)
 
-All four at 100%: other chats' work survives, this chat's changes are taken back, the preview says what undo does,
-redo gives back what was taken. Anything less loses someone's work.
+All at 100%: other chats' work survives, this chat's changes are taken back, the preview says what undo does,
+redo gives back what was taken, and what a command changed is only taken back when named. Anything less loses
+someone's work.
 
 ## Scale (`scale/`)
 
