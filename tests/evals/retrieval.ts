@@ -125,7 +125,9 @@ const work = async () => {
         const left = c.need.filter((part) => !first.includes(part));
         if (left.length) count("asked later by a caught-up provider", seen(await ask(id, "claude", c.prompt, 8192)), left, `caught up, "${c.prompt}"`);
         nothingNew.all++;
-        if (!(await ask(id, "claude", "thanks!", 8192))) nothingNew.empty++;
+        const thanks = await ask(id, "claude", "thanks!", 8192);
+        if (!thanks) nothingNew.empty++;
+        else if (nothingNew.all - nothingNew.empty <= 3) errors.push(`caught up, "thanks!" after "${c.prompt}" still sends: "${thanks.replace(/\s+/g, " ").slice(0, 160)}"`);
     }
     {
         const id = await newChat(projects.shop!.id, "claude");
@@ -152,8 +154,10 @@ const work = async () => {
             await addTask(id, agent, special ? `please handle: ${special}` : `please do chore ${i}`, special ?? filler(1000 + i));
             if (i === claude - 1 || i === turns - 1) await ask(id, agent, "carry on", 200_000);
         }
-        count(label, seen(await ask(id, "local", "where is the loyalty points calculation?", 16_384)), [marks.claude], `${label}, local asks about claude's work`);
-        count(label, await ask(id, "local", "how is the gift wrap option stored?", 16_384), [marks.codex], `${label}, local asks about codex's work`);
+        const local = seen(await ask(id, "local", "where is the loyalty points calculation?", 16_384));
+        count(label, local, [marks.claude], `${label}, local asks about claude's work`);
+        // the same thread: what it was given before, it has
+        count(label, local + seen(await ask(id, "local", "how is the gift wrap option stored?", 16_384)), [marks.codex], `${label}, local asks about codex's work`);
         count(label, seen(await ask(id, "claude", "how is the gift wrap option stored?", 16_384)), [marks.codex], `${label}, back to claude`);
     }
 
