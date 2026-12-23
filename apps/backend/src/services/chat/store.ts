@@ -7,13 +7,16 @@ export type StoredTask = Task & { base: string }; // base: the snapshot before s
 export const clientTasks = (tasks: StoredTask[]): Task[] => tasks.map(({ base, ...t }) => t);
 
 const gone = () => new Error("Session not found. It may have been deleted.");
-// A chat whose move to storage 2 failed still holds its messages itself: nothing may be written beside them
-const writable = (sessionId: string) => ({ _id: sessionId, $or: [{ storage: 2 }, { convertError: { $exists: false }, "conversation.0": { $exists: false }, "tasks.0": { $exists: false } }] });
+// While a chat's own arrays hold messages that aren't moved (a conversion, or taking over the older version's, that failed),
+// nothing may be written: a new task would get a number whose logs may already have moved
+const writable = (sessionId: string) => ({ _id: sessionId, "conversation.0": { $exists: false }, "tasks.0": { $exists: false }, $or: [{ storage: 2 }, { convertError: { $exists: false } }] });
 // What whoever opens or writes to such a chat is told
 export const unconverted = (reason?: string) => new Error(`This chat couldn't be converted to the new storage${reason ? `: ${reason}` : ""}. Its content is unchanged in the database; you can delete the chat.`);
 const refused = async (sessionId: string) => {
-    const doc = await SessionModel.findById(sessionId).select("convertError").lean();
-    return doc ? unconverted(doc.convertError ?? undefined) : gone();
+    const doc = await SessionModel.findById(sessionId).select("storage convertError").lean();
+    if (!doc) return gone();
+    if (doc.storage !== 2) return unconverted(doc.convertError ?? undefined);
+    return new Error("Messages the older version added to this chat aren't taken over yet. Restart AgenticRouter to finish; if this stays, the server log says why.");
 };
 const isDuplicate = (e: unknown) => (e as { code?: number })?.code === 11000;
 const toMessage = (d: any): ChatMessage => ({ id: d.mid, role: d.role, payload: d.payload, seq: d.seq, ...(d.n && { n: d.n }), at: new Date(d.at).toISOString() });
