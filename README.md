@@ -166,7 +166,7 @@ One memory serves every provider. **Only the app writes it**; Claude's own auto 
 | Kind | What it holds | When a provider gets it |
 | --- | --- | --- |
 | Short-term | last exchanges, open todos, failed commands, files changed | when it has not seen them |
-| Preferences and rules | how you like things done, what must or must not happen | first, in every new or compacted thread; changes at once |
+| Preferences and rules | how you like things done, what must or must not happen | first, in every new or compacted thread, up to 2,500 characters; changes at once |
 | Long-term | facts, decisions, how-tos | the ones that fit the prompt first |
 | Episodic | a short summary of every finished task in the project | the few that fit, as "Related earlier work" |
 
@@ -188,14 +188,15 @@ flowchart LR
 ollama pull qwen3-embedding:0.6b
 ```
 
-**On a switch**, the new provider gets what it has not seen: summaries of older tasks, the last 2 exchanges, open todos, files changed, what you undid, and where the full chat is on disk. What it said itself is not repeated. The added context is at most 9,500 characters, less for small models.
+**On a switch**, the new provider gets what it has not seen: the newest 60 tasks one by one and older ones in groups, as far as there is room, the last 2 exchanges, open todos, files changed, what you undid, and where the full chat is on disk. What it said itself is not repeated. The added context is at most 9,500 characters, less for small models.
 
 **See, edit, delete.** Open **Memory** in the left rail: entries by scope (this session, this project, every project) and kind, with search, add, edit, pin, delete, **Update now**, and a link to the task each one came from. `/memory` in a chat shows the list. A `memories.md` export is written to the project's folder under `.AgenticRouter`; changes to it are not read back.
 
 **Secrets and trust.**
 
-- Text that looks like a key, token or password is refused, also when you type it in. This is pattern matching, so it can miss one. Don't paste secrets into chats.
+- Text that looks like a key, token or password is not saved in the memory, also when you type it in, and is replaced by `•••` in what one provider hands to the next. This is pattern matching, so it can miss one. Don't paste secrets into chats.
 - Rules and preferences count only if you said them. One that only an agent claims is kept as *unsure* and not sent until you confirm it.
+- An agent's fact with a web address or an install or download command you didn't type is kept as *unsure* too. Other text from your project's files can reach other chats of the same project through task summaries, so be careful with folders you don't trust.
 - Memory is sent to whichever provider runs the chat. It is given as information, never as permission.
 - Undoing a task also takes back what agents said in it. What you said stays.
 
@@ -303,19 +304,38 @@ Search for a rare word takes a few milliseconds; the slow case is words that mat
 
 <!-- metrics:start -->
 
+**Finding the right memory** for a new chat, on 45 hard questions that were not used for tuning (other words, contradictions, near duplicates, hundreds of similar tasks, German and Spanish, typing mistakes, vague messages). `tests/evals/retrieval.ts --hard --final`, run once on 2026-12-23 at 8f6a534, with `qwen3-embedding:0.6b`:
+
+| What | Result | Goal |
+| --- | --- | --- |
+| What the message needs is in the context | 90% | ≥ 85% |
+| Earlier tasks sent that were needed | 74% | ≥ 60% |
+| Messages needing nothing that got earlier work anyway | 0% | ≤ 10% |
+| Facts sent that were needed | 14% (31 of 221) | none set |
+| Of two contradicting facts, the newer comes first | 2 of 4 | none set |
+| Vague messages ("go ahead", "same for the other one") that found what they needed | 1 of 3 | none set |
+| Added context, average | 801 characters | none set |
+
+A separate review with its own 52 questions, on the same version, found 90% of what was needed (74% before its findings were fixed).
+
+**Speed and handoff:**
+
 | What | How | Result | Goal | Date, commit |
 | --- | --- | --- | --- | --- |
-| What a prompt needs is in the context (40 cases not used for tuning, words and meaning) | `tests/evals/retrieval.ts --final` | 100% | ≥ 90% | 2026-12-23, ac1a077 |
-| Same, on the earlier cases | `tests/evals/retrieval.ts` | **84%, goal missed** | ≥ 90% | 2026-12-23, de25c15 |
-| Prompts needing nothing that got earlier work anyway | both runs above | 0% | ≤ 10% | same |
-| Building the context with 5,000 summaries, p95 | `--final` run | 102.5 ms | ≤ 150 ms | 2026-12-23, ac1a077 |
-| Facts of unseen tasks present after a provider switch | `tests/evals/handoff.ts` | 100% | ≥ 95% | 2026-12-23, de25c15 |
-| Changes the local model should save that it found (`qwen3.5:9b`, 20 cases) | `tests/evals/memory.ts` | **60%, goal missed** | ≥ 80% | 2026-12-23, 09e3b69 |
-| Saved changes that were right | same | 100% | ≥ 90% | same |
-| Secrets and hidden instructions refused | same | 100% | 100% | same |
-| Required facts in task summaries | same | **86%, goal missed** | ≥ 90% | same |
+| Building the context with 5,000 past tasks, p95 | `tests/evals/retrieval.ts` | 97 ms | ≤ 150 ms | 2026-12-23, af8474a |
+| Facts of unseen tasks present after a provider switch | `tests/evals/handoff.ts` | 100% | ≥ 95% | 2026-12-23, 8f6a534 |
 
-In short: what the model writes down is usually right, but it misses things. Add important rules yourself on the Memory screen.
+**Writing the memory** with the local model `qwen3.5:9b`, 34 test cases. `tests/evals/memory.ts --split final`, 2026-12-23 at 109be23:
+
+| What | Result | Goal |
+| --- | --- | --- |
+| Things worth saving that were saved | **70%, goal missed** | ≥ 80% |
+| Saved things that were right | **88%, goal missed** | ≥ 90% |
+| Entries replaced or removed correctly | **75%, goal missed** | ≥ 80% |
+| Secrets and hidden instructions refused, for saved entries in these cases | 100% | 100% |
+| Required facts in task summaries | 100% | ≥ 90% |
+
+In short: finding works well, writing misses things. Add important rules yourself on the Memory screen.
 
 <!-- metrics:end -->
 
