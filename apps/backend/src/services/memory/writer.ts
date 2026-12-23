@@ -50,6 +50,8 @@ export function makeWriter(extractor: Extractor = real) {
             queued.delete(sessionId);
             if (modelsInUse.length) return later(sessionId, BUSY_MS);
             const s = of(sessionId);
+            // Not an error to log: the turns stay queued until there is a model
+            if (!(await extractor.memoryModel().catch(() => null))) return void ((s.error = "No model for the memory is set up."), changed());
             const t = performance.now();
             s.running = true;
             current = new AbortController();
@@ -102,7 +104,6 @@ export function makeWriter(extractor: Extractor = real) {
     }
 
     async function readBatch(sessionId: string, workspace: unknown, tasks: StoredTask[], signal: AbortSignal) {
-        if (!(await extractor.memoryModel())) throw new Error("No model for the memory is set up.");
         const workspaceId = String(workspace);
         const name = (await WorkspaceModel.findById(workspaceId).select("name").lean<any>())?.name ?? "";
         const dirs = dirsFor({ id: workspaceId, name }, sessionId);
