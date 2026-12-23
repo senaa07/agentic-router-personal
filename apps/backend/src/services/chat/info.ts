@@ -1,8 +1,7 @@
 // What the page is told about chats without their whole history: the list, one page of messages, and search.
 import { SessionModel } from "db/client";
-import type { ChatOutgoing, OpenSessionSchema, SearchHit, SessionInfo, SessionTotals, Task } from "commons/types";
+import type { ChatIncoming, ChatOutgoing, SearchHit, SessionInfo, SessionTotals, Task } from "commons/types";
 import type { AgentId } from "commons/types";
-import type z from "zod";
 import { timed } from "../../lib/metrics";
 import { pendingRequests } from "../runs/approvals";
 import * as chat from "./store";
@@ -59,7 +58,7 @@ export async function listSessions(workspaceId: string, before?: string): Promis
     return { sessions: await sessionInfos(shown), ...(docs.length > LIST_SIZE && last && { next: `${updated(last).toISOString()}_${last._id}` }) };
 }
 
-export function openSession(data: z.infer<typeof OpenSessionSchema>): Promise<Extract<ChatOutgoing, { type: "session-page" }>> {
+export function openSession(data: Extract<ChatIncoming, { type: "open-session" }>["payload"]): Promise<Extract<ChatOutgoing, { type: "session-page" }>> {
     const { sessionId, before, after, around } = data;
     const at = before !== undefined ? "before" : after !== undefined ? "after" : around !== undefined ? "around" : "latest";
     return timed("page open", async () => {

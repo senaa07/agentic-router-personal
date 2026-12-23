@@ -13,7 +13,7 @@ import { sessionState } from "../services/runs/tasks";
 import { sessionStatus } from "../services/runs/status";
 import { removeDir } from "./workspaces";
 import { deleteChat } from "../services/chat/store";
-import { sessionInfo } from "../services/chat/info";
+import { sessionInfo as chatRow } from "../services/chat/info";
 
 export async function createSession(msg: Extract<IncomingMessgageType, { type: "create-session" }>): Promise<OutgoingMessageType> {
     const { success, data, error } = CreateSessionSchema.safeParse(
@@ -43,7 +43,7 @@ export async function createSession(msg: Extract<IncomingMessgageType, { type: "
             id: session._id.toString(),
             workspaceId: data.workspaceId,
             agent: data.agent,
-            session: await sessionInfo(session._id.toString()),
+            session: await chatRow(session._id.toString()),
         },
     };
 }

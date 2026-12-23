@@ -24,20 +24,20 @@ export async function addMessage(sessionId: string, message: Message, n?: number
     if (known) return toMessage(known);
     const u = message.role === "assistant" ? message.payload.usage : undefined;
     const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0);
+    const counted = {
+        count: 1,
+        ...(u && {
+            "totals.responses": 1,
+            "totals.durationMs": num(u.durationMs),
+            "totals.inputTokens": num(u.inputTokens) + num(u.cacheReadTokens) + num(u.cacheCreationTokens),
+            "totals.outputTokens": num(u.outputTokens),
+            ...(typeof u.costUsd === "number" && { "totals.costUsd": num(u.costUsd) }),
+        }),
+    };
     const session = await SessionModel.findOneAndUpdate(
         writable(sessionId),
         {
-            $inc: {
-                lastSeq: 1,
-                count: 1,
-                ...(u && {
-                    "totals.responses": 1,
-                    "totals.durationMs": num(u.durationMs),
-                    "totals.inputTokens": num(u.inputTokens) + num(u.cacheReadTokens) + num(u.cacheCreationTokens),
-                    "totals.outputTokens": num(u.outputTokens),
-                    ...(typeof u.costUsd === "number" && { "totals.costUsd": num(u.costUsd) }),
-                }),
-            },
+            $inc: { lastSeq: 1, ...counted },
             $set: { updatedAt: new Date(), ...(u?.contextTokens != null && u.contextWindow && { "totals.contextTokens": u.contextTokens, "totals.contextWindow": u.contextWindow }) },
         },
         { returnDocument: "after", projection: { lastSeq: 1, title: 1 } },
@@ -48,6 +48,8 @@ export async function addMessage(sessionId: string, message: Message, n?: number
     try {
         await Messages.create(doc);
     } catch (e) {
+        // Not saved, so not counted: trying again must not count it twice. The number stays unused
+        await SessionModel.updateOne({ _id: sessionId }, { $inc: Object.fromEntries(Object.entries(counted).map(([k, v]) => [k, -v])) });
         if (!isDuplicate(e)) throw e;
     }
     saved.set(sessionId, savedCount(sessionId) + 1);

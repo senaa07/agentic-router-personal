@@ -13,6 +13,7 @@ import { dropPending } from "./undo";
 import * as chat from "../chat/store";
 import { writeConversation } from "../memory/conversation";
 import type { StoredTask } from "../chat/store";
+export type { StoredTask };
 import { sessionInfo } from "../chat/info";
 
 // session.md and a page's update list this many of the newest tasks

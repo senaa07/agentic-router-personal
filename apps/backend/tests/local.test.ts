@@ -15,6 +15,7 @@ const { handleModels } = await import("../src/api/models");
 const { modelsInUse } = await import("../src/lib/running");
 const { SettingsModel } = await import("db/client");
 const { SessionModel, WorkspaceModel } = await import("db/client");
+const { addMessage, addTask } = await import("../src/services/chat/store");
 const { codexAdapter } = await import("../src/adapters/codex");
 const { buildContext } = await import("../src/services/memory/store");
 const { copyName, ollamaUrl } = await import("../src/lib/ollama");
@@ -251,9 +252,13 @@ test("a local /compact asks the model of the session's local tasks, not another 
     const say = (id: string, model: string) => [{ id, role: "user", payload: { message: "m" } }, { id: `${id}r`, role: "assistant", payload: { message: "a", usage: { model } } }];
     const session = await SessionModel.create({
         workspace: workspace._id, agent: "local", threads: { local: "t" },
-        conversation: [...say("1", "qwen:9b"), ...say("2", "claude-opus")],
-        tasks: [{ n: 1, agent: "local", messageId: "1" }, { n: 2, agent: "claude", messageId: "2" }],
+        storage: 2,
     });
+    const id = String(session._id);
+    for (const [agent, mid, model] of [["local", "1", "qwen:9b"], ["claude", "2", "claude-opus"]] as const) {
+        const { n } = await addTask(id, { agent, prompt: "m", messageId: mid, status: "done", todos: [], startedAt: "", base: "b" });
+        for (const m of say(mid, model)) await addMessage(id, m as never, n);
+    }
     await compactThread(String(session._id), new AbortController().signal);
     Object.assign(localAdapter, { run, available });
     expect(asked).toBe("qwen:9b");

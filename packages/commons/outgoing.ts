@@ -39,6 +39,10 @@ export const MessageAddedSchema = z.object({
         id: z.string(),
         role: z.literal("user"),
         payload: z.object({ message: z.string() }),
+        // Where it is in the chat, as in ChatMessage
+        seq: z.number().optional(),
+        n: z.number().optional(),
+        at: z.string().optional(),
     }),
 });
 
