@@ -8,8 +8,13 @@ export const clientTasks = (tasks: StoredTask[]): Task[] => tasks.map(({ base, .
 
 const gone = () => new Error("Session not found. It may have been deleted.");
 // A chat whose move to storage 2 failed still holds its messages itself: nothing may be written beside them
-const writable = (sessionId: string) => ({ _id: sessionId, $or: [{ storage: 2 }, { "conversation.0": { $exists: false }, "tasks.0": { $exists: false } }] });
-const refused = async (sessionId: string) => ((await SessionModel.exists({ _id: sessionId })) ? new Error("This chat couldn't be converted to the new storage; the server log says why. Restart to try again.") : gone());
+const writable = (sessionId: string) => ({ _id: sessionId, $or: [{ storage: 2 }, { convertError: { $exists: false }, "conversation.0": { $exists: false }, "tasks.0": { $exists: false } }] });
+// What whoever opens or writes to such a chat is told
+export const unconverted = (reason?: string) => new Error(`This chat couldn't be converted to the new storage${reason ? `: ${reason}` : ""}. Its content is unchanged in the database; you can delete the chat.`);
+const refused = async (sessionId: string) => {
+    const doc = await SessionModel.findById(sessionId).select("convertError").lean();
+    return doc ? unconverted(doc.convertError ?? undefined) : gone();
+};
 const isDuplicate = (e: unknown) => (e as { code?: number })?.code === 11000;
 const toMessage = (d: any): ChatMessage => ({ id: d.mid, role: d.role, payload: d.payload, seq: d.seq, ...(d.n && { n: d.n }), at: new Date(d.at).toISOString() });
 const toTask = ({ _id, s, ...t }: any): StoredTask => t;

@@ -105,6 +105,8 @@ test("an answer the database refuses waits in a file and is saved at the next st
     expect(existsSync(file)).toBe(false);
     const after = await open(s);
     expect([after.session.count, after.messages.map((m) => [m.payload.message, m.n])]).toEqual([2, [["keep this", 1], ["precious answer", 1]]]);
+    const md = readFileSync(join(ROOT, "session", `p-${s}`, "conversation-0001.md"), "utf8");
+    expect([md.match(/keep this/g)!.length, md.match(/precious answer/g)!.length]).toEqual([1, 1]);
 });
 
 test("the list comes in pages, and search finds names and prompts", async () => {

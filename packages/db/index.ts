@@ -14,6 +14,7 @@ export const Session = new mongoose.Schema(
         // Before storage 2; now in the messages and tasks collections. Read only by the migration
         conversation: { type: [mongoose.Schema.Types.Mixed], default: [] },
         storage: { type: Number, required: false }, // 2: messages and tasks are in their own collections
+        convertError: { type: String, required: false }, // why it could not get there
         // The number of the last message, and what the page shows of a chat without loading its messages
         lastSeq: { type: Number, default: 0 },
         count: { type: Number, default: 0 },

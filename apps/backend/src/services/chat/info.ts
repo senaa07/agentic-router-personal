@@ -64,6 +64,8 @@ export function openSession(data: Extract<ChatIncoming, { type: "open-session" }
     return timed("page open", async () => {
         for (;;) {
             const version = chat.savedCount(sessionId);
+            const state = await SessionModel.findById(sessionId).select("storage convertError").lean();
+            if (state?.storage !== 2 && state?.convertError) throw chat.unconverted(state.convertError);
             const session = await sessionInfo(sessionId);
             const { messages, hasOlder, hasNewer } = await chat.page(sessionId, { before, after, around });
             const tasks: Task[] = chat.clientTasks(await chat.tasksOf(sessionId, { ns: [...new Set(messages.flatMap((m) => (m.n ? [m.n] : [])))] }));

@@ -12,7 +12,7 @@ import { ROOT } from "../../lib/paths";
 import { firstLine, plainObject } from "../../lib/values";
 import { dropPending } from "./undo";
 import * as chat from "../chat/store";
-import { writeConversation } from "../memory/conversation";
+import { rebuildConversation } from "../memory/conversation";
 import type { StoredTask } from "../chat/store";
 export type { StoredTask };
 import { sessionInfo } from "../chat/info";
@@ -199,7 +199,7 @@ export async function recoverTasks(startedBefore: Date): Promise<number> {
             const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, id);
             try {
                 for (const t of recovered) await writeCheckpoint(dirs.session, t, threads[t.agent]);
-                for (const t of recovered) await writeConversation(id, dirs.session, t.n);
+                for (const t of recovered) await rebuildConversation(id, dirs.session, t.n);
                 await writeSessionFile(dirs.session, await chat.tasksOf(id, { last: RECENT }), threads);
             } catch (e) {
                 console.error(`Couldn't rewrite checkpoint files after restart (session ${id}):`, e);

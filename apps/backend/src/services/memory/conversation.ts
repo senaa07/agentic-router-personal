@@ -1,6 +1,6 @@
 // The chat of a session as Markdown, for agents that need detail: one file per 500 tasks, appended to as tasks end.
 // Never read back; a part is rebuilt from the database only if it is missing.
-import { appendFile } from "node:fs/promises";
+import { appendFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { allMessages, messagesOfTasks, tasksOf } from "../chat/store";
 import type { ChatMessage, Task } from "commons/types";
@@ -52,4 +52,10 @@ export async function writeConversation(sessionId: string, sessionDir: string, n
     if (!(await Bun.file(file).exists())) await rebuild(sessionId, file, current); // it has task n already
     else await appendFile(file, text(await messagesOfTasks(sessionId, [n]), await tasksOf(sessionId, { ns: [n] })));
     void rebuildEarlier(sessionId, sessionDir, current).catch((e) => console.error(`Couldn't rebuild earlier parts of the chat file: ${errorKind(e)}`));
+}
+
+// For what was added after its task ended (a recovered answer, the older version's chat): the part is made again, not appended to
+export async function rebuildConversation(sessionId: string, sessionDir: string, n: number): Promise<void> {
+    await rm(conversationFile(sessionDir, Math.ceil(n / PART_TASKS)), { force: true });
+    await writeConversation(sessionId, sessionDir, n);
 }
