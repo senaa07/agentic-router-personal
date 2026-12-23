@@ -106,7 +106,14 @@ export async function runAgent(
                 tools.push(tool);
                 addTool(sessionId, tool);
             },
-            checkTool,
+            // Once allowed (after the user answered, if asked): the state right before the tool, so that what the user or
+            // another chat did until now isn't taken for this chat's
+            checkTool: async (call, signal) => {
+                const decision = await checkTool(call, signal);
+                if (call.id && decision.decision !== "deny" && call.kind !== "read" && call.kind !== "plan") await run.onToolStart(call.id);
+                return decision;
+            },
+            onToolStart: (id) => run.onToolStart(id, true),
             onStep: run.onStep,
             onTodos: run.onTodos,
         });

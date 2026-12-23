@@ -49,16 +49,20 @@ async function start(session: string) {
     const task = await chat.addTask(session, { agent: "claude", prompt: "p", messageId: crypto.randomUUID(), status: "running", todos: [], startedAt: new Date().toISOString(), base });
     const rec = recorder(repo, session, base);
     let n = 0;
-    const step = async (paths?: string[]) => appendStep(dirs.session, task, { n: ++n, at: new Date().toISOString(), name: paths ? "Edit" : "Bash", kind: paths ? "edit" : "command", ok: true, ...(await rec.step(paths)) });
+    const step = async (id: string, paths?: string[]) => appendStep(dirs.session, task, { n: ++n, at: new Date().toISOString(), name: paths ? "Edit" : "Bash", kind: paths ? "edit" : "command", ok: true, ...(await rec.step(id, paths)) });
     return {
         n: task.n,
         async edit(path: string, text: string | Uint8Array) {
+            const id = crypto.randomUUID();
+            await rec.before(id);
             await write(path, text);
-            await step([join(project, path)]);
+            await step(id, [join(project, path)]);
         },
         async command(fn: () => unknown) {
+            const id = crypto.randomUUID();
+            await rec.before(id);
             await fn();
-            await step();
+            await step(id);
         },
         async done() {
             rec.end();

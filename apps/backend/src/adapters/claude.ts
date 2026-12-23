@@ -564,16 +564,16 @@ async function runQuery(ctx: RunContext, found: { proof?: string; compacted?: bo
                                 async (input, _id, { signal }) => {
                                     if (input.hook_event_name !== "PreToolUse")
                                         return {};
-                                    const result = await ctx.checkTool(
-                                        toToolCall(
-                                            input.tool_name,
-                                            (input.tool_input ?? {}) as Record<
-                                                string,
-                                                unknown
-                                            >,
-                                        ),
-                                        signal,
+                                    const call = toToolCall(
+                                        input.tool_name,
+                                        (input.tool_input ?? {}) as Record<
+                                            string,
+                                            unknown
+                                        >,
                                     );
+                                    // Todo tools change no file and aren't reported as steps
+                                    if (!TODO_TOOLS.includes(input.tool_name)) call.id = input.tool_use_id;
+                                    const result = await ctx.checkTool(call, signal);
                                     if (result.decision === "deny")
                                         denied.add(input.tool_use_id);
                                     if (result.decision === "pass") return {};
@@ -612,10 +612,10 @@ async function runQuery(ctx: RunContext, found: { proof?: string; compacted?: bo
                                         )
                                     )
                                         await ctx.onStep(
-                                            toStep(input.tool_name, args, {
+                                            { ...toStep(input.tool_name, args, {
                                                 ok: true,
                                                 value: input.tool_response,
-                                            }),
+                                            }), id: input.tool_use_id },
                                         );
                                     return {};
                                 },
@@ -636,10 +636,10 @@ async function runQuery(ctx: RunContext, found: { proof?: string; compacted?: bo
                                     // A failed todo call changed nothing, and isn't a step either
                                     if (!TODO_TOOLS.includes(input.tool_name))
                                         await ctx.onStep(
-                                            toStep(input.tool_name, args, {
+                                            { ...toStep(input.tool_name, args, {
                                                 ok: false,
                                                 error: String(input.error),
-                                            }),
+                                            }), id: input.tool_use_id },
                                         );
                                     return {};
                                 },

@@ -20,7 +20,7 @@ export type EditMode = "default" | "acceptEdits" | "plan";
 export type Step = Pick<
     StepLine,
     "name" | "kind" | "file" | "command" | "ok" | "exitCode" | "output"
-> & { paths?: string[] }; // an edit: the files it wrote, so another chat's changes aren't taken for its own
+> & { id?: string; paths?: string[] }; // id: the tool call's, as given to checkTool or onToolStart. paths, for an edit: the files it wrote, so another chat's changes aren't taken for its own
 
 // An MCP server or plugin enabled for a session (agent-neutral; from the DB)
 export type RunIntegration = {
@@ -39,6 +39,7 @@ export type ToolCall = {
     paths: string[];
     mcpServer?: string; // kind "mcp": which server, for the "trusted" check
     plan?: string; // kind "plan": the full plan (detail is cut to 2,000 characters)
+    id?: string; // a call that will be reported to onStep under this id
 } & Omit<PermissionRequest, "requestId" | "name">; // file + detail for the approval card
 
 // allow: run it. deny: refuse (reason goes back to the agent).
@@ -77,6 +78,8 @@ export type RunContext = {
     checkTool(call: ToolCall, signal: AbortSignal): Promise<ToolDecision>;
     // Every tool call that finished (not denied ones: they never ran). Never throws
     onStep(step: Step): Promise<void>;
+    // For an agent that can't be gated by checkTool: a tool that can change files has started, and may be writing already
+    onToolStart?(id: string): Promise<void>;
     onTodos(todos: Todo[]): void; // the full current list
 };
 

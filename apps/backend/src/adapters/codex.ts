@@ -532,6 +532,8 @@ export const codexAdapter: AgentAdapter = {
             item: ThreadItem,
             phase: "started" | "updated" | "completed",
         ) => {
+            // Codex asks nobody before a tool, so this is the closest there is: it may be writing by now
+            if (phase === "started" && (item.type === "command_execution" || item.type === "file_change" || item.type === "mcp_tool_call")) await ctx.onToolStart?.(item.id);
             switch (item.type) {
                 case "agent_message": {
                     const already = sentLength.get(item.id);
@@ -552,6 +554,7 @@ export const codexAdapter: AgentAdapter = {
                     }
                     if (phase === "completed")
                         await ctx.onStep({
+                            id: item.id,
                             name: "Shell",
                             kind: "command",
                             command: item.command,
@@ -588,6 +591,7 @@ export const codexAdapter: AgentAdapter = {
                         }
                     if (phase === "completed")
                         await ctx.onStep({
+                            id: item.id,
                             name: "Edit",
                             kind: "edit",
                             file: item.changes.map((c) => c.path).join(", "),
@@ -603,6 +607,7 @@ export const codexAdapter: AgentAdapter = {
                         });
                     if (phase === "completed")
                         await ctx.onStep({
+                            id: item.id,
                             name: `mcp__${item.server}__${item.tool}`,
                             kind: "mcp",
                             ok: item.status === "completed",

@@ -27,10 +27,24 @@ export function recorder(repo: Repo, chat: string, base: string) {
     project.running.add(run);
     let prev = base;
     let since = ++clock;
+    const running = new Set<string>(); // ids of our tools between before() and step()
+    const unsure = new Set<string>(); // paths that changed when it can't be told whose doing it was
 
     return {
+        busy: () => running.size > 0,
+        // Right before a tool that can change files. With none of ours at work, whatever differs now was done by the
+        // user or another chat, so the next step starts from here. late: the tool may already be writing.
+        async before(id: string, late = false): Promise<void> {
+            const mark = ++clock;
+            const now = await snapshot(repo);
+            if (late || running.size) for (const f of await diff(repo, prev, now)) unsure.add(f.path);
+            else [prev, since] = [now, mark];
+            running.add(id);
+        },
         // paths: what an edit tool wrote (as the agent named them, inside the work tree). Without them, everything that differs.
-        async step(named?: string[]): Promise<StepChange> {
+        // known: false if nobody looked before the tool ran, so any of it may be someone else's.
+        async step(id: string | undefined, named?: string[]): Promise<StepChange> {
+            const known = (id !== undefined && running.delete(id)) || (id === undefined && running.size > 0);
             const paths = named?.length ? await Promise.all(named.map((p) => inTree(repo, p))) : undefined;
             const mark = ++clock;
             const after = await snapshot(repo);
@@ -45,14 +59,17 @@ export function recorder(repo: Repo, chat: string, base: string) {
                     before = await compose(repo, prev, sets);
                 }
                 files = (await diff(repo, before, after)).filter((f) => paths.includes(f.path));
+                files = files.map((f) => (!known || unsure.has(f.path) ? { ...f, shared: true as const } : f));
                 project.edits.push(...paths.map((path) => ({ at: ++clock, chat, path, after })));
             } else {
                 const taken = new Set(others.map((e) => e.path));
                 const active = [...project.running].some((r) => (r as typeof run).chat !== chat) || project.ended.some((r) => r.chat !== chat && r.at > since);
-                files = (await diff(repo, prev, after)).filter((f) => !taken.has(f.path)).map((f) => (active ? { ...f, shared: true as const } : f));
+                files = (await diff(repo, prev, after)).filter((f) => !taken.has(f.path)).map((f) => (active || !known || unsure.has(f.path) ? { ...f, shared: true as const } : f));
             }
-            prev = after;
+            // While others of ours are at work, only an edit's own files move on: the rest is still to be recorded
+            prev = paths && running.size ? await compose(repo, prev, await Promise.all(paths.map(async (path) => ({ path, entry: await entryAt(repo, after, path) })))) : after;
             since = mark;
+            for (const f of files) unsure.delete(f.path);
             return { before, after, files };
         },
         end() {
