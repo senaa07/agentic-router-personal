@@ -66,6 +66,8 @@ Only the app writes memory. Agents no longer edit memory or rules files; every l
 
 Claude's own auto memory is off for app runs, so there is one memory.
 
+**Guards (added after review).** Nothing leaves for a provider or a file without the shared redaction (`lib/secrets.ts`). An agent's entry with a web address or a fetching or destroying command the user didn't type stays `unsure`; such addresses are left out of summaries. A finished task gets a plain summary at once (prompt and end of the answer), which the model's replaces. An entry may have an end the user named (`validUntil`); after it, it is not sent.
+
 ## D. The page
 
 - Opening a chat loads the newest 50 messages; scrolling up loads older ones and keeps the position; a jump-to-latest button; new text only pulls the view down when it was at the bottom.
@@ -119,3 +121,5 @@ What a provider is given, by kind. Nothing here is new storage for the same thin
 Goals (`tests/evals/retrieval.ts`, through `contextFor`): what is needed is in the context ≥ 90%; preferences and rules
 ≥ 100% on a fresh thread; unrelated earlier work sent ≤ 10% of the prompts that need none; nothing from another project 0;
 sending waits ≤ 150 ms p95 with 5,000 summaries; the same after claude -> codex -> local with uneven shares.
+
+7. Limits (chosen on the eval's tune split): at most 2 earlier tasks, newest first ("the newer holds"), near-identical ones once; closeness 0.55 for tasks, 0.45 for facts. A new thread gets, beside the facts that fit, the 5 closest others above 0.35 (without the model all of them, up to 2,500 characters). A fact another says differently, or with an unconfirmed change, is marked "may be out of date". Work older than the newest 5,000 tasks is found by an exact name through a text index.
