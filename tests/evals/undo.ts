@@ -28,7 +28,7 @@ const act = async ({ ctx }: Run) => {
 const work = async () => {
     const { previewUndo, undo, redo } = await import("../../apps/backend/src/services/runs/undo");
     await fakeAgents(act);
-    const checks: { name: string; group: "keeps" | "own" | "preview" | "redo"; ok: boolean }[] = [];
+    const checks: { name: string; group: "keeps" | "own" | "preview" | "redo" | "unsure"; ok: boolean }[] = [];
     let p = 0;
 
     async function scene(files: Record<string, string>) {
@@ -115,6 +115,59 @@ const work = async () => {
         check("a file another chat made during this chat's run stays", "keeps", (await s.read("other.txt")) === "by B\n");
     }
 
+    // Two undos with an edit between them: one redo gives back both and keeps the edit
+    for (const who of ["the user's", "another chat's"]) {
+        const s = await scene({ "f.txt": lines() });
+        await s.edit(s.a, { "f.txt": lines({ 2: "A1" }) });
+        await s.edit(s.a, { "f.txt": lines({ 2: "A1", 10: "A2" }) });
+        await undo(s.a, { n: 2 }).catch(() => null);
+        if (who === "the user's") await Bun.write(join(s.path, "f.txt"), lines({ 2: "A1", 18: "between" }));
+        else await s.edit(s.b, { "f.txt": lines({ 2: "A1", 18: "between" }) });
+        await tryUndo(s.a);
+        check(`two undos, ${who} edit between: the edit stays`, "keeps", (await s.read("f.txt")) === lines({ 18: "between" }));
+        await redo(s.a).catch(() => null);
+        const after = (await s.read("f.txt"))!;
+        const ok = after === lines({ 2: "A1", 10: "A2", 18: "between" });
+        const has = ["A1", "A2", "between"].filter((w) => after.includes(`\n${w}\n`)).join(" + ") || "none of them";
+        check(`two undos, ${who} edit between: redo gives back both and keeps the edit${ok ? "" : ` (the file has ${has})`}`, "redo", ok);
+    }
+
+    // A command names no files, so what changed while it ran may be anybody's
+    async function command(chat: string, during: () => Promise<unknown>) {
+        queue.push(async (ctx) => {
+            const id = crypto.randomUUID();
+            await ctx.onToolStart?.(id);
+            await during();
+            await ctx.onStep({ id, name: "Bash", kind: "command", command: "make", ok: true });
+            return {};
+        });
+        await send(chat, "run it");
+    }
+    {
+        const s = await scene({ "f.txt": lines() });
+        const put = (name: string, text: string) => Bun.write(join(s.path, name), text);
+        await command(s.a, async () => (await put("built.txt", "built\n"), await put("f.txt", lines({ 2: "made" }))));
+        const shown = await previewUndo(s.a, { n: 1 });
+        check("command: the preview marks its files unsure", "unsure", shown.length === 2 && shown.every((f) => f.unsure));
+        const said = await tryUndo(s.a);
+        check("command: undo leaves its files and says so", "unsure", (await s.read("built.txt")) === "built\n" && (await s.read("f.txt")) === lines({ 2: "made" }) && said?.unsure.length === 2);
+        await undo(s.a, { n: 1 }, ["built.txt"]).catch(() => null);
+        check("command: naming a file takes back that one only", "unsure", (await s.read("built.txt")) === null && (await s.read("f.txt")) === lines({ 2: "made" }));
+    }
+    {
+        // Conflict and unsure at once: a command changed a line that another chat then changed again
+        const s = await scene({ "f.txt": lines() });
+        await command(s.a, () => Bun.write(join(s.path, "f.txt"), lines({ 2: "made" })));
+        await s.edit(s.b, { "f.txt": lines({ 2: "B" }) });
+        const [file] = await previewUndo(s.a, { n: 1 });
+        check("conflict and unsure: the preview says both", "unsure", file?.action === "conflict" && file.unsure === true);
+        const said = await tryUndo(s.a);
+        check("conflict and unsure: the other chat's line stays", "keeps", (await s.read("f.txt")) === lines({ 2: "B" }));
+        check("conflict and unsure: the file is named once", "unsure", !!said && [...said.unsure, ...said.conflicts].join() === "f.txt");
+        await undo(s.a, { n: 1 }, ["f.txt"]).catch(() => null);
+        check("conflict and unsure: naming it puts back what was there before", "unsure", (await s.read("f.txt")) === lines());
+    }
+
     const rate = (g: string) => {
         const of = checks.filter((c) => c.group === g);
         return Math.round((100 * of.filter((c) => c.ok).length) / of.length);
@@ -124,6 +177,7 @@ const work = async () => {
         atLeast("this chat's changes are taken back", rate("own"), 100),
         atLeast("the preview says what undo does", rate("preview"), 100),
         atLeast("redo gives back what was taken", rate("redo"), 100),
+        atLeast("what a command changed is only taken back when named", rate("unsure"), 100),
     ];
     return { rows, notes: checks.filter((c) => !c.ok).map((c) => `- failed: ${c.name}`) };
 };

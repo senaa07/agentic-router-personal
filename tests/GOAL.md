@@ -55,8 +55,9 @@ the small windows are where the choosing is tested.
 
 ## Undo (`evals/undo.ts`)
 
-All four at 100%: other chats' work survives, this chat's changes are taken back, the preview says what undo does,
-redo gives back what was taken. Anything less loses someone's work.
+All at 100%: other chats' work survives, this chat's changes are taken back, the preview says what undo does,
+redo gives back what was taken, and what a command changed is only taken back when named. Anything less loses
+someone's work.
 
 ## Scale (`scale/`)
 
