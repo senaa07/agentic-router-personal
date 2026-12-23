@@ -100,7 +100,7 @@ Memory.index({ "source.sessionId": 1, "source.n": 1 });
 
 // What happened, short. Level 0: one task; 1: up to 50 tasks; 2: up to 50 of level 1
 export const Summary = new mongoose.Schema(
-    { s: { type: ObjectId, required: true }, level: { type: Number, required: true }, fromN: { type: Number, required: true }, toN: { type: Number, required: true }, text: { type: String, required: true }, at: { type: Date, default: () => new Date() }, w: ObjectId, asked: String }, // w: the chat's project, asked: the start of the prompt; for memory/recall.ts
+    { s: { type: ObjectId, required: true }, level: { type: Number, required: true }, fromN: { type: Number, required: true }, toN: { type: Number, required: true }, text: { type: String, required: true }, at: { type: Date, default: () => new Date() }, w: ObjectId, asked: String, plain: Boolean }, // w: the chat's project, asked: the start of the prompt; for memory/recall.ts
     { versionKey: false },
 );
 Summary.index({ s: 1, level: 1, fromN: 1 }, { unique: true });

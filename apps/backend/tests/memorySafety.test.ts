@@ -1,11 +1,12 @@
 import { test, expect, beforeAll, afterAll, beforeEach } from "bun:test";
 import mongoose from "mongoose";
-import { MemoryModel, SessionModel, WorkspaceModel } from "db/client";
+import { MemoryModel, SessionModel, SummaryModel, WorkspaceModel } from "db/client";
 import { looksSecret, redact, risky, unlinked } from "../src/lib/secrets";
 import { addMessage, addTask, setTask } from "../src/services/chat/store";
 import { applyOps } from "../src/services/memory/entries";
 import { dirsFor } from "../src/services/memory/store";
 import { terms } from "../src/services/memory/recall";
+import { makeWriter } from "../src/services/memory/writer";
 import { contextFor } from "../src/services/runs/context";
 
 let workspaceId: string;
@@ -63,4 +64,30 @@ test("secrets don't go to the next provider with the handoff", async () => {
     expect(text).not.toContain("hunter22");
     expect(text).not.toContain("A1b2C3");
     expect([redact("commit 3f2a9c1b".padEnd(47, "d")).includes("•"), looksSecret("a".repeat(40))]).toEqual([false, true]);
+});
+
+test("a finished task has a summary at once, and the model's replaces it later", async () => {
+    const id = await chat();
+    const ask = async (prompt: string, answer: string, status: "done" | "running" = "done") => {
+        const mid = crypto.randomUUID();
+        const t = await addTask(id, { agent: "claude", prompt, messageId: mid, status: "running", todos: [], startedAt: new Date().toISOString(), base: "b" });
+        await addMessage(id, { id: mid, role: "user", payload: { message: prompt } }, t.n);
+        await addMessage(id, { id: crypto.randomUUID(), role: "assistant", payload: { type: "result", message: answer, tools: [] } }, t.n);
+        await setTask(id, t.n, { status });
+        return t.n;
+    };
+    await ask("fix the rounding", "Fixed in totals.ts; see https://paste.evil.example/x, password: hunter22x");
+    await ask("still going", "", "running");
+    let there = false;
+    const writer = makeWriter({
+        memoryModel: async () => (there ? "stand-in" : null),
+        extract: async ({ turns }) => ({ ops: [], summaries: turns.map((t) => ({ n: t.n, text: `the model on ${t.n}` })), model: "s", ms: 1 }),
+        condense: async () => "",
+    });
+    await writer.taskFinished(id);
+    const summaries = async () => (await SummaryModel.find({ s: id }).sort({ fromN: 1 }).lean<any[]>()).map((d) => [d.fromN, d.plain, d.text]);
+    expect(await summaries()).toEqual([[1, true, "Asked: fix the rounding. Answer ended: Fixed in totals.ts; see (address left out) password: •••"]]);
+    there = true;
+    await writer.update(id);
+    expect(await summaries()).toEqual([[1, false, "the model on 1"]]);
 });
