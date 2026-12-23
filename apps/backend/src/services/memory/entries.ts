@@ -1,4 +1,5 @@
 // The memory's entries: what a model's operations may do to them, and what the memory screen saves and deletes.
+import { terms } from "./recall";
 import { join } from "node:path";
 import { MEMORY_KINDS, MEMORY_SCOPES, MEMORY_TEXT_MAX, type MemoryEntry, type MemoryKind, type MemoryScope } from "commons/types";
 import { MemoryModel, SessionModel, WorkspaceModel } from "db/client";
@@ -55,6 +56,15 @@ function quoted(quote: unknown, prompt?: string): boolean {
     if (!q || (q !== said && !q.includes(" "))) return false;
     return new RegExp(`(?<![\\p{L}\\p{N}])${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(said);
 }
+// A true quote says nothing about an entry it shares no word with ("ok do it"): that one is asked about. And words that
+// only agree state nothing themselves
+const about = (quote: string, text: string) => {
+    const said = terms(quote);
+    return [...terms(text).keys()].some((t) => said.has(t));
+};
+const AGREES = /^(?:(?:ok(?:ay)?|yes|yep|yeah|sure|do|it|that|this|please|go|ahead|thanks|sounds|good|great|perfect|fine|ja|mach|das|mal|bitte|gut|si|sí|vale|hazlo)(?![\p{L}\p{N}])[^\p{L}\p{N}]*)+$/iu;
+const stated = (text: string, quote: unknown, prompt = "") =>
+    !AGREES.test(typed(prompt).trim()) && (userSaid(text, prompt) || (quoted(quote, prompt) && about(quote as string, text)));
 // An address, a path or a command in the text must be the user's own: a true quote says nothing about the rest
 const EXACT = /`[^`]+`|\bhttps?:\/\/\S+|\bwww\.\S+|[\w.~-]*\/[\w./~-]+|(?<![\w-])--?[a-z][\w-]*|\b(curl|wget|sudo|rm|chmod|chown|ssh|scp|eval|bash|zsh|npm|npx|pnpm|yarn|bun|bunx|pip|uv|git|docker|kubectl|brew|cargo)\b/gi;
 const foreign = (text: string, prompt?: string) => {
@@ -106,7 +116,7 @@ export async function applyOps(ops: MemoryOp[], ids: Required<Ids>, turns: Said[
         }
         if (bad(op.text) || (op.saidBy !== "user" && op.saidBy !== "agent")) { done.refused++; continue; }
         const text = op.text.trim();
-        const saidBy = op.saidBy === "user" && (quoted(op.quote, turn.prompt) || userSaid(text, turn.prompt)) && !foreign(text, turn.prompt) ? "user" : "agent";
+        const saidBy = op.saidBy === "user" && stated(text, op.quote, turn.prompt) && !foreign(text, turn.prompt) ? "user" : "agent";
         // Claimed for the user without their words, or an agent's command to run unseen: kept, not sent
         const piped = PIPED.test(text);
         const claimed = saidBy !== op.saidBy && !piped; // "Did you say this?" on the memory screen

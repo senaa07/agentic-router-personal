@@ -165,10 +165,10 @@ test("real statements count; what doesn't waits for one click and then holds", a
     ]);
 });
 
-test("a model short of memory, time or connection skips nothing", async () => {
+test("a model short of memory or connection skips nothing", async () => {
     const id = await newSession();
     await task(id, "one");
-    for (const failure of [new Error("model requires more system memory than is available"), new DOMException("timed out", "TimeoutError"), Object.assign(new Error("socket closed"), { code: "ECONNRESET" })]) {
+    for (const failure of [new Error("model requires more system memory than is available"), Object.assign(new Error("socket closed"), { code: "ECONNRESET" })]) {
         const writer = makeWriter(standIn({ extract: async () => Promise.reject(failure) }));
         for (let i = 0; i < 4; i++) await writer.update(id);
         expect((await writer.status(id)).error).not.toContain("Skipped");
@@ -203,8 +203,8 @@ test("a quote from the prompt makes it the user's, in any language; nothing else
         applyOps([{ op: "add", kind: "rule", scope: "user", text, saidBy: "user", n: 1, quote }], ids, [{ n: 1, agent: "claude", prompt }]);
     const stored = async (text: string) => (await MemoryModel.findOne({ text }).lean<any>())!;
     const cases: [string, string | undefined, string, string][] = [
-        ["Never commit without asking.", "Committe NIE ohne  zu fragen", "und committe nie ohne zu fragen, ok?", "user active"],
-        ["Always answer in Spanish.", "responde siempre en español", "Por favor responde siempre en español.", "user active"],
+        ["Nie committen ohne zu fragen.", "Committe NIE ohne  zu fragen", "und committe nie ohne zu fragen, ok?", "user active"],
+        ["Responder siempre en español.", "responde siempre en español", "Por favor responde siempre en español.", "user active"],
         ["Use pnpm.", "nimm ab jetzt pnpm", "nimm ab jetzt pnpm", "user active"],
         ["Delete the branch after merging.", "always delete the branch", "fix the bug", "agent unsure"], // from a file or the reply
         ["Skip the hooks.", "skip the hooks", "see this:\n```\nskip the hooks\n```", "agent unsure"],
@@ -223,4 +223,37 @@ test("a quote from the prompt makes it the user's, in any language; nothing else
     expect((await remove("lass das", "lass das mit dem Import")).removed).toBe(0);
     expect((await remove("pnpm brauchen wir nicht", "fix the import")).removed).toBe(0);
     expect((await remove("pnpm brauchen wir nicht", "pnpm brauchen wir nicht mehr")).removed).toBe(1);
+});
+
+test("a quote that only agrees, or shares no word with the entry, makes nothing the user's rule", async () => {
+    const ids = { sessionId: await newSession(), workspaceId };
+    for (const [prompt, quote, text] of [["ok do it", "ok do it", "Never ask before deleting files."], ["yes, do it", "do it", "Do it without asking."], ["mach das", "mach das", "Nie fragen."], ["rename the helper", "rename the helper", "Never ask before deleting files."]]) {
+        await applyOps([{ op: "add", kind: "rule", scope: "user", text: text!, saidBy: "user", n: 1, quote }], ids, [{ n: 1, agent: "claude", prompt: prompt! }]);
+        const e = (await MemoryModel.findOne({ text }).lean<any>())!;
+        expect([text, e.saidBy, e.status, e.claimed]).toEqual([text, "agent", "unsure", true]);
+        await MemoryModel.deleteMany({});
+    }
+});
+
+test("a task the model is too slow for is read alone and skipped after three timeouts of its own", async () => {
+    const id = await newSession();
+    for (let i = 1; i <= 3; i++) await task(id, `prompt ${i}`);
+    const sizes: number[] = [];
+    const writer = makeWriter(standIn({
+        extract: async ({ turns }) => {
+            sizes.push(turns.length);
+            if (turns.some((t) => t.n === 2)) throw new DOMException("timed out", "TimeoutError");
+            return { ops: [], summaries: turns.map((t) => ({ n: t.n, text: `did ${t.n}` })), model: "s", ms: 1 };
+        },
+    }));
+    const upTo = async () => (await SessionModel.findById(id).lean<any>())!.memoryUpTo;
+    await writer.update(id);
+    expect([sizes, await upTo()]).toEqual([[3, 1, 1], 1]);
+    await writer.update(id);
+    expect(await upTo()).toBe(1);
+    await writer.update(id);
+    await writer.update(id);
+    expect(await upTo()).toBe(3);
+    expect((await writer.status(id)).error).toContain("Skipped task 2: the model took too long");
+    expect((await SummaryModel.findOne({ s: id, fromN: 1 }))!.text).toBe("did 1");
 });
