@@ -9,6 +9,7 @@ import { undoMessage } from "./undo";
 import { createSkill, listSkills } from "./skills";
 import { changeSettings, verifyProvider } from "./settings";
 import { handleModels } from "./models";
+import { memoryMessage } from "./memory";
 
 const SHARED = new Set<string>(["integrations", "workspace-updated", "workspace-created", "workspace-deleted", "session-deleted", "session-renamed", "session-updated"]);
 
@@ -54,6 +55,10 @@ function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMess
         case "set-model-settings":
         case "load-model":
         case "eject-model": return handleModels(client, msg);
+        case "list-memories":
+        case "save-memory":
+        case "delete-memory":
+        case "update-memory-now": return memoryMessage(client, msg);
         default: throw new Error(`Unknown message type: ${(msg as any).type}`);
     }
 }

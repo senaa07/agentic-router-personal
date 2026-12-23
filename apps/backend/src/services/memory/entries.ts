@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { MEMORY_KINDS, MEMORY_SCOPES, MEMORY_TEXT_MAX, type MemoryEntry, type MemoryKind, type MemoryScope } from "commons/types";
 import { MemoryModel, SessionModel, WorkspaceModel } from "db/client";
 import { dirsFor, readRegular, writeAtomic } from "./store";
+import { errorKind } from "../../lib/errors";
 import type { MemoryOp } from "./extract";
 
 export type Ids = { sessionId?: string; workspaceId?: string };
@@ -118,9 +119,9 @@ export const toEntry = (d: any): MemoryEntry => ({
     ...(d.lastUsedAt && { lastUsedAt: new Date(d.lastUsedAt).toISOString() }),
 });
 
-// ponytail: the newest 1,000; the screen would need pages beyond that
+// Without a project or a chat: everything. ponytail: the newest 1,000; the screen would need pages beyond that
 export const listEntries = async (ids: Ids): Promise<MemoryEntry[]> =>
-    (await MemoryModel.find({ scopeId: { $in: scopeIds(ids) } }).sort({ updatedAt: -1 }).limit(1000).lean()).map(toEntry);
+    (await MemoryModel.find(ids.workspaceId || ids.sessionId ? { scopeId: { $in: scopeIds(ids) } } : {}).sort({ updatedAt: -1 }).limit(1000).lean()).map(toEntry);
 
 // From the memory screen: the user's own words
 export async function saveEntry(e: { id?: string; kind: MemoryKind; scope: MemoryScope; text: string; pinned: boolean } & Ids): Promise<void> {
@@ -136,15 +137,24 @@ export async function saveEntry(e: { id?: string; kind: MemoryKind; scope: Memor
         // Another entry may hold the key in the scope it moves to
         if (before.key) await MemoryModel.updateMany({ _id: { $ne: before._id }, scopeId, key: before.key, status: "active" }, { status: "replaced", replacedBy: String(before._id) });
         await MemoryModel.updateOne({ _id: before._id }, fields);
+        if (before.scopeId !== scopeId) await exportFor(before.scope, before.scopeId);
     }
+    await exportFor(e.scope, scopeId);
 }
 
 export async function deleteEntry(id: string): Promise<void> {
-    const r = await MemoryModel.deleteOne({ _id: id });
-    if (!r.deletedCount) throw new Error("That memory no longer exists.");
+    const gone = await MemoryModel.findOneAndDelete({ _id: id }).lean<any>();
+    if (!gone) throw new Error("That memory no longer exists.");
+    await exportFor(gone.scope, gone.scopeId);
 }
 
 const EXPORTED = "Written by AgenticRouter from its memory. Changes made here are not read; change entries on the Memory screen.";
+// The memory.md files an entry of this scope is in: the user's entries are in every project's
+async function exportFor(scope: MemoryScope, scopeId: string): Promise<void> {
+    const ids = scope === "project" ? [scopeId] : scope === "session" ? [(await SessionModel.findById(scopeId).select("workspace").lean<any>())?.workspace] : await WorkspaceModel.distinct("_id");
+    for (const id of ids) if (id) await exportMemory(String(id)).catch((e) => console.error(`Couldn't write memory.md: ${errorKind(e)}`));
+}
+
 // memory.md in the project's memory folder: a copy to read, never read back
 export async function exportMemory(workspaceId: string): Promise<void> {
     const workspace = await WorkspaceModel.findById(workspaceId).select("name").lean<any>();
