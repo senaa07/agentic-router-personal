@@ -52,12 +52,14 @@ export function ToolRow({ tool }: { tool: ToolUse }) {
 const ROW = "[content-visibility:auto] [contain-intrinsic-size:auto_5rem]";
 const found = "rounded-lg ring-2 ring-amber-500";
 
-export type TaskProps = { task?: Task; steps?: TaskStep[]; session: SessionInfo; running: boolean; latest: boolean; socket: WebSocket | null; runOptions: { current: RunOptions } };
+export type TaskProps = { task: Task; steps?: TaskStep[]; session: SessionInfo; running: boolean; latest: boolean; socket: WebSocket | null; runOptions: { current: RunOptions } };
 
-export const UserRow = memo(function UserRow({ m, stop, stopping, mark, task, ...t }: { m: Row; stop?: () => void; stopping?: boolean; mark: boolean } & TaskProps) {
+type UserProps = { m: Row; stop?: () => void; stopping?: boolean; mark: boolean } & Partial<TaskProps>;
+
+export const UserRow = memo(function UserRow({ m, stop, stopping, mark, task, ...t }: UserProps) {
     const text = m.payload.message;
     return (
-        <div data-seq={m.seq} className={cn("ml-auto w-fit max-w-[75%]", ROW, mark && found)}>
+        <div data-row data-seq={m.seq} className={cn("ml-auto w-fit max-w-[75%]", ROW, mark && found)}>
             <div className="rounded-lg bg-primary px-3 py-2 text-sm break-words whitespace-pre-wrap text-primary-foreground">{text}</div>
             {/* Stop sits under the message that started the running reply */}
             {stop && (
@@ -65,7 +67,7 @@ export const UserRow = memo(function UserRow({ m, stop, stopping, mark, task, ..
                     {stopping ? "Stopping..." : "Stop"}
                 </button>
             )}
-            {task && <TaskPanel task={task} {...t} />}
+            {task && <TaskPanel task={task} {...(t as Omit<TaskProps, "task">)} />}
         </div>
     );
 });
@@ -73,7 +75,7 @@ export const UserRow = memo(function UserRow({ m, stop, stopping, mark, task, ..
 export const ReplyRow = memo(function ReplyRow({ m, run, provider, mark }: { m: Extract<Row, { role: "assistant" }>; run?: CommandRecord; provider?: string; mark: boolean }) {
     const { type, message, tools, usage } = m.payload;
     return (
-        <div data-seq={m.seq} className={cn("group w-fit max-w-[85%]", ROW, mark && found)}>
+        <div data-row data-seq={m.seq} className={cn("group w-fit max-w-[85%]", ROW, mark && found)}>
             <div className={cn("rounded-lg px-4 py-3", type === "error" ? "border border-destructive/40 bg-destructive/10" : "bg-muted")}>
                 {tools?.length ? (
                     <div className="mb-3 space-y-1 border-b pb-3">
