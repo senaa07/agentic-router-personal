@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import type { LocalModelsState, ModelDownload } from "commons/types";
-import { downloadReports, emptySearch, mergeDownload, searchHeard, searchSent, sizesFor, switchHeard, timeLeft } from "../src/localModelsFlow";
+import { couldFit, estimate, sortModels, viewOf, downloadReports, emptySearch, mergeDownload, searchHeard, searchSent, sizesFor, switchHeard, timeLeft } from "../src/localModelsFlow";
 
 const dl = (name: string, more: Partial<ModelDownload> = {}): ModelDownload => ({ name, repo: "a/b", tag: "Q4", status: "running", done: 0, ...more });
 const state = (downloads: ModelDownload[], installed: string[] = []): LocalModelsState => ({
     ollama: { running: true },
     memory: 0,
     downloads,
-    installed: installed.map((name) => ({ name, size: 1, capabilities: [], chat: true })),
+    installed: installed.map((name) => ({ name, size: 1, capabilities: [], chat: true, settings: { context: null, keepAlive: 30 } })),
 });
 
 test("progress is merged by name", () => {
@@ -50,4 +50,20 @@ test("the model is set only when this tab's switch happened", () => {
     expect(switchHeard(p, updated(undefined))).toEqual({ pending: p });
     expect(switchHeard(p, updated("sw1"))).toEqual({ pending: null, set: p });
     expect(switchHeard(p, { type: "error", requestId: "sw1", payload: { message: "busy" } })).toEqual({ pending: null });
+});
+
+test("memory estimate counts the context only when its cost is known", () => {
+    const GB = 2 ** 30;
+    expect(estimate({ size: 4 * GB, bytesPerToken: GB / 8192 }, 32768, 16 * GB)).toEqual({ bytes: 8 * GB, whole: true, fit: "good" });
+    expect(estimate({ size: 14 * GB }, 32768, 16 * GB)).toEqual({ bytes: 14 * GB, whole: false, fit: "too-big" });
+});
+
+test("the fits filter hides only what clearly can't fit", () => {
+    expect([couldFit(8e9, 16 * 2 ** 30), couldFit(70e9, 16 * 2 ** 30), couldFit(undefined, 16 * 2 ** 30)]).toEqual([true, false, true]);
+});
+
+test("weights sort as numbers; the address names the view", () => {
+    const m = (params: string) => ({ name: params, params, size: 1 }) as never;
+    expect(sortModels([m("9.7B"), m("137M"), m("12B")], "params", false).map((x) => x.name)).toEqual(["137M", "9.7B", "12B"]);
+    expect([viewOf("#/discover"), viewOf("#/models"), viewOf("")]).toEqual(["discover", "models", "chat"]);
 });

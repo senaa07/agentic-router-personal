@@ -1,4 +1,4 @@
-import { CONTEXT_SIZES, type AgentId, type HubModel, type LocalModelsState, type ModelDownload, type OutgoingMessageType } from "commons/types";
+import { CONTEXT_SIZES, type AgentId, type HubModel, type InstalledModel, type LocalModelsState, type ModelDownload, type ModelFit, type OutgoingMessageType } from "commons/types";
 
 // Local models: the parts that can go wrong, as pure functions
 
@@ -42,6 +42,40 @@ export function fmtBytes(n: number): string {
 
 // The context sizes a model can be given; with tools, only those an agent can work in
 export const sizesFor = (max?: number, tools?: boolean): number[] => CONTEXT_SIZES.filter((n) => (!max || n <= max) && (!tools || n >= 16_384));
+export const fmtContext = (n: number) => (n % 1024 ? n.toLocaleString() : `${n / 1024}k`);
+
+// Whether a model this big in memory fits: the limits hub.ts uses for a file
+export function fitOf(need: number, memory: number): ModelFit {
+    if (need <= memory * (memory > 36 * 2 ** 30 ? 3 / 4 : 2 / 3)) return "good";
+    return need <= memory * 0.85 ? "tight" : "too-big";
+}
+
+// Memory a model takes: its weights, plus the context when its cost per token is known
+export function estimate(m: Pick<InstalledModel, "size" | "bytesPerToken">, context: number | null, memory: number) {
+    const whole = !!(context && m.bytesPerToken);
+    const bytes = m.size + (whole ? context * m.bytesPerToken! : 0);
+    return { bytes, whole, fit: fitOf(bytes, memory) };
+}
+
+// A search result has no file sizes, so this guesses from its weights at about 4.9 bits. Unknown: kept
+export function couldFit(params: number | undefined, memory: number): boolean {
+    return !params || !memory || fitOf(((params * 4.9) / 8) * 1.1 + 1.5 * 2 ** 30, memory) !== "too-big";
+}
+
+export const publisher = (m: Pick<InstalledModel, "repo">) => m.repo?.split("/")[0] ?? "Ollama";
+export const inMemory = (m?: InstalledModel) => !!m && (m.loadedBytes != null || m.loadedContext != null);
+
+export type Column = "family" | "params" | "name" | "quantization" | "size" | "modifiedAt";
+// "9.7B" and "137M" as numbers
+const weights = (p = "") => (parseFloat(p) || 0) * ({ K: 1e3, M: 1e6, B: 1e9, T: 1e12 }[p.slice(-1)] ?? 1);
+export function sortModels(list: InstalledModel[], by: Column, down: boolean): InstalledModel[] {
+    const value = (m: InstalledModel) => (by === "size" ? m.size : by === "params" ? weights(m.params) : (m[by] ?? "").toLowerCase());
+    const sorted = [...list].sort((a, b) => (value(a) < value(b) ? -1 : value(a) > value(b) ? 1 : 0));
+    return down ? sorted.reverse() : sorted;
+}
+
+export type View = "chat" | "discover" | "models";
+export const viewOf = (hash: string): View => (hash === "#/discover" ? "discover" : hash === "#/models" ? "models" : "chat");
 
 export type Search = { models: HubModel[]; next?: string; status: "loading" | "ok" | "error"; error: string; flight: { id: string; more: boolean } | null };
 export const emptySearch: Search = { models: [], status: "loading", error: "", flight: null };
