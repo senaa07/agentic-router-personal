@@ -12,6 +12,7 @@ import type {
     UndoPreview,
 } from "commons/types";
 import { AppContext } from "./context/AppContext";
+import type { PendingModel } from "./localModelsFlow";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -315,6 +316,9 @@ export function switchLines(
     ].filter(Boolean) as string[];
 }
 
+// A switch asked for elsewhere; with a model when one of that provider was chosen
+export type SwitchRequest = { agent: AgentInfo["id"]; model?: string };
+
 // The header's provider name as a picker. Same mode rule as the composer: keep the mode if the new provider supports it, else its first.
 export function ProviderPicker({
     session,
@@ -325,6 +329,7 @@ export function ProviderPicker({
     modeLabel,
     request,
     onRequestDone,
+    onModelSwitch,
 }: {
     session: Session;
     agents: AgentInfo[];
@@ -332,25 +337,30 @@ export function ProviderPicker({
     running: boolean;
     socket: WebSocket | null;
     modeLabel(mode: string): string;
-    request: AgentInfo["id"] | null; // a typed /switch: handled like a pick from the menu
+    request: SwitchRequest | null; // a typed /switch or another provider's model: handled like a pick from the menu
     onRequestDone(): void;
+    onModelSwitch(pending: PendingModel): void; // the switch was asked for; the model waits for its answer
 }) {
-    const [target, setTarget] = useState<AgentInfo | null>(null);
+    const [target, setTarget] = useState<{ agent: AgentInfo; model?: string } | null>(null);
     const { openAfterMenu, runAfterMenu } = useAfterMenu();
     const trigger = useRef<HTMLButtonElement>(null);
     const current = agents.find((a) => a.id === session.agent);
     useEffect(() => {
-        const a = agents.find((x) => x.id === request);
+        const a = agents.find((x) => x.id === request?.agent);
         if (!a || !current) return;
         onRequestDone();
-        choose(a);
+        choose(a, request?.model);
     }, [request]);
     const { settings } = useContext(AppContext);
     if (!current) return null;
-    const doSwitch = (a: AgentInfo) => send(socket, { type: "switch-agent", payload: { sessionId: session.id, agent: a.id } });
+    const doSwitch = (a: AgentInfo, model?: string) => {
+        const requestId = model ? `sw${Date.now().toString(36)}` : undefined;
+        if (send(socket, { type: "switch-agent", requestId, payload: { sessionId: session.id, agent: a.id } }) && requestId && model)
+            onModelSwitch({ id: requestId, agent: a.id, model });
+    };
     const use = { limits: settings?.limits.maxTurns != null || settings?.limits.maxBudgetUsd != null, skills: (session.skills?.length ?? 0) > 0 };
     const lines = (a: AgentInfo) => switchLines(current, a, mode, session.tasks.map((t) => t.agent), modeLabel, use);
-    const choose = (a: AgentInfo) => (lines(a).length ? setTarget(a) : doSwitch(a));
+    const choose = (a: AgentInfo, model?: string) => (lines(a).length ? setTarget({ agent: a, model }) : doSwitch(a, model));
     return (
         <>
             <DropdownMenu modal={false}>
@@ -372,7 +382,7 @@ export function ProviderPicker({
                             key={a.id}
                             disabled={!a.available || a.id === current.id}
                             className="items-start"
-                            onSelect={() => (lines(a).length ? openAfterMenu(() => setTarget(a)) : doSwitch(a))}
+                            onSelect={() => (lines(a).length ? openAfterMenu(() => setTarget({ agent: a })) : doSwitch(a))}
                         >
                             <Bot className="mt-0.5" />
                             <span className="flex flex-col">
@@ -394,14 +404,14 @@ export function ProviderPicker({
                     }}
                 >
                     <AlertDialogHeader>
-                        <AlertDialogTitle>Switch to {target?.name}?</AlertDialogTitle>
+                        <AlertDialogTitle>Switch to {target?.agent.name}?</AlertDialogTitle>
                         <AlertDialogDescription asChild>
-                            <div className="space-y-2">{target && lines(target).map((l) => <p key={l}>{l}</p>)}</div>
+                            <div className="space-y-2">{target && lines(target.agent).map((l) => <p key={l}>{l}</p>)}</div>
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
                         <AlertDialogCancel>Cancel</AlertDialogCancel>
-                        <AlertDialogAction onClick={() => target && doSwitch(target)}>Switch</AlertDialogAction>
+                        <AlertDialogAction onClick={() => target && doSwitch(target.agent, target.model)}>Switch</AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>

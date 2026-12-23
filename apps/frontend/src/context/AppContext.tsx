@@ -3,6 +3,7 @@ import type {
     AgentInfo,
     ClientSettings,
     Integration,
+    LocalModelsState,
     ModelOption,
     ProviderId,
     SkillInfo,
@@ -29,6 +30,10 @@ export const AppContext = createContext<{
         patch: UpdateSettingsSchemaType,
         local?: (s: ClientSettings) => ClientSettings,
     ) => void;
+    connected: boolean;
+    localModels: LocalModelsState | null;
+    // Sets the model, and switches the open session first if it runs on another provider
+    chooseModel: (agent: AgentId, model: string) => void;
     providerChecks: Partial<Record<ProviderId, ProviderCheck>>;
     setProviderChecks: (
         f: (
@@ -46,6 +51,9 @@ export const AppContext = createContext<{
     models: {},
     settings: null,
     saveSettings: () => {},
+    connected: false,
+    localModels: null,
+    chooseModel: () => {},
     providerChecks: {},
     setProviderChecks: () => {},
 });

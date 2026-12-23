@@ -13,6 +13,7 @@ import type {
     ProviderId,
     UpdateSettingsSchemaType,
     ModelOption,
+    LocalModelsState,
     PermissionRequest,
     Usage,
     Workspace,
@@ -21,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { ProviderPicker, RedoConflictDialog, TaskPanel, UndoDialog, useAfterMenu, useTaskMessages } from "./TaskPanel";
+import { ProviderPicker, RedoConflictDialog, TaskPanel, UndoDialog, useAfterMenu, useTaskMessages, type SwitchRequest } from "./TaskPanel";
 import { CommandLine, CommandList, runCommand, useCommandMenu, useNotice, useRestoreRefused } from "./CommandMenu";
 import { APP_COMMANDS, parseCommand, parseSlash } from "commons/types";
 import {
@@ -77,6 +78,7 @@ import {
     CircleAlert,
     CircleCheck,
     Gauge,
+    HardDrive,
     KeyRound,
     Monitor,
     Palette,
@@ -101,6 +103,9 @@ import {
     Trash2,
 } from "lucide-react";
 import { Marketplace } from "./Marketplace";
+import { LocalModels, type LocalTab } from "./LocalModels";
+import { ModelMenu } from "./ModelMenu";
+import { downloadReports, mergeDownload, switchHeard, type PendingModel } from "./localModelsFlow";
 import { Toaster, toast } from "sonner";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -134,7 +139,13 @@ export function App() {
         .flatMap((w) => w.sessions)
         .find((s) => s.id === activeSessionId);
     // A typed /switch: ProviderPicker handles it like a pick from its menu
-    const [switchRequest, setSwitchRequest] = useState<AgentId | null>(null);
+    const [switchRequest, setSwitchRequest] = useState<SwitchRequest | null>(null);
+    // Ollama's models and downloads. The ref is what toasts compare with, outside a render
+    const [localModels, setLocalModels] = useState<LocalModelsState | null>(null);
+    const local = useRef<LocalModelsState | null>(null);
+    const pendingModel = useRef<PendingModel | null>(null); // set once its provider switch happens
+    const [localTab, setLocalTab] = useState<LocalTab | null>(null); // asks to open Settings > Local models
+    const [settingsClosed, setSettingsClosed] = useState(0); // counts up to close Settings ("Use in chat")
     const [integrations, setIntegrations] = useState<Integration[]>([]);
     const [skillAgents, setSkillAgents] = useState<Record<string, AgentId>>({});
     const [skillLists, setSkillLists] = useState<Record<string, SkillInfo[]>>(
@@ -168,6 +179,18 @@ export function App() {
                 models: { ...s.defaults.models, [agent]: model },
             },
         }));
+
+    const updateLocal = (next: LocalModelsState) => {
+        // A toast when a download ends, also while Settings is closed
+        for (const r of downloadReports(local.current, next)) (r.ok ? toast.success : toast.error)(r.text, { id: `download-${r.name}` });
+        local.current = next;
+        setLocalModels(next);
+    };
+    // Also after a reconnect, so a download that ended meanwhile is reported
+    useEffect(() => {
+        pendingModel.current = null;
+        if (status === "open") send(socket, { type: "list-local-models", payload: {} });
+    }, [status]);
 
     // Theme: "system" follows the OS, live
     const [systemDark, setSystemDark] = useState(
@@ -252,6 +275,11 @@ export function App() {
                         [provider]: { ok, message },
                     }));
                 }
+                if (data.type === "local-models") updateLocal(data.payload);
+                if (data.type === "model-download" && local.current) updateLocal(mergeDownload(local.current, data.payload));
+                const switched = switchHeard(pendingModel.current, data);
+                pendingModel.current = switched.pending;
+                if (switched.set) setModel(switched.set.agent, switched.set.model);
                 if (data.type === "error") {
                     // A failed Verify still has to stop its spinner
                     setProviderChecks((c) =>
@@ -271,7 +299,8 @@ export function App() {
                 }
                 if (data.type === "error") {
                     // The Marketplace dialog shows its own errors next to the control (its request ids start with "mp")
-                    if (!data.requestId?.startsWith("mp")) toast.error(data.payload.message);
+                    // Search and details of Local models do the same ("lm")
+                    if (!/^(mp|lm)/.test(data.requestId ?? "")) toast.error(data.payload.message);
                     const { sessionId } = data.payload;
                     if (sessionId) endRun(sessionId);
                 }
@@ -422,6 +451,23 @@ export function App() {
         }
     }, [socket]);
 
+    const closeSettings = () => {
+        setLocalTab(null);
+        setSettingsClosed((n) => n + 1);
+    };
+    const chooseModel = (agent: AgentId, model: string) => {
+        if (!activeSession || activeSession.agent === agent) {
+            setModel(agent, model);
+            if (!activeSession) toast.success(`${model} is now the ${agents.find((a) => a.id === agent)?.name ?? agent} model.`);
+            return closeSettings();
+        }
+        const to = agents.find((a) => a.id === agent);
+        if (!to?.available) return void toast.error(`${to?.name ?? agent} isn't available: ${to?.reason ?? "not installed"}`);
+        if (runOf(activeSession)) return void toast.error("Stop the running task before switching provider.");
+        closeSettings();
+        setSwitchRequest({ agent, model });
+    };
+
     return (
         <AppContext.Provider
             value={{
@@ -435,6 +481,9 @@ export function App() {
                 models,
                 settings,
                 saveSettings,
+                connected: status === "open",
+                localModels,
+                chooseModel,
                 providerChecks,
                 setProviderChecks,
             }}
@@ -471,7 +520,7 @@ export function App() {
                                 setActiveSessionId={setActiveSessionId}
                             />
                         </div>
-                        <ProfileMenu />
+                        <ProfileMenu localTab={localTab} onClosed={() => setLocalTab(null)} close={settingsClosed} />
                     </aside>
                     <main className="flex min-w-0 flex-1 flex-col">
                         <header className="flex items-center justify-end gap-1 border-b p-2">
@@ -485,6 +534,7 @@ export function App() {
                                     modeLabel={(m) => EDIT_MODES.find((e) => e.value === m)?.label ?? m}
                                     request={switchRequest}
                                     onRequestDone={() => setSwitchRequest(null)}
+                                    onModelSwitch={(p) => (pendingModel.current = p)}
                                 />
                             )}
                             <Marketplace workspace={activeWorkspace} />
@@ -509,10 +559,10 @@ export function App() {
                             liveRun={runOf(activeSession)}
                             models={models}
                             modelFor={settings?.defaults.models ?? {}}
-                            setModel={setModel}
                             mode={mode}
                             setMode={setMode}
-                            requestSwitch={setSwitchRequest}
+                            requestSwitch={(agent) => setSwitchRequest({ agent })}
+                            onMoreModels={() => setLocalTab("discover")}
                         />
                     </main>
                 </div>
@@ -954,7 +1004,7 @@ function MessageStats({ usage: u }: { usage: Usage }) {
             </span>
             <span>{fmtTokens(u.outputTokens)} out</span>
             {/* Not every agent reports cost (Codex doesn't) */}
-            {u.costUsd !== undefined && (
+            {u.costUsd != null && (
                 <span title="Estimated cost from the SDK">
                     {fmtCost(u.costUsd)}
                 </span>
@@ -992,7 +1042,7 @@ function SessionStats({ session }: { session: Session }) {
             </span>
             <span>{fmtTokens(sum((u) => u.outputTokens))} out</span>
             {/* Sum only runs that reported a cost; hidden if none did */}
-            {runs.some((u) => u.costUsd !== undefined) && (
+            {runs.some((u) => u.costUsd != null) && (
                 <span title="Estimated cost from the SDK">
                     {fmtCost(sum((u) => u.costUsd ?? 0))}
                 </span>
@@ -1572,10 +1622,10 @@ const initials = (name: string) =>
         .join("") || "?";
 
 type SettingsSection =
-    "profile" | "providers" | "defaults" | "limits" | "appearance";
+    "profile" | "providers" | "defaults" | "local" | "limits" | "appearance";
 
 // Bottom of the sidebar: who's using the app; opens Settings
-function ProfileMenu() {
+function ProfileMenu({ localTab, onClosed, close }: { localTab: LocalTab | null; onClosed: () => void; close: number }) {
     const { settings } = useContext(AppContext);
     const [section, setSection] = useState<SettingsSection | null>(null);
     const [shown, setShown] = useState<SettingsSection>("profile"); // kept while closing
@@ -1586,6 +1636,15 @@ function ProfileMenu() {
             setSection(s);
         });
     const name = settings?.profile.name.trim() ?? "";
+    // Asked for from elsewhere (the model menu's "Get more models...")
+    const [tab, setTab] = useState<LocalTab>("downloaded");
+    useEffect(() => {
+        if (!localTab) return;
+        setTab(localTab);
+        setShown("local");
+        setSection("local");
+    }, [localTab]);
+    useEffect(() => setSection(null), [close]);
 
     return (
         <div className="border-t p-2">
@@ -1628,7 +1687,12 @@ function ProfileMenu() {
             </DropdownMenu>
             <SettingsDialog
                 open={section !== null}
-                onClose={() => setSection(null)}
+                onClose={() => {
+                    setSection(null);
+                    onClosed();
+                }}
+                localTab={tab}
+                setLocalTab={setTab}
                 section={shown}
                 setSection={setShown}
             />
@@ -1644,6 +1708,7 @@ const SETTINGS_SECTIONS: {
     { id: "profile", label: "Profile", icon: <UserRound /> },
     { id: "providers", label: "API keys", icon: <KeyRound /> },
     { id: "defaults", label: "Defaults", icon: <SlidersHorizontal /> },
+    { id: "local", label: "Local models", icon: <HardDrive /> },
     { id: "limits", label: "Limits", icon: <Gauge /> },
     { id: "appearance", label: "Appearance", icon: <Palette /> },
 ];
@@ -1653,40 +1718,51 @@ function SettingsDialog({
     onClose,
     section,
     setSection,
+    localTab,
+    setLocalTab,
 }: {
     open: boolean;
     onClose: () => void;
     section: SettingsSection;
     setSection: (s: SettingsSection) => void;
+    localTab: LocalTab;
+    setLocalTab: (t: LocalTab) => void;
 }) {
-    const { settings } = useContext(AppContext);
+    const { settings, localModels } = useContext(AppContext);
+    const downloading = localModels?.downloads.filter((d) => d.status === "running").length ?? 0;
     return (
         <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
             <DialogContent
                 aria-describedby={undefined}
-                className="flex h-[min(560px,85vh)] flex-col gap-0 p-0 sm:max-w-2xl"
+                className={cn("flex flex-col gap-0 p-0", section === "local" ? "h-[85vh] sm:max-w-[min(1000px,calc(100%-2rem))]" : "h-[min(560px,85vh)] sm:max-w-2xl")}
             >
                 <DialogHeader className="border-b px-6 py-4">
                     <DialogTitle>Settings</DialogTitle>
                 </DialogHeader>
                 <div className="flex min-h-0 flex-1">
-                    <nav className="w-44 shrink-0 space-y-0.5 border-r p-2">
+                    <nav className="shrink-0 space-y-0.5 border-r p-2 sm:w-44">
                         {SETTINGS_SECTIONS.map((s) => (
                             <button
                                 key={s.id}
                                 onClick={() => setSection(s.id)}
+                                aria-current={section === s.id}
+                                title={s.label}
                                 className={cn(
                                     "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent [&_svg]:size-4 [&_svg]:text-muted-foreground",
                                     section === s.id && "bg-accent font-medium",
                                 )}
                             >
                                 {s.icon}
-                                {s.label}
+                                {/* Icons only when narrow */}
+                                <span className="max-sm:sr-only">{s.label}</span>
+                                {s.id === "local" && downloading > 0 && <Badge aria-label={`${downloading} downloading`}>{downloading}</Badge>}
                             </button>
                         ))}
                     </nav>
-                    <div className="min-w-0 flex-1 overflow-y-auto p-6">
-                        {!settings ? (
+                    <div className={cn("min-w-0 flex-1", section === "local" ? "flex flex-col" : "overflow-y-auto p-6")}>
+                        {section === "local" ? (
+                            <LocalModels tab={localTab} setTab={setLocalTab} />
+                        ) : !settings ? (
                             <p className="flex items-center gap-2 text-sm text-muted-foreground">
                                 <Loader2 className="size-4 animate-spin" />{" "}
                                 Loading...
@@ -2005,7 +2081,7 @@ function DefaultSettings() {
                                 className="w-64"
                                 aria-label={`${a.name} model`}
                             >
-                                <SelectValue placeholder="Loading models..." />
+                                <SelectValue placeholder={models[a.id] ? "No models downloaded" : "Loading models..."} />
                             </SelectTrigger>
                             <SelectContent>
                                 {list.map((m) => (
@@ -2214,21 +2290,21 @@ function Conversation({
     liveRun,
     models,
     modelFor,
-    setModel,
     mode,
     setMode,
     requestSwitch,
+    onMoreModels,
 }: {
     sessionId: string | null;
     liveRun?: LiveRun;
     models: Partial<Record<AgentId, ModelOption[]>>;
     modelFor: Partial<Record<AgentId, string>>; // chosen model per agent (Settings > Defaults)
-    setModel: (agent: AgentId, model: string) => void;
     mode: EditMode;
     setMode: (mode: EditMode) => void;
     requestSwitch: (agent: AgentId) => void;
+    onMoreModels: () => void;
 }) {
-    const { workspaces, socket } = useContext(AppContext);
+    const { workspaces, socket, chooseModel } = useContext(AppContext);
     const [text, setText] = useState("");
     const remember = useRestoreRefused(socket, setText);
     const { notice, closeNotice } = useNotice(socket);
@@ -2593,33 +2669,15 @@ function Conversation({
                         })}
                     </SelectContent>
                 </Select>
-                <Select
-                    value={selected?.value ?? ""}
-                    onValueChange={(v) => session && setModel(session.agent, v)}
-                    disabled={!agentModels.length}
-                >
-                    <SelectTrigger
-                        className="shrink-0"
-                        aria-label="Model"
-                        title={selected?.description}
-                    >
-                        <SelectValue placeholder="Loading models...">
-                            {selected?.displayName}
-                        </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                        {agentModels.map((m) => (
-                            <SelectItem key={m.value} value={m.value}>
-                                <div className="flex flex-col">
-                                    <span>{m.displayName}</span>
-                                    <span className="text-xs text-muted-foreground">
-                                        {m.description}
-                                    </span>
-                                </div>
-                            </SelectItem>
-                        ))}
-                    </SelectContent>
-                </Select>
+                <ModelMenu
+                    agents={agents}
+                    models={models}
+                    agent={session.agent}
+                    selected={selected}
+                    busy={!!liveRun}
+                    onChoose={chooseModel}
+                    onMore={onMoreModels}
+                />
                 <Button type="submit" disabled={!text.trim() || (!!liveRun && parseCommand(text)?.name !== "stop")}>
                     Send
                 </Button>

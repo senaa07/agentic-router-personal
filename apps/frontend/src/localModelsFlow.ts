@@ -14,7 +14,7 @@ export function mergeDownload(s: LocalModelsState, d: ModelDownload): LocalModel
 
 // What to tell the user after a change: a running download that failed, or left the list and is now installed
 export function downloadReports(prev: LocalModelsState | null, next: LocalModelsState): { name: string; ok: boolean; text: string }[] {
-    return (prev?.downloads ?? []).flatMap((old) => {
+    return (prev?.downloads ?? []).flatMap<{ name: string; ok: boolean; text: string }>((old) => {
         if (old.status !== "running") return [];
         const now = next.downloads.find((d) => d.name === old.name);
         if (now?.status === "failed") return [{ name: old.name, ok: false, text: `Download of ${old.name} failed${now.error ? `: ${now.error}` : "."}` }];
