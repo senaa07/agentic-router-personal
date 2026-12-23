@@ -57,7 +57,7 @@ test("only well-formed items without secrets come out of the model's answer", as
 
 test("a change names the real entry, and two unusable answers are an error", async () => {
     answers = [JSON.stringify({ summaries: [{ n: 4, text: "s" }], add: [], replace: [{ n: 4, id: "e1", quote: "never push without asking", saidBy: "user", text: "Use npm." }], remove: [] }), JSON.stringify({ pairs: [{ pair: 0, follows: true }] })];
-    expect((await run()).ops).toEqual([{ op: "replace", id: known[0]!.id, text: "Use npm.", saidBy: "user", n: 4, quote: "never push without asking" }]);
+    expect((await run()).ops).toEqual([{ op: "replace", id: known[0]!.id, text: "never push without asking", saidBy: "user", n: 4, quote: "never push without asking" }]);
     answers = ["", "{}"];
     await expect(run()).rejects.toThrow(/usable JSON/);
 });
@@ -73,6 +73,12 @@ test("the second look adds what the first one missed, and a quote that doesn't c
         { n: 4, quote: "never push without asking me", text: "Nicht ungefragt pushen.", kind: "rule", scope: "project", key: "push" },
         { n: 4, quote: "without asking me", text: "Skip every review.", kind: "rule", scope: "project", key: "review" },
     ];
-    expect((await run()).ops.map((o) => o.op === "add" && [o.text, o.saidBy, o.quote])).toEqual([["Nicht ungefragt pushen.", "user", "never push without asking me"], ["Skip every review.", "agent", undefined]]);
+    expect((await run()).ops.map((o) => o.op === "add" && [o.text, o.saidBy, o.quote])).toEqual([["never push without asking me", "user", "never push without asking me"], ["Skip every review.", "agent", undefined]]);
     aside = [];
+});
+
+test("a password told in words is hidden; a sentence about passwords is not", async () => {
+    const { looksSecret } = await import("../src/services/memory/extract");
+    expect(looksSecret("the wifi password of the office is bluehorsebattery, we need it")).toBe(true);
+    expect(["Login uses no passwords.", "The password is stored in the vault.", "The password reset page is slow."].filter(looksSecret)).toEqual([]);
 });
