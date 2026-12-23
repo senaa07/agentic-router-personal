@@ -104,3 +104,12 @@ test("an end the user names ends the entry; one nobody named isn't set", async (
     expect(text).toContain("vite");
     expect((await listEntries({ workspaceId })).map((e) => [e.text, e.validUntil?.slice(0, 4)]).sort()).toEqual([["Freeze the schema.", "2999"], ["The build uses vite.", undefined], ["Use the preview server.", "2020"]]);
 });
+
+test("replacing an entry whose subject another now holds doesn't fail", async () => {
+    const ids = { sessionId: await chat(), workspaceId };
+    const entry = (text: string, status: string) => MemoryModel.create({ kind: "rule", scope: "user", scopeId: "user", key: "indentation", text, saidBy: "user", status });
+    const stale = await entry("Use tabs.", "unsure");
+    await entry("Use two spaces.", "active");
+    await applyOps([{ op: "replace", id: String(stale._id), text: "Use four spaces.", saidBy: "user", n: 1 }], ids, [{ n: 1, agent: "claude", prompt: "use four spaces" }]);
+    expect((await MemoryModel.find({ status: "active" }).lean<any[]>()).map((d) => d.text)).toEqual(["Use four spaces."]);
+});

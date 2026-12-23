@@ -8,7 +8,7 @@ import { MemoryModel, SessionModel, WorkspaceModel } from "db/client";
 import { dirsFor, writeAtomic } from "./store";
 import { errorKind } from "../../lib/errors";
 import { plainObject } from "../../lib/values";
-import type { MemoryOp } from "./extract";
+import { ENDS, type MemoryOp } from "./extract";
 
 export type Ids = { sessionId?: string; workspaceId?: string };
 export const scopeIdOf = (scope: MemoryScope, ids: Ids) => (scope === "user" ? "user" : scope === "project" ? ids.workspaceId : ids.sessionId);
@@ -69,7 +69,6 @@ const takesBack = (entry: string, quote: unknown, prompt = "") => {
     return (quoted(quote, prompt) && names(quote as string)) || (TAKES_BACK.test(typed(prompt)) && names(typed(prompt)));
 };
 // An end date counts only when the user names one
-const ENDS = /(?<![\p{L}])(until|till|through|for the (next|rest)|this (week|month|sprint|quarter)|end of|expires?|bis|hasta)(?![\p{L}])/iu;
 function endOf(until: unknown, prompt?: string): Date | undefined {
     if (typeof until !== "string" || !/^\d{4}-\d\d-\d\d$/.test(until) || !ENDS.test(typed(prompt))) return;
     const end = new Date(`${until}T23:59:59`);
@@ -128,8 +127,10 @@ export async function applyOps(ops: MemoryOp[], ids: Required<Ids>, turns: Said[
                 done.added++;
                 continue;
             }
-            if (!wins(target, saidBy, at)) { done.refused++; continue; }
-            await supersede(target, { ...next, status: "active", pinned: target.pinned });
+            // The entry may have been replaced or be unsure while another holds its subject: that one gives way
+            const old = (target.key && (await MemoryModel.findOne({ scopeId: target.scopeId, key: target.key, status: "active" }).lean<any>())) || target;
+            if (!wins(old, saidBy, at)) { done.refused++; continue; }
+            await supersede(old, { ...next, status: "active", pinned: old.pinned });
             done.replaced++;
             continue;
         }
