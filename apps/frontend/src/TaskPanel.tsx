@@ -301,8 +301,8 @@ export function switchLines(
     const loses = asks(from) && !asks(to);
     const only = new Set(ran);
     const first = only.size === 1 && !only.has(to.id);
-    // ponytail: only Claude applies the turn and budget limits (Codex has none in its SDK); update this if another adapter does
-    const ignored = [use.limits && to.id !== "claude" && "the turn and budget limits", use.skills && !to.capabilities.skillFilter && "the skills you chose"].filter(Boolean);
+    // ponytail: only Claude and local models apply the limits (Codex has none in its SDK); update this if another adapter does
+    const ignored = [use.limits && to.id !== "claude" && to.id !== "local" && "the turn and budget limits", use.skills && !to.capabilities.skillFilter && "the skills you chose"].filter(Boolean);
     return [
         first &&
             `${to.name} will receive a summary of this session and the project memory. It can also open this session's step logs, which include command output.`,
