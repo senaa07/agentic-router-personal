@@ -85,12 +85,12 @@ const work = async () => {
     const notes = [...missed.slice(0, 10).map((m) => `- ${m}`)];
     rows.push(info("long chat: the context says where the full text is", pointer ? "yes" : "no (conversation-*.md is part A/C)"));
     if (!usesMemory) rows.push(info("memory entries in the context", "NOT RUN: nothing reads memory entries yet (part C)"));
-    return { rows, notes };
+    return { rows, notes, partly: !usesMemory };
 };
 
 try {
-    const { rows, notes } = await onTestDatabase("handoff", work);
-    finish(TITLE, rows, notes);
+    const { rows, notes, partly } = await onTestDatabase("handoff", work);
+    finish(TITLE, rows, notes, partly);
 } catch (e) {
     skip(TITLE, (e as Error).message);
 }

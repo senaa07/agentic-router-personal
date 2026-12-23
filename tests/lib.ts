@@ -17,10 +17,10 @@ export const quantile = (values: number[], q: number) => {
 // A part that can't run yet (the function it tests isn't there) says so and is not counted as passed
 export const SKIPPED = 3;
 
-// Prints the report and ends the process: 0 all goals met, 1 a goal missed
-export function finish(title: string, rows: Row[], notes: string[] = []): never {
+// Prints the report and ends the process: 0 all goals met, 1 a goal missed, SKIPPED if something couldn't be checked
+export function finish(title: string, rows: Row[], notes: string[] = [], partly = false): never {
     console.log([`## ${title}`, "", table(rows), ...(notes.length ? ["", ...notes] : [])].join("\n"));
-    process.exit(rows.some((r) => r.ok === false) ? 1 : 0);
+    process.exit(rows.some((r) => r.ok === false) ? 1 : partly ? SKIPPED : 0);
 }
 export function skip(title: string, why: string): never {
     console.log(`## ${title}\n\nNOT RUN: ${why}`);
