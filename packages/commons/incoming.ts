@@ -1,4 +1,5 @@
 import z from "zod";
+import type { ModelsIncoming } from "./models";
 
 // For the backend, which parses catalogue responses with it but has no zod of its own
 export { z };
@@ -17,7 +18,7 @@ export const CreateWorkspaceSchema = z.object({
 export type CreateWorkspaceSchemaType = z.infer<typeof CreateWorkspaceSchema>;
 
 // Coding agents a session can run on. Each has an adapter in apps/backend/src/adapters
-export const AGENT_IDS = ["claude", "codex", "cursor"] as const;
+export const AGENT_IDS = ["claude", "codex", "cursor", "local"] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
 
 export const CreateSessionSchema = z.object({
@@ -32,7 +33,7 @@ export const AddMessageSchema = z.object({
     sessionId: objectId,
     message: z.string().trim().min(1, "Message can't be empty"),
     // A ModelInfo.value from the "models" list; omitted = the SDK's default
-    model: z.string().trim().min(1).max(100).optional(),
+    model: z.string().trim().min(1).max(300).optional(),
     // SDK permission mode. "default" asks before edits and commands; omitted = "default"
     mode: z.enum(EDIT_MODES).optional(),
     // The provider the sender is showing; a mismatch means the session was switched meanwhile
@@ -310,7 +311,7 @@ export const UpdateSettingsSchema = z
                 models: z
                     .partialRecord(
                         z.enum(AGENT_IDS),
-                        z.string().trim().min(1).max(100),
+                        z.string().trim().min(1).max(300),
                     )
                     .optional(),
             })
@@ -359,6 +360,7 @@ export type VerifyProviderSchemaType = z.infer<typeof VerifyProviderSchema>;
 // requestId: optional, chosen by the sender; the answer and any error for this request carry it back
 export type IncomingMessgageType = IncomingBody & { requestId?: string };
 type IncomingBody =
+    | ModelsIncoming
     | {
           type: "create-workspace";
           payload: CreateWorkspaceSchemaType;

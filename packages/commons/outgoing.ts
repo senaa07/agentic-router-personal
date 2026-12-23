@@ -6,6 +6,7 @@ import {
     type ProviderId,
     type THEMES,
 } from "./incoming";
+import type { ModelsOutgoing } from "./models";
 
 export const WorkspaceCreatedSchema = z.object({
     id: z.string(),
@@ -47,6 +48,7 @@ export type AssistantMessageAddedType = {
 // requestId: set on the answer to (or the error for) a request that had one; never on broadcasts
 export type OutgoingMessageType = OutgoingBody & { requestId?: string };
 type OutgoingBody =
+    | ModelsOutgoing
     | {
           type: "workspace-created";
           payload: WorkspaceCreatedSchemaType;

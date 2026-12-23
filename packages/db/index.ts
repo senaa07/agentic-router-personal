@@ -20,7 +20,7 @@ export const Session = new mongoose.Schema(
         // Which coding agent runs this session next (same list as AGENT_IDS in commons)
         agent: {
             type: String,
-            enum: ["claude", "codex", "cursor"],
+            enum: ["claude", "codex", "cursor", "local"],
             required: true,
             default: "claude",
         },
