@@ -47,6 +47,9 @@ export const Session = new mongoose.Schema(
         // Agent -> number of the last task whose context was delivered to it
         seen: { type: mongoose.Schema.Types.Mixed, required: false },
         redo: { type: mongoose.Schema.Types.Mixed, required: false },
+        // The last task the memory has read, and agent -> when the memory was last given to it
+        memoryUpTo: { type: Number, required: false },
+        told: { type: mongoose.Schema.Types.Mixed, required: false },
         // Claude's /code-review result ({ agent, text }): its next run is told, once
         pendingReview: { type: mongoose.Schema.Types.Mixed, required: false },
         // Providers whose thread was compacted: the next message carries the memory and the rules again
