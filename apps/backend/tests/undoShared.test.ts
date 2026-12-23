@@ -281,3 +281,37 @@ test("pruneSnapshots cuts a long chat's history at its oldest kept task", async 
     await pruneSnapshots();
     expect((await Bun.file(join(dirs.history, "shallow")).text()).trim()).toBe(snaps[1]!);
 });
+
+// Task 2 edits a.txt and runs a command, so undoing it leaves the command's file and the task stays
+async function partlyUndone() {
+    await write("a.txt", lines());
+    const first = await edited(A, { "a.txt": lines([2, "A1"]) });
+    const t = await start(A);
+    await t.edit("a.txt", lines([2, "A1"], [10, "A2"]));
+    await t.command(() => write("out.txt", "built\n"));
+    await t.done();
+    await undo(A, { n: t.n });
+    return first;
+}
+
+for (const who of ["the user", "another chat"]) {
+    test(`redo after two undos keeps what ${who} changed between them`, async () => {
+        const first = await partlyUndone();
+        const theirs = lines([2, "A1"], [16, "between"]);
+        if (who === "the user") await write("a.txt", theirs);
+        else await edited(B, { "a.txt": theirs });
+        await undo(A, { n: first });
+        expect(await read("a.txt")).toBe(lines([16, "between"]));
+        expect(await redo(A)).toEqual({ left: [], conflicts: [] });
+        expect(await read("a.txt")).toBe(lines([2, "A1"], [10, "A2"], [16, "between"]));
+    });
+}
+
+test("an edit between two undos on the undone lines: redo only goes back over the second", async () => {
+    const first = await partlyUndone();
+    await write("a.txt", lines([2, "A1"], [10, "mine"]));
+    await undo(A, { n: first });
+    expect(await read("a.txt")).toBe(lines([10, "mine"]));
+    await redo(A);
+    expect(await read("a.txt")).toBe(lines([2, "A1"], [10, "mine"]));
+});
