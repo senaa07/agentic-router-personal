@@ -231,7 +231,7 @@ export function UndoDialog({
                         This takes back the task's changes to these files. The conversation stays. You can redo this until the next message.
                     </AlertDialogDescription>
                 </AlertDialogHeader>
-                <ul className="max-h-60 space-y-2 overflow-y-auto text-sm">
+                <ul className="max-h-[50vh] space-y-2 overflow-y-auto text-sm">
                     {files.filter((f) => !f.unsure).map((f) => (
                         <li key={f.path} className="space-y-0.5">
                             <div className="flex flex-wrap items-center gap-2">
@@ -299,7 +299,7 @@ export function RedoConflictDialog({
                     <AlertDialogTitle>Redo over newer changes?</AlertDialogTitle>
                     <AlertDialogDescription>These files changed since the undo. Redo will overwrite them:</AlertDialogDescription>
                 </AlertDialogHeader>
-                <ul className="max-h-60 space-y-1 overflow-y-auto text-sm">
+                <ul className="max-h-[50vh] space-y-1 overflow-y-auto text-sm">
                     {conflict?.files.map((f) => (
                         <li key={f}>
                             <code className="truncate">{f}</code>
