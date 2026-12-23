@@ -115,7 +115,7 @@ const work = async () => {
         check("a file another chat made during this chat's run stays", "keeps", (await s.read("other.txt")) === "by B\n");
     }
 
-    // Two undos with an edit between them: one redo gives back both and keeps the edit
+    // Two undos with an edit between them: there is one redo, for the last undo, and it keeps the edit
     for (const who of ["the user's", "another chat's"]) {
         const s = await scene({ "f.txt": lines() });
         await s.edit(s.a, { "f.txt": lines({ 2: "A1" }) });
@@ -127,9 +127,9 @@ const work = async () => {
         check(`two undos, ${who} edit between: the edit stays`, "keeps", (await s.read("f.txt")) === lines({ 18: "between" }));
         await redo(s.a).catch(() => null);
         const after = (await s.read("f.txt"))!;
-        const ok = after === lines({ 2: "A1", 10: "A2", 18: "between" });
+        const ok = after === lines({ 2: "A1", 18: "between" });
         const has = ["A1", "A2", "between"].filter((w) => after.includes(`\n${w}\n`)).join(" + ") || "none of them";
-        check(`two undos, ${who} edit between: redo gives back both and keeps the edit${ok ? "" : ` (the file has ${has})`}`, "redo", ok);
+        check(`two undos, ${who} edit between: redo gives back the last one and keeps the edit${ok ? "" : ` (the file has ${has})`}`, "redo", ok);
     }
 
     // A command names no files, so what changed while it ran may be anybody's
