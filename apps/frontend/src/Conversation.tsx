@@ -131,7 +131,7 @@ export function Conversation({
             <SessionStats session={session} />
             {chat ? (
                 <MessageList
-                    key={session.id}
+                    key={`list-${session.id}`}
                     session={session}
                     chat={chat}
                     run={run}
@@ -172,7 +172,7 @@ export function Conversation({
                 <div className="flex flex-1 items-center justify-center text-muted-foreground">Loading...</div>
             )}
             <Composer
-                key={session.id}
+                key={`box-${session.id}`}
                 ref={composer}
                 session={session}
                 tasks={chat?.tasks ?? NO_TASKS}
