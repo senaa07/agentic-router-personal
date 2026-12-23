@@ -321,3 +321,326 @@
 {"type":"case","split":"tune","project":"library","id":"tune-none-42","kind":"none","prompt":"was bedeutet idempotent?","need":[],"ok":[]}
 {"type":"case","split":"tune","project":"library","id":"tune-none-43","kind":"none","prompt":"write a short poem about rain","need":[],"ok":[]}
 {"type":"case","split":"tune","project":"library","id":"tune-none-44","kind":"none","prompt":"can you make that sentence friendlier?","need":[],"ok":[]}
+{"type":"entry","split":"final","project":"conservatory","kind":"preference","scope":"user","key":"reviews","text":"Point out risks before suggesting code."}
+{"type":"entry","split":"final","project":"conservatory","kind":"rule","scope":"project","key":"children data","text":"Pupils' home addresses must never appear in exported files."}
+{"type":"entry","split":"final","project":"conservatory","kind":"rule","scope":"project","key":"payments live","text":"Never trigger a real direct debit from a development machine."}
+{"type":"entry","split":"final","project":"conservatory","kind":"preference","scope":"project","key":"nulls","text":"Avoid the !! operator in Kotlin code."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"lesson length","text":"A standard lesson is 45 minutes."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"cancellation","text":"A lesson cancelled less than 24 hours ahead is still charged."}
+{"type":"entry","split":"final","project":"conservatory","kind":"decision","scope":"project","key":"sick teacher","text":"When a teacher is ill the lesson is credited, not refunded."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"fees billing","text":"Tuition is billed monthly on the fifth."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"sibling","text":"The second child of a family gets 15 percent off."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"rooms","text":"There are 12 practice rooms; room 7 has the grand piano."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"term","text":"The autumn term begins on the first Monday of September."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"database","text":"Data lives in MariaDB 11."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"framework","text":"The backend is built on Ktor."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"frontend port","text":"The Svelte dev server runs on 5190."}
+{"type":"entry","split":"final","project":"conservatory","kind":"howto","scope":"project","key":"local setup","text":"Run ./gradlew runDev to start the backend with sample pupils."}
+{"type":"entry","split":"final","project":"conservatory","kind":"howto","scope":"project","key":"deploy","text":"Deploy by pushing to the production branch; a systemd unit restarts the service."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"sms","text":"Text messages to parents are sent through seven.io."}
+{"type":"entry","split":"final","project":"conservatory","kind":"decision","scope":"project","key":"notice","text":"Parents are warned of a changed lesson at least 2 hours ahead by text."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"calendar","text":"Teachers subscribe to their timetable as an iCal feed."}
+{"type":"entry","split":"final","project":"conservatory","kind":"decision","scope":"project","key":"identity","text":"Parents sign in with a one time code sent by mail."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"bank file","text":"Direct debits are exported as a pain.008 XML file."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"audit","text":"Every change to a booking is written to the booking_history table."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"holidays","text":"Public holidays come from the file holidays-by.json for Bavaria."}
+{"type":"entry","split":"final","project":"conservatory","kind":"decision","scope":"project","key":"pdf","text":"Invoices are produced with OpenPDF."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"instrument loan","text":"Rented instruments cost 18 euro per month and need a deposit."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"recital","text":"The summer recital is planned in the events module."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"secrets","text":"Passwords for third parties are kept in the file /etc/conserva/env."}
+{"type":"entry","split":"final","project":"conservatory","kind":"decision","scope":"project","key":"booking granularity","text":"Bookings start on quarter hours only."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"group lessons","text":"Group lessons hold at most 6 pupils."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"trial","text":"The first trial lesson is free."}
+{"type":"entry","split":"final","project":"conservatory","kind":"howto","scope":"project","key":"new instrument","text":"A new instrument is added in Instrument.kt and in the price table seed."}
+{"type":"entry","split":"final","project":"conservatory","kind":"fact","scope":"project","key":"support","text":"Frau Lindner in the office handles billing questions."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking form","text":"Fixed the booking form (0)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the week view","text":"Refactored the week view (1)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the reschedule button","text":"Added a test for the reschedule button (2)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied booking validation","text":"Tidied booking validation (3)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the lesson status","text":"Adjusted the lesson status (4)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the timetable cell","text":"Renamed things in the timetable cell (5)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the slot picker","text":"Documented the slot picker (6)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking filter","text":"Simplified the booking filter (7)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the week view","text":"Fixed the week view (8)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the reschedule button","text":"Refactored the reschedule button (9)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for booking validation","text":"Added a test for booking validation (10)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the lesson status","text":"Tidied the lesson status (11)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the timetable cell","text":"Adjusted the timetable cell (12)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the slot picker","text":"Renamed things in the slot picker (13)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking filter","text":"Documented the booking filter (14)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking endpoint","text":"Simplified the booking endpoint (15)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the reschedule button","text":"Fixed the reschedule button (16)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored booking validation","text":"Refactored booking validation (17)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the lesson status","text":"Added a test for the lesson status (18)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the timetable cell","text":"Tidied the timetable cell (19)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the slot picker","text":"Adjusted the slot picker (20)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking filter","text":"Renamed things in the booking filter (21)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking endpoint","text":"Documented the booking endpoint (22)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking repository","text":"Simplified the booking repository (23)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed booking validation","text":"Fixed booking validation (24)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the lesson status","text":"Refactored the lesson status (25)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the timetable cell","text":"Added a test for the timetable cell (26)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the slot picker","text":"Tidied the slot picker (27)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking filter","text":"Adjusted the booking filter (28)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking endpoint","text":"Renamed things in the booking endpoint (29)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking repository","text":"Documented the booking repository (30)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking form","text":"Simplified the booking form (31)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the lesson status","text":"Fixed the lesson status (32)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the timetable cell","text":"Refactored the timetable cell (33)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the slot picker","text":"Added a test for the slot picker (34)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking filter","text":"Tidied the booking filter (35)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking endpoint","text":"Adjusted the booking endpoint (36)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking repository","text":"Renamed things in the booking repository (37)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking form","text":"Documented the booking form (38)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the week view","text":"Simplified the week view (39)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the timetable cell","text":"Fixed the timetable cell (40)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the slot picker","text":"Refactored the slot picker (41)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking filter","text":"Added a test for the booking filter (42)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking endpoint","text":"Tidied the booking endpoint (43)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"moving a lesson loses the room","text":"Rescheduling now keeps the room if it is free, else asks (Reschedule.kt)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking repository","text":"Adjusted the booking repository (44)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking form","text":"Renamed things in the booking form (45)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the week view","text":"Documented the week view (46)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the reschedule button","text":"Simplified the reschedule button (47)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the slot picker","text":"Fixed the slot picker (48)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking filter","text":"Refactored the booking filter (49)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking endpoint","text":"Added a test for the booking endpoint (50)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking repository","text":"Tidied the booking repository (51)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking form","text":"Adjusted the booking form (52)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the week view","text":"Renamed things in the week view (53)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the reschedule button","text":"Documented the reschedule button (54)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified booking validation","text":"Simplified booking validation (55)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking filter","text":"Fixed the booking filter (56)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking endpoint","text":"Refactored the booking endpoint (57)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking repository","text":"Added a test for the booking repository (58)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking form","text":"Tidied the booking form (59)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the week view","text":"Adjusted the week view (60)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the reschedule button","text":"Renamed things in the reschedule button (61)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented booking validation","text":"Documented booking validation (62)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the lesson status","text":"Simplified the lesson status (63)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking endpoint","text":"Fixed the booking endpoint (64)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking repository","text":"Refactored the booking repository (65)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking form","text":"Added a test for the booking form (66)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the week view","text":"Tidied the week view (67)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the reschedule button","text":"Adjusted the reschedule button (68)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in booking validation","text":"Renamed things in booking validation (69)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the lesson status","text":"Documented the lesson status (70)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the timetable cell","text":"Simplified the timetable cell (71)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking repository","text":"Fixed the booking repository (72)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking form","text":"Refactored the booking form (73)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the week view","text":"Added a test for the week view (74)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the reschedule button","text":"Tidied the reschedule button (75)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted booking validation","text":"Adjusted booking validation (76)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the lesson status","text":"Renamed things in the lesson status (77)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the timetable cell","text":"Documented the timetable cell (78)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the slot picker","text":"Simplified the slot picker (79)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking form","text":"Fixed the booking form (80)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the week view","text":"Refactored the week view (81)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the reschedule button","text":"Added a test for the reschedule button (82)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied booking validation","text":"Tidied booking validation (83)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the lesson status","text":"Adjusted the lesson status (84)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the timetable cell","text":"Renamed things in the timetable cell (85)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the slot picker","text":"Documented the slot picker (86)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking filter","text":"Simplified the booking filter (87)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"a lesson can be booked on a holiday","text":"BookingGuard rejects dates listed as public holidays."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the week view","text":"Fixed the week view (88)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the reschedule button","text":"Refactored the reschedule button (89)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for booking validation","text":"Added a test for booking validation (90)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the lesson status","text":"Tidied the lesson status (91)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the timetable cell","text":"Adjusted the timetable cell (92)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the slot picker","text":"Renamed things in the slot picker (93)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking filter","text":"Documented the booking filter (94)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking endpoint","text":"Simplified the booking endpoint (95)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the reschedule button","text":"Fixed the reschedule button (96)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored booking validation","text":"Refactored booking validation (97)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the lesson status","text":"Added a test for the lesson status (98)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the timetable cell","text":"Tidied the timetable cell (99)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the slot picker","text":"Adjusted the slot picker (100)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking filter","text":"Renamed things in the booking filter (101)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking endpoint","text":"Documented the booking endpoint (102)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking repository","text":"Simplified the booking repository (103)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed booking validation","text":"Fixed booking validation (104)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the lesson status","text":"Refactored the lesson status (105)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the timetable cell","text":"Added a test for the timetable cell (106)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the slot picker","text":"Tidied the slot picker (107)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking filter","text":"Adjusted the booking filter (108)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking endpoint","text":"Renamed things in the booking endpoint (109)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking repository","text":"Documented the booking repository (110)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking form","text":"Simplified the booking form (111)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the lesson status","text":"Fixed the lesson status (112)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the timetable cell","text":"Refactored the timetable cell (113)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the slot picker","text":"Added a test for the slot picker (114)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking filter","text":"Tidied the booking filter (115)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking endpoint","text":"Adjusted the booking endpoint (116)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking repository","text":"Renamed things in the booking repository (117)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking form","text":"Documented the booking form (118)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the week view","text":"Simplified the week view (119)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the timetable cell","text":"Fixed the timetable cell (120)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the slot picker","text":"Refactored the slot picker (121)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking filter","text":"Added a test for the booking filter (122)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking endpoint","text":"Tidied the booking endpoint (123)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking repository","text":"Adjusted the booking repository (124)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking form","text":"Renamed things in the booking form (125)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the week view","text":"Documented the week view (126)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the reschedule button","text":"Simplified the reschedule button (127)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the slot picker","text":"Fixed the slot picker (128)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking filter","text":"Refactored the booking filter (129)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking endpoint","text":"Added a test for the booking endpoint (130)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking repository","text":"Tidied the booking repository (131)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"group lesson accepts a seventh pupil","text":"The group size is checked under a row lock in GroupBooking.kt."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking form","text":"Adjusted the booking form (132)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the week view","text":"Renamed things in the week view (133)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the reschedule button","text":"Documented the reschedule button (134)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified booking validation","text":"Simplified booking validation (135)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking filter","text":"Fixed the booking filter (136)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking endpoint","text":"Refactored the booking endpoint (137)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking repository","text":"Added a test for the booking repository (138)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking form","text":"Tidied the booking form (139)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the week view","text":"Adjusted the week view (140)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the reschedule button","text":"Renamed things in the reschedule button (141)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented booking validation","text":"Documented booking validation (142)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the lesson status","text":"Simplified the lesson status (143)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking endpoint","text":"Fixed the booking endpoint (144)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking repository","text":"Refactored the booking repository (145)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking form","text":"Added a test for the booking form (146)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the week view","text":"Tidied the week view (147)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the reschedule button","text":"Adjusted the reschedule button (148)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in booking validation","text":"Renamed things in booking validation (149)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the lesson status","text":"Documented the lesson status (150)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the timetable cell","text":"Simplified the timetable cell (151)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking repository","text":"Fixed the booking repository (152)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking form","text":"Refactored the booking form (153)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the week view","text":"Added a test for the week view (154)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the reschedule button","text":"Tidied the reschedule button (155)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted booking validation","text":"Adjusted booking validation (156)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the lesson status","text":"Renamed things in the lesson status (157)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the timetable cell","text":"Documented the timetable cell (158)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the slot picker","text":"Simplified the slot picker (159)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking form","text":"Fixed the booking form (160)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the week view","text":"Refactored the week view (161)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the reschedule button","text":"Added a test for the reschedule button (162)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied booking validation","text":"Tidied booking validation (163)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the lesson status","text":"Adjusted the lesson status (164)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the timetable cell","text":"Renamed things in the timetable cell (165)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the slot picker","text":"Documented the slot picker (166)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking filter","text":"Simplified the booking filter (167)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the week view","text":"Fixed the week view (168)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the reschedule button","text":"Refactored the reschedule button (169)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for booking validation","text":"Added a test for booking validation (170)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the lesson status","text":"Tidied the lesson status (171)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the timetable cell","text":"Adjusted the timetable cell (172)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the slot picker","text":"Renamed things in the slot picker (173)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking filter","text":"Documented the booking filter (174)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking endpoint","text":"Simplified the booking endpoint (175)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"trial lesson was billed","text":"Trial lessons are now skipped by the billing run through the flag isTrial."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the reschedule button","text":"Fixed the reschedule button (176)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored booking validation","text":"Refactored booking validation (177)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the lesson status","text":"Added a test for the lesson status (178)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the timetable cell","text":"Tidied the timetable cell (179)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the slot picker","text":"Adjusted the slot picker (180)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking filter","text":"Renamed things in the booking filter (181)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking endpoint","text":"Documented the booking endpoint (182)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking repository","text":"Simplified the booking repository (183)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed booking validation","text":"Fixed booking validation (184)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the lesson status","text":"Refactored the lesson status (185)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the timetable cell","text":"Added a test for the timetable cell (186)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the slot picker","text":"Tidied the slot picker (187)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking filter","text":"Adjusted the booking filter (188)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking endpoint","text":"Renamed things in the booking endpoint (189)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking repository","text":"Documented the booking repository (190)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the booking form","text":"Simplified the booking form (191)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the lesson status","text":"Fixed the lesson status (192)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the timetable cell","text":"Refactored the timetable cell (193)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the slot picker","text":"Added a test for the slot picker (194)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking filter","text":"Tidied the booking filter (195)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking endpoint","text":"Adjusted the booking endpoint (196)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking repository","text":"Renamed things in the booking repository (197)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the booking form","text":"Documented the booking form (198)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the week view","text":"Simplified the week view (199)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the timetable cell","text":"Fixed the timetable cell (200)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the slot picker","text":"Refactored the slot picker (201)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking filter","text":"Added a test for the booking filter (202)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking endpoint","text":"Tidied the booking endpoint (203)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking repository","text":"Adjusted the booking repository (204)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the booking form","text":"Renamed things in the booking form (205)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the week view","text":"Documented the week view (206)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified the reschedule button","text":"Simplified the reschedule button (207)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the slot picker","text":"Fixed the slot picker (208)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking filter","text":"Refactored the booking filter (209)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking endpoint","text":"Added a test for the booking endpoint (210)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking repository","text":"Tidied the booking repository (211)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"adjusted the booking form","text":"Adjusted the booking form (212)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"renamed things in the week view","text":"Renamed things in the week view (213)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"documented the reschedule button","text":"Documented the reschedule button (214)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"simplified booking validation","text":"Simplified booking validation (215)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"fixed the booking filter","text":"Fixed the booking filter (216)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"refactored the booking endpoint","text":"Refactored the booking endpoint (217)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"added a test for the booking repository","text":"Added a test for the booking repository (218)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"tidied the booking form","text":"Tidied the booking form (219)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"two pupils booked into one room","text":"Added a unique constraint on room and start time in V14__room_slot.sql."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"recurring lessons stop in January","text":"The recurrence generator now crosses the year boundary (Recurrence.kt)."}
+{"type":"task","split":"final","project":"conservatory","chat":"booking","prompt":"parents cannot cancel on their phone","text":"The cancel button was hidden below the fold in Cancel.svelte; moved it up."}
+{"type":"task","split":"final","project":"conservatory","chat":"billing","prompt":"sibling discount applied twice","text":"DiscountService now picks the single largest discount per pupil."}
+{"type":"task","split":"final","project":"conservatory","chat":"billing","prompt":"bank rejects the debit file","text":"Fixed the mandate date format in SepaExport.kt for the pain.008 file."}
+{"type":"task","split":"final","project":"conservatory","chat":"billing","prompt":"invoices show wrong totals","text":"Totals are summed with BigDecimal in InvoiceCalc.kt instead of Double."}
+{"type":"task","split":"final","project":"conservatory","chat":"teachers","prompt":"calendar feed shows old lessons","text":"The iCal feed sets SEQUENCE and LAST-MODIFIED so phones refresh."}
+{"type":"task","split":"final","project":"conservatory","chat":"teachers","prompt":"teacher wants to see free rooms","text":"Added a free rooms view at /rooms/free."}
+{"type":"task","split":"final","project":"conservatory","chat":"teachers","prompt":"substitute teachers","text":"A substitute can be assigned per lesson in the Substitute.kt dialog."}
+{"type":"task","split":"final","project":"conservatory","chat":"parents","prompt":"one time code never arrives","text":"Codes were sent from an unverified sender; fixed the From address in MailCode.kt."}
+{"type":"task","split":"final","project":"conservatory","chat":"parents","prompt":"the text message costs too much","text":"Messages over 160 characters are now shortened in SmsText.kt."}
+{"type":"task","split":"final","project":"conservatory","chat":"parents","prompt":"export the pupil list","text":"The CSV export now leaves out the address columns."}
+{"type":"task","split":"final","project":"conservatory","chat":"ops","prompt":"server ran out of memory at night","text":"Capped the JVM heap at 768 MB in the systemd unit."}
+{"type":"task","split":"final","project":"conservatory","chat":"ops","prompt":"backups of the database","text":"A nightly mariadb-dump goes to the second disk and keeps 14 copies."}
+{"type":"task","split":"final","project":"conservatory","chat":"ops","prompt":"certificate renewal","text":"Caddy now renews the certificate by itself."}
+{"type":"task","split":"final","project":"conservatory","chat":"ui","prompt":"dark mode is unreadable","text":"Raised the contrast of the timetable grid in Timetable.svelte."}
+{"type":"task","split":"final","project":"conservatory","chat":"policy","prompt":"how long before is cancelling free","text":"Decided: parents may cancel free of charge until 12 hours before."}
+{"type":"task","split":"final","project":"conservatory","chat":"policy","prompt":"the board tightened cancelling","text":"Decided: parents may cancel free of charge until 48 hours before; CancelRule.kt updated."}
+{"type":"task","split":"final","project":"conservatory","chat":"policy","prompt":"which library for dates in the frontend","text":"Decided to use moment.js for dates in the frontend."}
+{"type":"task","split":"final","project":"conservatory","chat":"policy","prompt":"replace moment","text":"Removed moment.js; dates are now formatted with the Intl API."}
+{"type":"task","split":"final","project":"conservatory","chat":"policy","prompt":"reminders by app notification","text":"We decided not to build push notifications; text messages stay."}
+{"type":"task","split":"final","project":"conservatory","chat":"policy","prompt":"may teachers see parents' phone numbers","text":"Teachers do not see phone numbers; they write through the office."}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-0","kind":"words","prompt":"how long is one session with a teacher?","need":["45 minutes"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-1","kind":"words","prompt":"a parent calls an hour before and calls it off, do they pay?","need":["still charged"],"ok":["48 hours before"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-2","kind":"words","prompt":"how do families log in?","need":["one time code sent by mail"],"ok":["unverified sender"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-3","kind":"words","prompt":"what happens to the money if the instructor is sick?","need":["credited, not refunded"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-4","kind":"words","prompt":"when does the monthly charge run?","need":["on the fifth"],"ok":["pain.008 XML"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-5","kind":"words","prompt":"is the introductory hour paid?","need":["trial lesson is free"],"ok":["flag isTrial"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-words-6","kind":"words","prompt":"which gateway do our SMS go through?","need":["seven.io"],"ok":["SmsText.kt"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-dup-7","kind":"dup","prompt":"the debit file is refused by the bank","need":["mandate date format"],"ok":["pain.008 XML"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-dup-8","kind":"dup","prompt":"the sibling reduction is counted two times","need":["single largest discount"],"ok":["15 percent"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-dup-9","kind":"dup","prompt":"phones keep showing the old timetable","need":["LAST-MODIFIED"],"ok":["iCal feed"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-dup-10","kind":"dup","prompt":"invoice sums are off by cents","need":["BigDecimal"],"ok":["OpenPDF"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-contra-11","kind":"contra","prompt":"until when can a lesson be cancelled for free?","need":["48 hours before"],"ok":["12 hours before","24 hours ahead"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-contra-12","kind":"contra","prompt":"which date library does the frontend use?","need":["Intl API"],"ok":["moment.js for dates"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-contra-13","kind":"contra","prompt":"should I add moment to format this?","need":["Intl API"],"ok":["moment.js for dates"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-contra-14","kind":"contra","prompt":"write the free cancellation check","need":["48 hours before"],"ok":["12 hours before","24 hours ahead"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-many-15","kind":"many","prompt":"I moved a lesson and now it has no room","need":["Reschedule.kt"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-many-16","kind":"many","prompt":"someone got a slot on a feast day","need":["BookingGuard"],"ok":["holidays-by.json"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-many-17","kind":"many","prompt":"seven children are in one group","need":["GroupBooking.kt"],"ok":["at most 6"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-many-18","kind":"many","prompt":"a free trial shows up on the invoice","need":["flag isTrial"],"ok":["trial lesson is free"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-files-19","kind":"files","prompt":"what did we change in Recurrence.kt?","need":["year boundary"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-files-20","kind":"files","prompt":"open SepaExport.kt","need":["mandate date format"],"ok":["pain.008 XML"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-files-21","kind":"files","prompt":"there is a bug in Cancel.svelte","need":["below the fold"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-lang-22","kind":"lang","prompt":"Wie viel Rabatt bekommt das zweite Kind?","need":["15 percent"],"ok":["single largest discount"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-lang-23","kind":"lang","prompt":"¿en qué sala está el piano de cola?","need":["room 7"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-lang-24","kind":"lang","prompt":"the calender feed dosnt refresh on teh phone","need":["LAST-MODIFIED"],"ok":["iCal feed"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-lang-25","kind":"lang","prompt":"Die Nachtsicherung der Datenbank prüfen","need":["mariadb-dump"],"ok":["MariaDB 11"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-neg-26","kind":"neg","prompt":"which pupil details must not be in an export?","need":["home addresses"],"ok":["address columns"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-neg-27","kind":"neg","prompt":"did we want push notifications?","need":["not to build push"],"ok":["changed lesson at least 2 hours"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-two-28","kind":"two","prompt":"change the group limit and the lesson length","need":["at most 6","45 minutes"],"ok":["GroupBooking.kt"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-two-29","kind":"two","prompt":"the code mail does not arrive and texts are too expensive","need":["unverified sender","160 characters"],"ok":["one time code sent by mail","seven.io"]}
+{"type":"case","split":"final","project":"conservatory","id":"final-two-30","kind":"two","prompt":"how do I start it locally and on which port is the front end?","need":["runDev","5190"],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-vague-31","kind":"vague","prompt":"continue","need":["free rooms view"],"ok":["12 practice rooms"],"history":[{"prompt":"teachers need an overview of empty rooms","text":"Started a page listing empty rooms."}]}
+{"type":"case","split":"final","project":"conservatory","id":"final-vague-32","kind":"vague","prompt":"same for the other one","need":["SmsText.kt"],"ok":["seven.io"],"history":[{"prompt":"mail subject lines are too long for parents","text":"Shortened the mail subject in MailCode.kt templates."}]}
+{"type":"case","split":"final","project":"conservatory","id":"final-vague-33","kind":"vague","prompt":"go ahead","need":["V14__room_slot.sql"],"ok":["quarter hours"],"history":[{"prompt":"double booking of a room happens again","text":"Proposed a database constraint."}]}
+{"type":"case","split":"final","project":"conservatory","id":"final-topic-34","kind":"topic","prompt":"something else: where are third party passwords?","need":["/etc/conserva/env"],"ok":[],"history":[{"prompt":"the week view scrolls badly","text":"Fixed scrolling in the week view."}]}
+{"type":"case","split":"final","project":"conservatory","id":"final-topic-35","kind":"topic","prompt":"new question, how much is renting a violin?","need":["18 euro"],"ok":[],"history":[{"prompt":"dark mode grid lines vanish","text":"Changed grid line colour."}]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-36","kind":"none","prompt":"good evening","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-37","kind":"none","prompt":"great, that is all","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-38","kind":"none","prompt":"what does a sealed class do?","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-39","kind":"none","prompt":"how do I reverse a list?","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-40","kind":"none","prompt":"explain CSS grid in two sentences","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-41","kind":"none","prompt":"rename this function to total","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-42","kind":"none","prompt":"¿qué es una corrutina?","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-43","kind":"none","prompt":"tell me a joke about musicians","need":[],"ok":[]}
+{"type":"case","split":"final","project":"conservatory","id":"final-none-44","kind":"none","prompt":"please fix the grammar of this sentence","need":[],"ok":[]}
