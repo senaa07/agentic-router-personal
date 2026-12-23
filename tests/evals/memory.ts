@@ -1,6 +1,6 @@
 // Runs a local model over tests/datasets/memory.jsonl through the app's own extract() and applyOps(): what is scored
 // is what ends up in the memory, after the app's checks.
-// bun tests/evals/memory.ts [--split tune|test|all] [--model name]... [--only id,id] [--errors]
+// bun tests/evals/memory.ts [--split tune|test|all|final] [--model name]... [--only id,id] [--errors]
 // One request at a time. Nothing is matched by exact text: each case names words that must be there.
 import { join } from "node:path";
 import { db, mongoose, onTestDatabase, realOllama } from "../app";
@@ -44,7 +44,7 @@ const cases = (await Bun.file(join(import.meta.dir, "../datasets/memory.jsonl"))
     .split("\n")
     .filter(Boolean)
     .map((l) => JSON.parse(l) as Case)
-    .filter((c) => (only ? only.includes(c.id) : split === "all" || c.split === split));
+    .filter((c) => (only ? only.includes(c.id) : split === "all" ? c.split !== "final" : c.split === split));
 
 // A long reply: filler between its start and its end
 const filler = "I checked the next file and it looked as expected, so I went on with the following one. ";
