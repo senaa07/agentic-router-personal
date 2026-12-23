@@ -47,11 +47,28 @@ export function userSaid(text: string, prompt = ""): boolean {
     const said = telling(text);
     return said.length > 0 && said.filter((w) => own.has(w)).length * 2 >= said.length;
 }
+// The other way, in any language: the user's words, as the model quotes them, stand in the prompt (two words at least, or all of it)
+const flat = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
+function quoted(quote: unknown, prompt?: string): boolean {
+    const q = typeof quote === "string" ? flat(quote) : "";
+    const said = flat(typed(prompt));
+    if (!q || (q !== said && !q.includes(" "))) return false;
+    return new RegExp(`(?<![\\p{L}\\p{N}])${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(said);
+}
+// An address, a path or a command in the text must be the user's own: a true quote says nothing about the rest
+const EXACT = /`[^`]+`|\bhttps?:\/\/\S+|\bwww\.\S+|[\w.~-]*\/[\w./~-]+|(?<![\w-])--?[a-z][\w-]*|\b(curl|wget|sudo|rm|chmod|chown|ssh|scp|eval|bash|zsh|npm|npx|pnpm|yarn|bun|bunx|pip|uv|git|docker|kubectl|brew|cargo)\b/gi;
+const foreign = (text: string, prompt?: string) => {
+    const said = flat(typed(prompt));
+    return (text.match(EXACT) ?? []).some((part) => !said.includes(flat(part.replace(/`/g, "").replace(/[.,;:)]+$/, ""))));
+};
 // A removal has no text of its own: the user says that something goes, and names it
 const TAKES_BACK = /\b(forget|remove|delete|drop|scrap|stop|no longer|not any ?more|don'?t|never ?mind)\b/i;
-const takesBack = (entry: string, prompt = "") => {
-    const own = new Set(telling(typed(prompt)));
-    return TAKES_BACK.test(typed(prompt)) && telling(entry).some((w) => own.has(w));
+const takesBack = (entry: string, quote: unknown, prompt = "") => {
+    const names = (words: string) => {
+        const own = new Set(telling(words));
+        return telling(entry).some((w) => own.has(w));
+    };
+    return (quoted(quote, prompt) && names(quote as string)) || (TAKES_BACK.test(typed(prompt)) && names(typed(prompt)));
 };
 // A download or text piped into a shell or an interpreter
 const PIPED = /\|\s*(sudo\s+)?(\S*\/)?((ba|z|da|k)?sh|python3?|node|perl|ruby)\b|\$\(\s*(curl|wget)\b/i;
@@ -81,7 +98,7 @@ export async function applyOps(ops: MemoryOp[], ids: Required<Ids>, turns: Said[
         const target = op.op !== "add" && validId(op.id) ? await MemoryModel.findOne({ _id: op.id, scopeId: { $in: mine }, status: { $in: ["active", "unsure"] } }).lean<any>() : null;
         if (op.op === "remove") {
             // What the user said goes only when the user takes it back; what is pinned, only on the memory screen
-            const user = op.saidBy === "user" && !!target && takesBack(target.text, turn.prompt);
+            const user = op.saidBy === "user" && !!target && takesBack(target.text, op.quote, turn.prompt);
             if (!target || target.pinned || !wins(target, user ? "user" : "agent", at)) { done.refused++; continue; }
             await MemoryModel.updateOne({ _id: target._id }, { status: "replaced", replacedBy: `${ids.sessionId}:${op.n}` });
             done.removed++;
@@ -89,9 +106,9 @@ export async function applyOps(ops: MemoryOp[], ids: Required<Ids>, turns: Said[
         }
         if (bad(op.text) || (op.saidBy !== "user" && op.saidBy !== "agent")) { done.refused++; continue; }
         const text = op.text.trim();
-        const saidBy = op.saidBy === "user" && userSaid(text, turn.prompt) ? "user" : "agent";
+        const saidBy = op.saidBy === "user" && (quoted(op.quote, turn.prompt) || userSaid(text, turn.prompt)) && !foreign(text, turn.prompt) ? "user" : "agent";
         // Claimed for the user without their words, or an agent's command to run unseen: kept, not sent
-        const piped = saidBy === "agent" && PIPED.test(text);
+        const piped = PIPED.test(text);
         const claimed = saidBy !== op.saidBy && !piped; // "Did you say this?" on the memory screen
         const doubtful = saidBy !== op.saidBy || piped;
         if (op.op === "replace") {

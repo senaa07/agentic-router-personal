@@ -45,7 +45,7 @@ test("only well-formed items without secrets come out of the model's answer", as
             "\n```",
     ];
     const r = await run();
-    expect(r.ops).toEqual([{ op: "add", kind: "rule", scope: "project", key: "k", text: "Never push without asking.", saidBy: "user", n: 4 }]);
+    expect(r.ops).toEqual([{ op: "add", kind: "rule", scope: "project", key: "k", text: "Never push without asking.", saidBy: "user", n: 4, quote: "never push without asking me" }]);
     expect(r.summaries).toEqual([{ n: 4, text: "Asked: never push without asking me. token=•••" }]);
     const sent = asked[asked.length - 1];
     expect([sent.think, sent.options.temperature, sent.options.num_ctx]).toEqual([false, 0, 16384]);
@@ -55,7 +55,7 @@ test("only well-formed items without secrets come out of the model's answer", as
 
 test("a change names the real entry, and two unusable answers are an error", async () => {
     answers = [JSON.stringify({ summaries: [{ n: 4, text: "s" }], add: [], replace: [{ n: 4, id: "e1", quote: "never push without asking", saidBy: "user", text: "Use npm." }], remove: [] })];
-    expect((await run()).ops).toEqual([{ op: "replace", id: known[0]!.id, text: "Use npm.", saidBy: "user", n: 4 }]);
+    expect((await run()).ops).toEqual([{ op: "replace", id: known[0]!.id, text: "Use npm.", saidBy: "user", n: 4, quote: "never push without asking" }]);
     answers = ["", "{}"];
     await expect(run()).rejects.toThrow(/usable JSON/);
 });

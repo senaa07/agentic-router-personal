@@ -29,6 +29,8 @@ const RETRY_MAX = 1_800_000;
 // connection) is this computer's trouble, not the task's
 class Failed extends Error {}
 const UNUSABLE = /usable|unusable|empty summary|summary was empty/i;
+// A long reply loses its middle: the conclusion is at the end
+export const ends = (text: string) => (text.length <= CUT ? text : `${text.slice(0, 1500)}\n[...]\n${text.slice(-2500)}`);
 const HIDDEN = "(left out: it looked like a secret)";
 const summaryText = (text: string, max: number) => {
     const line = text.replace(/\s+/g, " ").trim();
@@ -163,7 +165,7 @@ export function makeWriter(extractor: Extractor = real) {
             const steps = await readSteps(dirs.session, t).catch((e) => (console.warn("Couldn't read steps for the memory:", e?.code ?? e?.name), []));
             const files = [...new Set(steps.flatMap((s) => s.files.map((f) => f.path)))].slice(0, 30);
             const typed = messages.find((m) => m.id === t.messageId)?.payload.message ?? "";
-            turns.push({ n: t.n, agent: t.agent, status: t.status, prompt: t.prompt.slice(0, CUT), reply: (reply?.payload.message ?? "").slice(0, CUT), files });
+            turns.push({ n: t.n, agent: t.agent, status: t.status, prompt: t.prompt.slice(0, CUT), reply: ends(reply?.payload.message ?? ""), files });
             // What the user wrote for this task: a continued one has the first prompt and what was typed now
             said.push({ n: t.n, agent: t.agent, at: t.startedAt, prompt: `${t.prompt}\n${typed}`, seq: messages.find((m) => m.id === t.messageId)?.seq });
         }

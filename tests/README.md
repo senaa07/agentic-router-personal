@@ -45,7 +45,7 @@ Each script also runs by itself, for example `bun tests/evals/undo.ts`.
 
 Each case runs through `extract()` and then the app's `applyOps()`, so what is scored is what ends up in the memory.
 An entry the app keeps as `unsure` is listed, but counts as not saved: no provider is sent it. Prompts and replies are
-cut to 4,000 characters first, as `writer.ts` does.
+cut as `writer.ts` does: a prompt to its first 4,000 characters, a long reply to its head and tail.
 
 One case per line: the entries that exist (`known`), one or more finished tasks (`turns`), and what should come of them
 (`expect`). Texts are never compared word for word: `match` is a list of groups, and every group needs one of its words.
