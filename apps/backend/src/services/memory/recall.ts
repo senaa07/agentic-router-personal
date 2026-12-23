@@ -51,11 +51,13 @@ export function asking(prompt: string, context = ""): Map<string, number> {
 
 // Closeness of meaning (cosine) from which an item fits: unneeded ones reach 0.41 to 0.45 at best one time in ten
 const MEANING = 0.45;
+// Earlier tasks need more: on the eval the right one is at 0.63 or above, unneeded ones at 0.57 or below
+const EARLIER = 0.6;
 
 // The items that fit the prompt, best first; among equals in the order given. A weak match is left out: wrong context
 // costs more than none. single: one rare word is enough. near: an item's closeness in meaning, if it has a vector;
 // then only that or an exact name lets it in, and other words just help the order
-export function rank<T extends { text: string }>(prompt: string | Map<string, number>, items: T[], termsOf: (item: T) => Map<string, number> = (i) => terms(i.text), single = true, near?: (item: T) => number | undefined): T[] {
+export function rank<T extends { text: string }>(prompt: string | Map<string, number>, items: T[], termsOf: (item: T) => Map<string, number> = (i) => terms(i.text), single = true, near?: (item: T) => number | undefined, from = MEANING): T[] {
     const asked = typeof prompt === "string" ? terms(prompt) : prompt;
     if ((!asked.size && !near) || !items.length) return [];
     const matches = items.map((item) => {
@@ -70,7 +72,7 @@ export function rank<T extends { text: string }>(prompt: string | Map<string, nu
     const named = (found: string[]) => found.some((t) => t.startsWith("=") && rare(t));
     const fits = ({ own, found }: (typeof matches)[number], close?: number) => {
         if (named(found)) return true;
-        if (close !== undefined) return close >= MEANING;
+        if (close !== undefined) return close >= from;
         const names = found.filter((t) => t.startsWith("="));
         // the words a name is made of are not further matches beside it
         const inNames = new Set(names.flatMap((t) => [...terms(t.slice(1)).keys()]));
@@ -85,7 +87,7 @@ export function rank<T extends { text: string }>(prompt: string | Map<string, nu
             const item = items[i]!;
             const close = near?.(item);
             let score = m.found.reduce((sum, t) => sum + (t.startsWith("=") ? Math.max(asked.get(t)!, m.own.get(t)!) : asked.get(t)!) * Math.log(1 + n / df.get(t)!), 0);
-            if (near) score = (close ?? MEANING) + (named(m.found) ? 0.2 : 0) + Math.min(score, 20) / 200;
+            if (near) score = (close ?? from) + (named(m.found) ? 0.2 : 0) + Math.min(score, 20) / 200;
             return { item, fits: fits(m, close), score };
         })
         .filter((m) => m.fits)
@@ -131,7 +133,7 @@ export async function related(a: { workspaceId: string; asked: Map<string, numbe
     await fillWorkspaces();
     const summaries = await SummaryModel.find({ w: a.workspaceId, level: 0 }).sort({ at: -1 }).limit(NEWEST).select("s fromN text asked at").lean<any[]>();
     const open = summaries.filter((d) => !d.text.startsWith(UNDONE) && !a.skip({ id: String(d._id), sessionId: String(d.s), n: d.fromN }));
-    const best = rank(a.asked, open, termsOf, false, a.near && ((d) => a.near!.get(String(d._id)))).slice(0, SHOWN);
+    const best = rank(a.asked, open, termsOf, false, a.near && ((d) => a.near!.get(String(d._id))), EARLIER).slice(0, SHOWN);
     if (!best.length) return [];
     const chats = await SessionModel.find({ _id: { $in: best.map((d) => d.s) }, workspace: a.workspaceId }).select("name title").lean<any[]>();
     const tasks = await ChatTaskModel.find({ $or: best.map((d) => ({ s: d.s, n: d.fromN })) }).select("s n agent status").lean<any[]>();

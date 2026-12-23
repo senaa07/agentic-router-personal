@@ -55,9 +55,8 @@ async function load(w: string) {
 
 // ref -> how close its vector is to the prompt's (cosine). Undefined: the prompt couldn't be embedded, words decide
 export async function nearness(prompt: string, ws: string[]): Promise<Map<string, number> | undefined> {
-    if (!(await meaningModel())) return;
     // Not aborted when the wait is over: the model finishes loading and is warm for the next message
-    const request = embed([QUERY + prompt]).catch((e) => void console.warn(`Couldn't embed the prompt: ${errorKind(e)}`));
+    const request = meaningModel().then((model) => (model ? embed([QUERY + prompt]) : undefined)).catch((e) => void console.warn(`Couldn't embed the prompt: ${errorKind(e)}`));
     const asked = (await Promise.race([request, Bun.sleep(WAIT_MS)]))?.[0];
     if (!asked) return;
     const near = new Map<string, number>();
