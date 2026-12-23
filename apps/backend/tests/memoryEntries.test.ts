@@ -25,7 +25,7 @@ afterAll(async () => {
 });
 
 const newSession = async () => String((await SessionModel.create({ workspace: workspaceId, agent: "claude" }))._id);
-const turns = (...at: string[]) => at.map((d, i) => ({ n: i + 1, agent: "claude", at: d }));
+const turns = (...at: string[]) => at.map((d, i) => ({ n: i + 1, agent: "claude", at: d, prompt: "use spaces and deploy on fridays, forget the old way" }));
 const add = (n: number, saidBy: "user" | "agent", text: string, more: object = {}): MemoryOp => ({ op: "add", kind: "fact", scope: "project", key: "indent", text, saidBy, n, ...more });
 const active = async () => (await MemoryModel.find({ status: "active" }).lean<any[]>()).map((d) => d.text);
 
@@ -112,10 +112,10 @@ test("undoing a task marks its summary and sets agent entries aside; redo brings
     const sessionId = await chat(2);
     await saveEntry({ kind: "fact", scope: "session", sessionId, text: "before", pinned: false });
     await applyOps([add(1, "agent", "first way")], { sessionId, workspaceId }, turns("2026-01-01T00:00:00Z"));
-    await makeWriter(standIn({ extract: async () => ({ ops: [add(2, "agent", "second way"), add(2, "user", "user's own", { key: "own" })], summaries: [{ n: 1, text: "did 1" }, { n: 2, text: "did 2" }], model: "s", ms: 1 }) }).extractor).update(sessionId);
+    await makeWriter(standIn({ extract: async () => ({ ops: [add(2, "agent", "second way"), add(2, "user", "prompt mine", { key: "own" })], summaries: [{ n: 1, text: "did 1" }, { n: 2, text: "did 2" }], model: "s", ms: 1 }) }).extractor).update(sessionId);
     const state = async () => Object.fromEntries((await listEntries({ sessionId, workspaceId })).map((e) => [e.text, e.status]));
     await onTasksUndone(sessionId, [2]);
-    expect(await state()).toMatchObject({ "second way": "undone", "first way": "active", "user's own": "active", before: "active" });
+    expect(await state()).toMatchObject({ "second way": "undone", "first way": "active", "prompt mine": "active", before: "active" });
     expect((await SummaryModel.findOne({ s: sessionId, fromN: 2 }))!.text).toBe("(undone) did 2");
     await onTasksRestored(sessionId, [2]);
     expect(await state()).toMatchObject({ "second way": "active", "first way": "replaced" });

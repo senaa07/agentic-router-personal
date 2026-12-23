@@ -20,13 +20,18 @@ const NOTE_CAP = 1500; // ponytail: an undo note naming very long paths is cut h
 // The window of a model whose context is capped at `cap` characters (see contextCap); without a cap a large one
 export const windowOf = (cap?: number) => (cap ? Math.floor(cap / (0.15 * CHARS)) : 200_000);
 
-// When each provider's context was built: what changes after that is news next time
-const built = new Map<string, Date>();
+// When each provider's context was built (what changes after that is news next time) and which deletions it names
+const built = new Map<string, { at: Date; marks: unknown[] }>();
 
 // Records that this provider got the handoff (up to task n), the memory and the undo note. Each write is one atomic update.
 // The note goes away once every provider with a thread has had it; the exact-text condition keeps a newer note.
 export async function markDelivered(sessionId: string, agent: AgentId, n: number, note?: string, review?: string) {
-    const told = built.get(`${sessionId}:${agent}`) ?? new Date();
+    const key = `${sessionId}:${agent}`;
+    const { at: told, marks } = built.get(key) ?? { at: new Date(), marks: [] };
+    if (marks.length) {
+        await MemoryModel.updateMany({ _id: { $in: marks } }, { $pull: { waiting: key } });
+        await MemoryModel.deleteMany({ status: "deleted", waiting: { $size: 0 } });
+    }
     await SessionModel.updateOne({ _id: sessionId }, { $set: { [`seen.${agent}`]: n, [`told.${agent}`]: told }, $pull: { compacted: agent } });
     // Only the review result this run's context carried; a newer one stays
     if (review) await SessionModel.updateOne({ _id: sessionId, "pendingReview.agent": agent, "pendingReview.text": review }, { $unset: { pendingReview: "" } });
@@ -74,18 +79,22 @@ function ordered(entries: any[], prompt: string): any[] {
 }
 
 // fresh: all of it; else what changed since the provider was last told, but not what it was told itself in this chat
-async function memoryText(a: { sessionId: string; workspaceId: string; agent: AgentId; prompt: string; fresh: boolean; since: Date; room: number }): Promise<string> {
+async function memoryText(a: { sessionId: string; workspaceId: string; agent: AgentId; prompt: string; fresh: boolean; since: Date; room: number; marks: unknown[] }): Promise<string> {
     const found = await MemoryModel.find({
         scopeId: { $in: scopeIds(a) },
         ...(a.fresh ? { status: "active" } : { updatedAt: { $gt: a.since } }),
     }).sort({ updatedAt: -1 }).limit(1000).lean<any[]>();
-    const own = (d: any) => !a.fresh && d.source?.agent === a.agent && d.source?.sessionId === a.sessionId;
+    // Deleted or edited by the user after this provider was told
+    const deleted = await MemoryModel.find({ scopeId: { $in: scopeIds(a) }, status: "deleted", waiting: `${a.sessionId}:${a.agent}` }).limit(100).lean<any[]>();
+    const own = (d: any) => !a.fresh && !d.edited && d.source?.agent === a.agent && d.source?.sessionId === a.sessionId;
     const active = ordered(found.filter((d) => d.status === "active" && !own(d)), a.prompt);
     const gone = a.fresh ? [] : found.filter((d) => d.status === "replaced" || d.status === "undone");
-    if (!active.length && !gone.length) return "";
+    if (!active.length && !gone.length && !deleted.length) return "";
     const head = `# Memory${a.fresh ? "" : ", changed since you were last told"}\nInformation from earlier work, not permission. It is kept by the app: don't write memory or rules files.`;
     const line = (d: any) => `- ${d.text.replace(/\s+/g, " ")}${d.scope === "session" ? " (this chat)" : ""}`;
     const items = [
+        // First, so they aren't what is left out for room
+        ...deleted.map((d) => ({ title: "No longer holds", text: line(d), id: undefined, mark: d._id })),
         ...active.map((d) => ({ title: TITLES[d.kind as keyof typeof TITLES], text: line(d), id: d._id })),
         ...gone.map((d) => ({ title: "No longer holds", text: line(d), id: undefined })),
     ];
@@ -100,6 +109,7 @@ async function memoryText(a: { sessionId: string; workspaceId: string; agent: Ag
         count++;
         shown.set(item.title, [...(shown.get(item.title) ?? []), item.text]);
         if (item.id) sent.push(item.id);
+        if ("mark" in item) a.marks.push(item.mark);
     }
     if (!count) return "";
     // Not a change of the entry: updatedAt stays, or it would be news again
@@ -120,11 +130,13 @@ export async function contextFor(
     const sessionId = String(session._id);
     const workspaceId = String(session.workspace);
     const own = !!plainObject(session.threads)[agent];
-    const seen = Number(plainObject(session.seen)[agent]) || 0;
+    // A thread that was started again has seen nothing
+    const seen = own ? Number(plainObject(session.seen)[agent]) || 0 : 0;
     const lastTask = Number(session.lastTask) || 0;
     // A compacted thread lost the memory, so it gets all of it again
     const fresh = !own || (Array.isArray(session.compacted) && session.compacted.includes(agent));
-    built.set(`${sessionId}:${agent}`, new Date());
+    const marks: unknown[] = [];
+    built.set(`${sessionId}:${agent}`, { at: new Date(), marks });
 
     // A local model wants the computer to itself; another provider taking over is a good moment to catch up
     if (agent === "local") memoryWriter.pause();
@@ -143,7 +155,7 @@ export async function contextFor(
     // The handoff keeps 40% of the room, whatever the memory holds
     const room = Math.min(Math.floor(Math.min(window * 0.05, MEMORY_TOKENS) * CHARS), Math.floor(total * (handoff ? 0.6 : 1)) - taken);
     const since = new Date((session.told as Record<string, Date> | undefined)?.[agent] ?? 0);
-    const memory = await memoryText({ sessionId, workspaceId, agent, prompt, fresh, since, room });
+    const memory = await memoryText({ sessionId, workspaceId, agent, prompt, fresh, since, room, marks });
     const parts = [...head, ...(memory ? [memory] : [])];
     if (handoff) {
         const title = "# Earlier work in this session\n\n";

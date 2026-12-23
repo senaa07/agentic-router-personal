@@ -80,9 +80,22 @@ export async function handoffFor(a: { sessionId: string; dirs: Dirs; agent: Agen
     const plan = await planFile(dirs.session, (unseen as Task[]).concat(a.chain ?? []));
     const where = [plan && `Plan: ${plan}`, await conversationFiles(dirs.session), `Checkpoints of each task: ${dirs.session}`].filter(Boolean).join("\n");
 
+    // A summary may hold tasks undone since it was made, also ones long before those read here
+    const shownRanges = [...top, ...middle];
+    const gone = shownRanges.length ? (await tasksOf(sessionId, { status: "undone", from: Math.min(...shownRanges.map((d) => d.fromN)) })).map((t) => t.n) : [];
+    const since = (d: any) => {
+        const ns = gone.filter((n) => n >= d.fromN && n <= d.toN);
+        return ns.length ? ` (since undone: task ${ns.slice(0, 20).join(", ")}${ns.length > 20 ? ` and ${ns.length - 20} more` : ""})` : "";
+    };
+
+    // A fork's chat, or one from before tasks were recorded, began with messages that belong to no task
+    const first = !a.own && a.lastTask ? (await messagesOfTasks(sessionId, [1]))[0] : undefined;
+    const earlier = first && (await beforeTasks(sessionId, first.seq));
+
     // Oldest first, so what has to go for room goes from the old end
     const history = [
-        ...[...top, ...middle].map((d) => `- Tasks ${d.fromN}-${d.toN}${undone.some((n) => n >= d.fromN && n <= d.toN) ? " (some since undone)" : ""}: ${d.text}`),
+        ...(earlier ? [`- Before the first task here:\n${earlier(1600)}`] : []),
+        ...shownRanges.map((d) => `- Tasks ${d.fromN}-${d.toN}${since(d)}: ${d.text}`),
         // More tasks than are read one by one, and no summary reaches them
         ...(unseen.length === TASKS && unseen[0]!.n > covered + 1 ? ["(older tasks without a summary are left out; see the conversation files)"] : []),
         ...rest.map((t) => {
@@ -141,12 +154,13 @@ async function conversationFiles(sessionDir: string): Promise<string> {
     return "The whole chat, to look up old detail: " + files.map((f) => join(sessionDir, f) + range(f)).join(", ");
 }
 
-// From before tasks were recorded: all there is to hand over is the last exchange
-async function beforeTasks(sessionId: string): Promise<Handoff | undefined> {
-    const { messages } = await page(sessionId, {}, 4);
-    const last = (role: "user" | "assistant") => messages.findLast((m) => m.role === role)?.payload.message.replace(/\s+/g, " ").trim();
-    const user = last("user");
-    const assistant = last("assistant");
-    if (!user && !assistant) return;
-    return (room) => [user && `The user's last message: "${user.slice(0, 800)}"`, assistant && `The assistant's last message: "${assistant.slice(-800)}"`].filter(Boolean).join("\n").slice(0, room);
+// The last exchanges that belong to no task; `before`: the seq where the tasks begin
+async function beforeTasks(sessionId: string, before?: number): Promise<Handoff | undefined> {
+    const messages = (await page(sessionId, before === undefined ? {} : { before }, 4)).messages.filter((m) => !m.n);
+    if (!messages.length) return;
+    const lines = messages.map((m) => {
+        const text = m.payload.message.replace(/\s+/g, " ").trim();
+        return m.role === "user" ? `User: ${flat(text, 400)}` : `Answer: ${text.length > 400 ? "…" + text.slice(-400) : text}`;
+    });
+    return (room) => lines.join("\n").slice(0, room);
 }
