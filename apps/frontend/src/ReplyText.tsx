@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { httpsUrl } from "./MarketplaceParts";
 
 export function CopyButton({ text, label, className }: { text: () => string; label: string; className?: string }) {
     const [copied, setCopied] = useState(false);
@@ -39,7 +40,20 @@ function Code({ node: _, ...props }: ComponentProps<"pre"> & { node?: unknown })
 }
 
 const plugins = [remarkGfm];
-const components = { pre: Code };
+// An image is never loaded: its address could carry data out of an injected answer. It is a link to click instead
+function Picture({ src, alt }: ComponentProps<"img">) {
+    const url = typeof src === "string" ? httpsUrl(src) : null;
+    const label = `Image: ${alt || "no description"}`;
+    return url ? (
+        <a href={url} title={url} target="_blank" rel="noopener noreferrer">
+            {label}
+        </a>
+    ) : (
+        <span className="text-muted-foreground">{label}</span>
+    );
+}
+
+const components = { pre: Code, img: Picture };
 
 // Drawn again only when its text changes: Markdown is the slow part of a long chat
 export const ReplyText = memo(function ReplyText({ text }: { text: string }) {
