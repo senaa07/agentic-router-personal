@@ -38,7 +38,7 @@ export function useChats(socket: WebSocket | null, open: boolean, activeId: stri
         if (!activeId) return;
         dispatch({ type: "seen", sessionId: activeId });
         // An old page being read stays: "Jump to latest" reads the newest
-        if (open && ready && !loading && (!chat || ((chat.stale || gap) && !chat.hasNewer))) openNewest(activeId);
+        if (open && ready && !loading && (!chat || ((chat.stale || gap) && !chat.hasNewer && !chat.failed))) openNewest(activeId);
     }, [activeId, open, ready, loading, !chat, chat?.stale, gap]);
 
     // The page before the first loaded message, or after the last one

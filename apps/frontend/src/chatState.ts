@@ -24,6 +24,7 @@ export type Chat = {
     hasNewer: boolean; // the newest page isn't loaded: nothing new is glued on
     stale?: boolean; // after a reconnect: read the newest page again
     fetching?: boolean; // an older or newer page was asked for
+    failed?: boolean; // a page was refused: not asked for again by itself
 };
 export type AddMessage = Extract<IncomingMessgageType, { type: "add-message" }>["payload"];
 // ready: the run ended well, send it
@@ -148,8 +149,8 @@ function addPage(state: ChatState, page: Page): ChatState {
     // A page before or after messages that were dropped meanwhile has nowhere to go
     if (!old && (at === "before" || at === "after")) return state;
     let chat: Chat;
-    if (at === "before") chat = bounded({ ...old!, messages: mergeRows(page.messages, old!.messages), tasks: mergeTasks(old!.tasks, page.tasks), hasOlder: page.hasOlder, fetching: false }, "oldest");
-    else if (at === "after") chat = bounded({ ...old!, messages: mergeRows(old!.messages, page.messages), tasks: mergeTasks(old!.tasks, page.tasks), hasNewer: page.hasNewer, fetching: false }, "newest");
+    if (at === "before") chat = bounded({ ...old!, messages: mergeRows(page.messages, old!.messages), tasks: mergeTasks(old!.tasks, page.tasks), hasOlder: page.hasOlder, fetching: false, failed: false }, "oldest");
+    else if (at === "after") chat = bounded({ ...old!, messages: mergeRows(old!.messages, page.messages), tasks: mergeTasks(old!.tasks, page.tasks), hasNewer: page.hasNewer, fetching: false, failed: false }, "newest");
     else chat = { messages: page.messages, tasks: mergeTasks([], page.tasks), hasOlder: page.hasOlder, hasNewer: page.hasNewer };
 
     const loading = newest ? state.loading[id] : undefined;
@@ -196,7 +197,7 @@ function server(state: ChatState, data: OutgoingMessageType): ChatState {
                 ...state,
                 // Newest first, so a just-added project shows at the top
                 projects: [...data.workspaces].reverse(),
-                chats: Object.fromEntries(Object.entries(state.chats).map(([k, c]) => [k, { ...c, stale: true }])),
+                chats: Object.fromEntries(Object.entries(state.chats).map(([k, c]) => [k, { ...c, stale: true, failed: false }])),
                 runs: {},
                 loading: {},
                 sends,
@@ -279,8 +280,9 @@ function server(state: ChatState, data: OutgoingMessageType): ChatState {
             const request = data.requestId ?? "";
             // A page or a list that failed says nothing about the run
             if (request.startsWith("pg")) {
-                const chat = id ? state.chats[id] : undefined;
-                return id ? { ...state, loading: without(state.loading, id), chats: chat ? { ...state.chats, [id]: { ...chat, fetching: false, stale: false } } : state.chats } : state;
+                if (!id) return state;
+                const chat = state.chats[id] ?? { messages: [], tasks: [], hasOlder: false, hasNewer: false };
+                return { ...state, loading: without(state.loading, id), chats: { ...state.chats, [id]: { ...chat, fetching: false, stale: false, failed: true } } };
             }
             const send = state.sends[request];
             if (send) {

@@ -58,6 +58,14 @@ test("after a reconnect the run comes back and what was scrolled up to stays", (
     expect(s.chats.a!.stale).toBeUndefined();
 });
 
+test("a page that is refused leaves a marked chat, so it isn't asked for in a loop", () => {
+    let s = reduce(start(), { type: "opening", sessionId: "a" });
+    s = server(s, { type: "error", requestId: "pg1", payload: { sessionId: "a", message: "Session not found" } });
+    expect(s.chats.a).toMatchObject({ failed: true, messages: [] });
+    expect(s.loading.a).toBeUndefined();
+    expect(page(s, { messages: [msg(1)] }).chats.a!.failed).toBeUndefined();
+});
+
 test("new messages aren't glued to an old page", () => {
     let s = page(start(), { at: "around", messages: range(10, 20), tasks: [task(1)], hasOlder: true, hasNewer: true });
     s = answered(added(s, "new"), "reply");
