@@ -9,13 +9,18 @@ const TITLE = "Undo with several chats";
 
 const lines = (changes: Record<number, string> = {}) => Array.from({ length: 20 }, (_, i) => changes[i + 1] ?? `line ${i + 1}`).join("\n") + "\n";
 
-type Edit = (cwd: string) => Promise<Record<string, string | null>>; // file -> new content, null: delete
+type Edit = (ctx: Run["ctx"]) => Promise<Record<string, string | null>>; // file -> new content, null: delete
 const queue: Edit[] = [];
+// As a real adapter does it: the app is asked before every tool that changes files, and told when it has finished.
+// Without the first call the app can't tell whose change it is, and rightly won't take it back
 const act = async ({ ctx }: Run) => {
-    for (const [file, text] of Object.entries(await queue.shift()!(ctx.cwd))) {
-        if (text === null) await rm(join(ctx.cwd, file));
-        else await Bun.write(join(ctx.cwd, file), text);
-        await ctx.onStep({ name: "Edit", kind: "edit", file: join(ctx.cwd, file), ok: true });
+    for (const [file, text] of Object.entries(await queue.shift()!(ctx))) {
+        const path = join(ctx.cwd, file);
+        const id = crypto.randomUUID();
+        await ctx.checkTool({ id, name: "Edit", kind: "edit", paths: [path] }, ctx.signal);
+        if (text === null) await rm(path);
+        else await Bun.write(path, text);
+        await ctx.onStep({ id, name: "Edit", kind: "edit", file: path, ok: true });
     }
     return "done";
 };
@@ -91,11 +96,15 @@ const work = async () => {
         let entered!: () => void, release!: () => void;
         const inside = new Promise<void>((r) => (entered = r));
         const bDone = new Promise<void>((r) => (release = r));
-        queue.push(async (cwd) => {
+        // A command names no files. (Approving it would need a tab, so only its start is reported.)
+        queue.push(async (ctx) => {
+            const id = crypto.randomUUID();
+            await ctx.onToolStart?.(id);
             entered();
             await bDone;
-            await Bun.write(join(cwd, "own.txt"), "by A\n");
-            return { "own.txt": "by A\n" };
+            await Bun.write(join(ctx.cwd, "own.txt"), "by A\n");
+            await ctx.onStep({ id, name: "Bash", kind: "command", command: "make", ok: true });
+            return {};
         });
         const running = send(s.a, "run it");
         await inside;
