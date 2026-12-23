@@ -57,7 +57,7 @@ test("the agent gets none of the owner's credentials, and the model's real windo
     Object.assign(process.env, before);
     expect(Object.values(env).filter((v) => v.startsWith("secret-"))).toEqual([]);
     // Only these are compared: a failure must not print the rest of the environment
-    const want = { ANTHROPIC_AUTH_TOKEN: "ollama", ANTHROPIC_BASE_URL: ollamaUrl(), ANTHROPIC_DEFAULT_HAIKU_MODEL: "qwen:9b", ANTHROPIC_SMALL_FAST_MODEL: "qwen:9b", CLAUDE_CODE_MAX_CONTEXT_TOKENS: "16384", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "4096", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+    const want = { ANTHROPIC_AUTH_TOKEN: "ollama", ANTHROPIC_BASE_URL: ollamaUrl(), ANTHROPIC_DEFAULT_HAIKU_MODEL: "qwen:9b", ANTHROPIC_SMALL_FAST_MODEL: "qwen:9b", CLAUDE_CODE_MAX_CONTEXT_TOKENS: "16384", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "4096", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_ATTRIBUTION_HEADER: "0" };
     expect(Object.fromEntries(Object.keys(want).map((k) => [k, env[k]]))).toEqual(want);
     expect(override.ANTHROPIC_API_KEY).toBe("");
 });

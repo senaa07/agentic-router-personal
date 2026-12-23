@@ -45,6 +45,8 @@ export function localEnv(model: string, window: number, projectEnv: string[] = [
         ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
         CLAUDE_CODE_SUBAGENT_MODEL: model,
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        // Off: this line opens the prompt and differs in every chat, so Ollama would read all of it again each time
+        CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
         CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(window),
         // A quarter of the window for the answer leaves the rest for the prompt
         CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(Math.min(8192, Math.max(1024, Math.floor(window / 4)))),
