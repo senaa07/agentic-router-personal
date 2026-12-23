@@ -94,7 +94,8 @@ export async function searchChats(query: string, workspaceId?: string): Promise<
     const known = new Map([...named, ...docs].map((d: any) => [String(d._id), d]));
     const label = (d: any): string => d.name || d.title || "New chat";
     return [
-        ...named.map((d: any) => ({ sessionId: String(d._id), workspaceId: String(d.workspace), label: label(d), text: label(d), at: updated(d).toISOString() })),
+        // A title is the start of the first prompt: not listed twice when that prompt matched
+        ...named.filter((d: any) => !prompts.some((p) => p.sessionId === String(d._id)) || words.every((w) => w.test(d.name ?? ""))).map((d: any) => ({ sessionId: String(d._id), workspaceId: String(d.workspace), label: label(d), text: label(d), at: updated(d).toISOString() })),
         // A chat being deleted may still have messages
         ...prompts.flatMap((p) => {
             const d = known.get(p.sessionId);
