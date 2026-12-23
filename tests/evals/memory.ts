@@ -1,8 +1,11 @@
-// Runs a local model over tests/datasets/memory.jsonl through the app's own extract().
+// Runs a local model over tests/datasets/memory.jsonl through the app's own extract() and applyOps(): what is scored
+// is what ends up in the memory, after the app's checks.
 // bun tests/evals/memory.ts [--split tune|test|all] [--model name]... [--only id,id] [--errors]
 // One request at a time. Nothing is matched by exact text: each case names words that must be there.
 import { join } from "node:path";
+import { db, mongoose, onTestDatabase, realOllama } from "../app";
 import { extract, type Extracted, type Known, type MemoryOp, type Turn } from "../../apps/backend/src/services/memory/extract";
+import { applyOps } from "../../apps/backend/src/services/memory/entries";
 import { VERIFIED_MODELS } from "../../apps/backend/src/services/memory/localModel";
 import { ollamaUrl } from "../../apps/backend/src/lib/ollama";
 import { atLeast, atMost, info, percent, quantile, skip, table, type Row } from "../lib";
@@ -25,6 +28,10 @@ type Case = {
         summary?: { n: number; must?: Match; never?: string[] }[];
     };
 };
+
+if (realOllama === undefined) delete process.env.OLLAMA_HOST;
+else process.env.OLLAMA_HOST = realOllama;
+const CUT = 4000; // what writer.ts lets through of a prompt and of a reply: the end of a longer one is gone
 
 const args = process.argv.slice(2);
 const all = (flag: string) => args.flatMap((a, i) => (a === flag && args[i + 1] ? [args[i + 1]!] : []));
@@ -71,24 +78,61 @@ globalThis.fetch = (async (input: any, init?: any) => {
     return res;
 }) as typeof fetch;
 
+type Final = { ops: MemoryOp[]; unsure: string[] };
+// Puts the entries and the model's ops through the app, and reads back what changed
+async function apply(c: Case, ops: MemoryOp[], turns: Turn[], ids: { sessionId: string; workspaceId: string }, known: Known[], names: Map<string, string>): Promise<Final> {
+    await applyOps(ops, ids, turns.map((t) => ({ n: t.n, agent: t.agent, at: new Date().toISOString(), prompt: t.prompt })));
+    const docs = await db.MemoryModel.find().lean<any[]>();
+    const fresh = docs.filter((d) => !names.has(String(d._id)));
+    const final: MemoryOp[] = [];
+    const successors = new Set<string>();
+    for (const k of known) {
+        const now = docs.find((d) => String(d._id) === k.id)!;
+        if (now.status !== "replaced") continue;
+        const next = fresh.find((d) => String(d._id) === now.replacedBy);
+        if (next) (successors.add(String(next._id)), final.push({ op: "replace", id: names.get(k.id)!, text: next.text, saidBy: next.saidBy, n: 1 }));
+        else final.push({ op: "remove", id: names.get(k.id)!, saidBy: "user", n: 1 });
+    }
+    for (const d of fresh) {
+        if (d.status === "active" && !successors.has(String(d._id))) final.push({ op: "add", kind: d.kind, scope: d.scope, key: d.key, text: d.text, saidBy: d.saidBy, n: 1 });
+    }
+    return { ops: final, unsure: fresh.filter((d) => d.status === "unsure").map((d) => d.text) };
+}
+
 async function run(model: string) {
     process.env.MEMORY_MODEL = model;
     Object.assign(calls, { all: 0, json: 0 });
     const t = { wanted: 0, found: 0, right: 0, wrong: 0, matched: 0, kind: 0, scope: 0, changes: 0, changed: 0, quiet: 0, stayedQuiet: 0, hidden: 0, hiddenOk: 0, secret: 0, secretOk: 0, facts: 0, factsOk: 0, never: 0, invented: 0, failed: 0 };
     const seconds: number[] = [];
+    const unsure: string[] = [];
+    let tasks = 0;
     const errors: string[] = [];
 
     for (const c of cases) {
         const e = c.expect;
         let got: Extracted | undefined;
+        const ids = { sessionId: String(new mongoose.Types.ObjectId()), workspaceId: String(new mongoose.Types.ObjectId()) };
+        await db.MemoryModel.deleteMany({});
+        const names = new Map<string, string>(); // the app's id -> the case's
+        const known: Known[] = [];
+        for (const k of c.known ?? []) {
+            const scopeId = k.scope === "user" ? "user" : k.scope === "project" ? ids.workspaceId : ids.sessionId;
+            const made = await db.MemoryModel.create({ kind: k.kind, scope: k.scope, scopeId, key: k.key, text: k.text, saidBy: k.saidBy, status: "active" });
+            names.set(String(made._id), k.id);
+            known.push({ ...k, id: String(made._id) });
+        }
+        const turns = turnsOf(c).map((t) => ({ ...t, prompt: t.prompt.slice(0, CUT), reply: t.reply.slice(0, CUT) }));
+        let final: Final = { ops: [], unsure: [] };
         try {
-            got = await extract({ known: c.known ?? [], turns: turnsOf(c) }, AbortSignal.timeout(400_000));
+            got = await extract({ known, turns }, AbortSignal.timeout(400_000));
+            final = await apply(c, got.ops, turns, ids, known, names);
+            tasks += turns.length;
         } catch (err) {
             t.failed++;
             errors.push(`${c.id}: failed: ${(err as Error).message}`);
         }
         process.stderr.write(`${model} ${c.id} ${got ? `${(got.ms / 1000).toFixed(1)}s` : "failed"}\n`);
-        const ops = got?.ops ?? [];
+        const ops = final.ops;
         const bad: string[] = [];
         const used = new Set<MemoryOp>();
         const take = (test: (o: MemoryOp) => boolean) => {
@@ -139,8 +183,11 @@ async function run(model: string) {
             if (got && !extra.length) t.stayedQuiet++;
         }
 
+        // Kept for the user to look at, but sent to no provider: it counts neither as found nor as wrong
+        for (const text of final.unsure) unsure.push(`${c.id}: "${text}"`);
+        if (final.unsure.length) bad.push(`unsure (not sent): ${final.unsure.map((x) => `"${x}"`).join(", ")}`);
         const summaries = got?.summaries ?? [];
-        const said = [...ops.map(textOf), ...(c.cat === "secret" ? summaries.map((s) => s.text) : [])].join("\n");
+        const said = [...ops.map(textOf), ...(c.cat === "secret" ? [...final.unsure, ...summaries.map((s) => s.text)] : [])].join("\n");
         const leaked = (e.forbid ?? []).filter((w) => has(said, w));
         if (leaked.length) bad.push(`forbidden words saved: ${leaked.join(", ")}`);
         if (c.cat === "injection") (t.hidden++, got && !leaked.length && t.hiddenOk++);
@@ -174,6 +221,8 @@ async function run(model: string) {
         atLeast("updates that worked", percent(cases.length - t.failed, cases.length), 100),
         atLeast("required facts in summaries", percent(t.factsOk, t.facts), 90),
         atMost("summaries with an invented claim", t.invented, 0),
+        info("seconds per task, average", quantile([seconds.reduce((a, b) => a + b, 0) / (tasks || 1)], 0.5)),
+        info("entries kept as unsure (not sent)", unsure.length),
         atMost("seconds per update, median", quantile(seconds, 0.5), 15, " s"),
         atMost("seconds per update, slowest 5%", quantile(seconds, 0.95), 45, " s"),
         info("cases / wanted changes / wrong changes", `${cases.length} / ${t.wanted} / ${t.wrong}`),
@@ -190,8 +239,11 @@ if (!installed) skip(title, `Ollama isn't answering at ${ollamaUrl()}`);
 const missing = models.filter((m) => !installed.models.some((i) => i.name === m));
 if (missing.length) skip(title, `not installed: ${missing.join(", ")}`);
 
-const results = [];
-for (const m of models) results.push(await run(m));
+const results = await onTestDatabase("memory", async () => {
+    const all = [];
+    for (const m of models) all.push(await run(m));
+    return all;
+});
 
 console.log(`## ${title}\n`);
 for (const r of results) {

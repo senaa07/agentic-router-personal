@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 export const sandbox = mkdtempSync("/tmp/ar-evals-"); // unsafeWorkspace accepts /tmp, not macOS's per-user temp folder
 process.env.AGENTICROUTER_ROOT = join(sandbox, "data");
+export const realOllama = process.env.OLLAMA_HOST; // for the memory eval, the one script that uses a model
 process.env.OLLAMA_HOST = "127.0.0.1:1";
 process.env.HF_ENDPOINT = "http://127.0.0.1:1";
 
@@ -40,7 +41,6 @@ export async function fakeAgents(script: (run: Run) => Promise<string> | string)
         adapter.available = async () => ({ ok: true });
         adapter.listCommands = async () => [];
         adapter.run = async (ctx) => {
-            if (ctx.notesOnly) return { type: "result", message: "" }; // the old rules follow-up
             const run = { agent: adapter.id, ctx };
             runs.push(run);
             ctx.onSession(ctx.resume ?? `${adapter.id}-thread-${ctx.sessionDir?.slice(-24)}`);

@@ -152,7 +152,7 @@ const usable = (v: unknown) => {
 // Shape and secrets only. Who really said it and what may change what is decided where the ops are applied (entries.ts)
 export function checkOps(answer: Raw, known: Known[], turns: Turn[]): MemoryOp[] {
     const source = (v: unknown) => turns.find((t) => t.n === v)?.n;
-    const who = (v: unknown) => (v === "user" || v === "agent" ? v : undefined);
+    const who = (v: unknown): "user" | "agent" | undefined => (v === "user" || v === "agent" ? v : undefined);
     const entry = (v: unknown) => known.find((k) => k.id === v);
     const ops: MemoryOp[] = [];
     const taken = new Set<string>(); // one change per entry
