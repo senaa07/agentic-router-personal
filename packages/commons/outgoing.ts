@@ -386,10 +386,6 @@ export type Usage = {
     firstTokenMs?: number; // from sending the first request to its first token
 };
 
-export type ConnectionResponse = {
-    workspaces: Workspace[];
-};
-
 // App settings as the browser sees them. API keys are never sent: only whether one is set
 // and its last 4 characters.
 export type ClientSettings = {

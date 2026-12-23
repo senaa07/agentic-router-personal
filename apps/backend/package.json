@@ -4,7 +4,7 @@
     "type": "module",
     "private": true,
     "devDependencies": {
-        "@types/bun": "latest"
+        "@types/bun": "1.4.5"
     },
     "peerDependencies": {
         "typescript": "^5"
@@ -12,7 +12,6 @@
     "dependencies": {
         "@modelcontextprotocol/sdk": "^1.31.0",
         "@openai/codex-sdk": "^0.160.0",
-        "@types/mongoose": "^5.11.97",
         "@types/ws": "^8.18.1",
         "bson": "7.2.0",
         "commons": "*",

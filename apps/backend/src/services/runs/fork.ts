@@ -1,6 +1,6 @@
 import type { AgentId, OutgoingMessageType } from "commons/types";
 import { MemoryModel, SessionModel, WorkspaceModel } from "db/client";
-import { getAdapter, realPath, requireAvailable } from "../../adapters/index";
+import { realPath, requireAvailable } from "../../adapters/index";
 import { pauseOpenGoal } from "./goal";
 import { copyMessages, deleteChat } from "../chat/store";
 import { sessionInfo } from "../chat/info";

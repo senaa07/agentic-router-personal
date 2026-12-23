@@ -1,6 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import type { EditMode, ToolCall, ToolDecision } from "./types";
 import { gitReadPaths, gitRunsPrograms } from "./gitRead";
 import { isInside, realPath } from "./paths";

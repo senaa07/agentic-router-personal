@@ -10,6 +10,8 @@ import * as chat from "../../apps/backend/src/services/chat/store";
 import { contextFor, markCompacted, markDelivered } from "../../apps/backend/src/services/runs/context";
 import { dirsFor } from "../../apps/backend/src/services/memory/store";
 
+// The harder cases are their own script, which ends the process itself
+if (process.argv.includes("--hard")) await import("./retrievalHard");
 const WORDS = process.argv.includes("--words");
 const FINAL = process.argv.includes("--final");
 const EMBEDDER = "qwen3-embedding:0.6b";
