@@ -109,7 +109,7 @@ export function getSettings(): Promise<Settings> {
     cache ??= SettingsModel.findOneAndUpdate(
         { _id: "app" },
         { $setOnInsert: { _id: "app" } },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     )
         .lean()
         .then(normalize)
@@ -163,7 +163,7 @@ export async function updateSettings(
     const doc = await SettingsModel.findOneAndUpdate(
         { _id: "app" },
         { $set, $unset },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     ).lean();
     const settings = normalize(doc);
     cache = Promise.resolve(settings);
