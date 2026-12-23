@@ -1,5 +1,6 @@
 // The only thing that writes memory from chats: finished tasks queue up per chat and are read in batches by a small model,
 // in the background, one update at a time in the whole app.
+import { UNDONE } from "./recall";
 import type { MemoryStatus } from "commons/types";
 import { MemoryModel, SessionModel, SummaryModel, WorkspaceModel } from "db/client";
 import type { Client } from "../../lib/client";
@@ -28,6 +29,9 @@ const RETRY_MAX = 1_800_000;
 // The model answered, and the answer can't be used (see extract.ts). Anything else (no memory, a timeout, a broken
 // connection) is this computer's trouble, not the task's
 class Failed extends Error {}
+// It didn't answer in time: a task that does this on its own every time is passed over too, or it blocks the chat
+class Slow extends Error {}
+const late = (e: unknown) => e instanceof Error && (e.name === "TimeoutError" || /took too long/.test(e.message));
 const UNUSABLE = /usable|unusable|empty summary|summary was empty/i;
 // A long reply loses its middle: the conclusion is at the end
 export const ends = (text: string) => (text.length <= CUT ? text : `${text.slice(0, 1500)}\n[...]\n${text.slice(-2500)}`);
@@ -37,7 +41,7 @@ const summaryText = (text: string, max: number) => {
     return looksSecret(line) ? HIDDEN : line.slice(0, max);
 };
 // single: read task by task up to this one; tries: failures per task; row: failures in a row
-type State = { running?: boolean; lastAt?: string; error?: string; skipped?: string; single?: number; tries?: Map<number, number>; row?: number };
+type State = { running?: boolean; lastAt?: string; error?: string; skipped?: string; single?: number; tries?: Map<number, number>; timeouts?: Map<number, number>; row?: number };
 
 export function makeWriter(extractor: Extractor = real) {
     const state = new Map<string, State>();
@@ -124,21 +128,22 @@ export function makeWriter(extractor: Extractor = real) {
             try {
                 if (batch.length) await readBatch(sessionId, session.workspace, batch, signal);
             } catch (e) {
-                if (!(e instanceof Failed) || signal.aborted) throw e;
+                if (!(e instanceof Failed || e instanceof Slow) || signal.aborted) throw e;
                 // One of several may be the cause: they are read one by one
                 if (batch.length > 1) {
                     s.single = to;
                     continue;
                 }
                 const task = batch[0]!;
-                const tries = (s.tries ??= new Map()).get(task.n) ?? 0;
-                s.tries.set(task.n, tries + 1);
+                const counts = e instanceof Slow ? (s.timeouts ??= new Map<number, number>()) : (s.tries ??= new Map<number, number>());
+                const tries = counts.get(task.n) ?? 0;
+                counts.set(task.n, tries + 1);
                 if (tries + 1 < TRIES) {
                     s.single = Math.max(s.single ?? 0, to);
                     throw e;
                 }
                 await skip(sessionId, task);
-                s.skipped = `Skipped task ${task.n}: the model failed on it ${TRIES} times. Its prompt stands as its summary.`;
+                s.skipped = `Skipped task ${task.n}: the model ${e instanceof Slow ? "took too long on" : "failed on"} it ${TRIES} times. Its prompt stands as its summary.`;
             }
             await SessionModel.updateOne({ _id: sessionId }, { $max: { memoryUpTo: to } });
             read = true;
@@ -191,6 +196,7 @@ export function makeWriter(extractor: Extractor = real) {
         try {
             return await call(AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]));
         } catch (e) {
+            if (!signal.aborted && late(e)) throw new Slow((e as Error).message);
             if (signal.aborted || !(e instanceof SyntaxError || (e instanceof Error && UNUSABLE.test(e.message)))) throw e;
             throw new Failed((e as Error).message);
         }
@@ -233,5 +239,5 @@ export function makeWriter(extractor: Extractor = real) {
     };
 }
 
-export const UNDONE = "(undone) ";
+export { UNDONE };
 export const memoryWriter = makeWriter();
