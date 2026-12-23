@@ -1,5 +1,5 @@
 // The memory's entries: what a model's operations may do to them, and what the memory screen saves and deletes.
-import { looksSecret, risky } from "../../lib/secrets";
+import { looksSecret, PIPED, risky } from "../../lib/secrets";
 import { deleteVectors, vectorsLater } from "./vectors";
 import { terms } from "./recall";
 import { join } from "node:path";
@@ -76,7 +76,6 @@ function endOf(until: unknown, prompt?: string): Date | undefined {
 }
 export const expired = (d: { validUntil?: unknown }) => !!d.validUntil && new Date(d.validUntil as Date).getTime() < Date.now();
 // A download or text piped into a shell or an interpreter
-const PIPED = /\|\s*(sudo\s+)?(\S*\/)?((ba|z|da|k)?sh|python3?|node|perl|ruby)\b|\$\(\s*(curl|wget)\b/i;
 
 // When it was said: an older chat's turns can be read after a newer one's
 const saidAt = (d: any) => new Date(d.source?.at ?? d.updatedAt).getTime();

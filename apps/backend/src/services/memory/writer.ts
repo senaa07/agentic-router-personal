@@ -1,6 +1,6 @@
 // The only thing that writes memory from chats: finished tasks queue up per chat and are read in batches by a small model,
 // in the background, one update at a time in the whole app.
-import { redact, unlinked } from "../../lib/secrets";
+import { PIPED, redact, risky, unlinked } from "../../lib/secrets";
 import { meaningModel, vectorsLater } from "./vectors";
 import { UNDONE } from "./recall";
 import type { MemoryStatus } from "commons/types";
@@ -189,7 +189,7 @@ export function makeWriter(extractor: Extractor = real) {
         await applyOps(got.ops.filter((o) => !undone.has(o.n)), ids, said);
         for (const { n, text } of got.summaries) {
             if (!tasks.some((t) => t.n === n) || typeof text !== "string" || !text.trim()) continue;
-            const line = unlinked(summaryText(text, 400), tasks.find((t) => t.n === n)!.prompt);
+            const line = summaryText(unlinked(text, tasks.find((t) => t.n === n)!.prompt), 400);
             await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: n }, { $set: { w: workspaceId, plain: false, toN: n, text: undone.has(n) ? UNDONE + line : line, asked: askedBy(tasks.find((t) => t.n === n)!.prompt) } }, { upsert: true });
         }
         for (const w of scopeIds(ids)) vectorsLater(w);
@@ -226,11 +226,13 @@ export function makeWriter(extractor: Extractor = real) {
         const tasks = (await tasksOf(sessionId, { from: after + 1, last: 5 })).filter((t) => t.status !== "running" && t.status !== "undone");
         if (!tasks.length) return;
         const messages = await messagesOfTasks(sessionId, tasks.map((t) => t.n));
-        const flat = (text: string) => redact(text).replace(/\s+/g, " ").trim(); // redacted before it is cut
+        const flat = (text: string, typed: string) => unlinked(redact(text), typed).replace(/\s+/g, " ").trim(); // cleaned before it is cut
         for (const t of tasks) {
-            const answer = flat(messages.findLast((m) => m.n === t.n && m.role === "assistant")?.payload.message ?? "");
-            const text = `Asked: ${flat(t.prompt).slice(0, 150)}${t.status === "done" ? "" : ` (${t.status})`}${answer && `. Answer ended: ${answer.slice(-220)}`}`;
-            await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: t.n }, { $setOnInsert: { toN: t.n, text: unlinked(text, t.prompt), asked: askedBy(t.prompt), w: workspace, plain: true } }, { upsert: true });
+            const full = flat(messages.findLast((m) => m.n === t.n && m.role === "assistant")?.payload.message ?? "", t.prompt);
+            // No model has read it: a command in it may come from a file, and would be told to other chats as if it were advice
+            const answer = PIPED.test(full.slice(-1000)) || risky(full.slice(-1000), t.prompt) ? "" : full;
+            const text = `Asked: ${flat(t.prompt, t.prompt).slice(0, 150)}${t.status === "done" ? "" : ` (${t.status})`}${answer && `. Answer ended: ${answer.slice(-220)}`}`;
+            await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: t.n }, { $setOnInsert: { toN: t.n, text, asked: askedBy(t.prompt), w: workspace, plain: true } }, { upsert: true });
         }
         vectorsLater(String(workspace));
     }
