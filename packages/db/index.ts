@@ -55,6 +55,8 @@ export const Session = new mongoose.Schema(
         pendingReview: { type: mongoose.Schema.Types.Mixed, required: false },
         // Providers whose thread was compacted: the next message carries the memory and the rules again
         compacted: { type: [String], required: false },
+        // Agent -> ids of the entries and task summaries its thread was given (newest 500)
+        given: { type: mongoose.Schema.Types.Mixed, required: false },
         name: { type: String, required: false },
         // A Codex /goal was set active and not known to be paused since: paused before the next run on that thread
         goalOpen: { type: Boolean, required: false },
@@ -98,10 +100,11 @@ Memory.index({ "source.sessionId": 1, "source.n": 1 });
 
 // What happened, short. Level 0: one task; 1: up to 50 tasks; 2: up to 50 of level 1
 export const Summary = new mongoose.Schema(
-    { s: { type: ObjectId, required: true }, level: { type: Number, required: true }, fromN: { type: Number, required: true }, toN: { type: Number, required: true }, text: { type: String, required: true }, at: { type: Date, default: () => new Date() } },
+    { s: { type: ObjectId, required: true }, level: { type: Number, required: true }, fromN: { type: Number, required: true }, toN: { type: Number, required: true }, text: { type: String, required: true }, at: { type: Date, default: () => new Date() }, w: ObjectId }, // w: the chat's project, see memory/recall.ts
     { versionKey: false },
 );
 Summary.index({ s: 1, level: 1, fromN: 1 }, { unique: true });
+Summary.index({ w: 1, level: 1, at: -1 }); // a project's newest
 
 // An MCP server or local plugin the user can switch on per project.
 // config holds the SDK settings (command/args/env, url/headers, or path), incl. secrets

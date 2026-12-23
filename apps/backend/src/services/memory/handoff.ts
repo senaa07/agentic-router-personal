@@ -3,7 +3,7 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentId, Task } from "commons/types";
-import { SummaryModel } from "db/client";
+import { ChatTaskModel, SummaryModel } from "db/client";
 import { messagesOfTasks, page, tasksOf, type StoredTask } from "../chat/store";
 import { readSteps, type Dirs, type StepLine } from "./store";
 import { UNDONE } from "./writer";
@@ -18,7 +18,10 @@ const flat = (s: string, max: number) => {
 };
 const label = (t: Task) => `Task ${t.n} (${t.agent}, ${t.status}${t.reason ? `: ${flat(t.reason, 200)}` : ""})`;
 
-export type Handoff = (room: number) => string;
+const OTHERS = 15; // a summary with this few tasks of other providers gives way to their own lines
+
+// older: with the lines and summaries before the last exchanges. shown: the tasks of the last call's text that are told one by one
+export type Handoff = ((room: number, older?: boolean) => string) & { shown?: Set<number> };
 
 // seen: the last task this provider was told of. own: it has a thread, so what it did itself is left out.
 // continued: the task being continued, told even to a provider that is caught up
@@ -42,10 +45,20 @@ export async function handoffFor(a: { sessionId: string; dirs: Dirs; agent: Agen
     const main = continued ?? full.at(-1); // the one whose state matters
     const inFull = new Set(full.map((t) => t.n));
     const rest = unseen.filter((t) => t.n > covered && !inFull.has(t.n));
-    const lines0 = rest.length ? await SummaryModel.find({ s: sessionId, level: 0, fromN: { $in: rest.map((t) => t.n) } }).lean<any[]>() : [];
+
+    // A summary of the provider's own tasks says nothing new; in a mixed one the others' own lines are better if they are few
+    const groups: any[] = [];
+    const theirs: StoredTask[] = [];
+    for (const d of [...top, ...middle]) {
+        const others = a.own ? await ChatTaskModel.find({ s: sessionId, n: { $gte: Math.max(d.fromN, seen + 1), $lte: d.toN }, agent: { $ne: a.agent } }).select("n").limit(OTHERS + 1).lean<any[]>() : undefined;
+        if (!others || others.length > OTHERS) groups.push(d);
+        else if (others.length) theirs.push(...(await tasksOf(sessionId, { ns: others.map((t) => t.n) })).filter((t) => !inFull.has(t.n)));
+    }
+    const lined = [...theirs, ...rest];
+    const lines0 = lined.length ? await SummaryModel.find({ s: sessionId, level: 0, fromN: { $in: lined.map((t) => t.n) } }).lean<any[]>() : [];
     const summary = new Map<number, string>(lines0.map((d) => [d.fromN, d.text]));
     // Without a summary (still queued): the newest few with their answers, older ones by their prompt
-    const short = rest.filter((t) => !summary.has(t.n)).slice(-8);
+    const short = lined.filter((t) => !summary.has(t.n)).slice(-8);
     const messages = await messagesOfTasks(sessionId, [...new Set([...short, ...full].map((t) => t.n))]);
     const reply = (t: Task) => messages.findLast((m) => m.n === t.n && m.role === "assistant")?.payload.message ?? "";
     const asked = (t: Task) => (!t.continues && messages.find((m) => m.id === t.messageId)?.payload.message) || t.prompt;
@@ -82,7 +95,7 @@ export async function handoffFor(a: { sessionId: string; dirs: Dirs; agent: Agen
     const where = [plan && `Plan: ${plan}`, await conversationFiles(dirs.session), `Checkpoints of each task: ${dirs.session}`].filter(Boolean).join("\n");
 
     // A summary may hold tasks undone since it was made, also ones long before those read here
-    const shownRanges = [...top, ...middle];
+    const shownRanges = groups;
     const gone = shownRanges.length ? (await tasksOf(sessionId, { status: "undone", from: Math.min(...shownRanges.map((d) => d.fromN)) })).map((t) => t.n) : [];
     const since = (d: any) => {
         const ns = gone.filter((n) => n >= d.fromN && n <= d.toN);
@@ -94,21 +107,25 @@ export async function handoffFor(a: { sessionId: string; dirs: Dirs; agent: Agen
     const earlier = first && (await beforeTasks(sessionId, first.seq));
 
     // Oldest first, so what has to go for room goes from the old end
-    const history = [
-        ...(earlier ? [`- Before the first task here:\n${earlier(1600)}`] : []),
-        ...shownRanges.map((d) => `- Tasks ${d.fromN}-${d.toN}${since(d)}: ${d.text}`),
+    const line = (t: StoredTask) => {
+        const known = summary.get(t.n);
+        const mark = t.status === "undone" && !known?.startsWith(UNDONE) ? UNDONE : "";
+        if (known) return { n: t.n, text: `- ${label(t)}: ${mark}${flat(known, 300)}` };
+        const answer = short.includes(t) ? reply(t) : "";
+        return { n: t.n, text: `- ${label(t)}: ${mark}asked "${flat(t.prompt, 160)}"${answer ? `, answered "${flat(answer, 200)}"` : ""}` };
+    };
+    const history: { n?: number; text: string }[] = [
+        ...(earlier ? [{ text: `- Before the first task here:\n${earlier(1600)}` }] : []),
+        ...[
+            ...shownRanges.map((d) => ({ at: d.fromN as number, n: undefined, text: `- Tasks ${d.fromN}-${d.toN}${since(d)}: ${d.text}` })),
+            ...theirs.map((t) => ({ at: t.n, ...line(t) })),
+        ].sort((x, y) => x.at - y.at),
         // More tasks than are read one by one, and no summary reaches them
-        ...(unseen.length === TASKS && unseen[0]!.n > covered + 1 ? ["(older tasks without a summary are left out; see the conversation files)"] : []),
-        ...rest.map((t) => {
-            const known = summary.get(t.n);
-            const mark = t.status === "undone" && !known?.startsWith(UNDONE) ? UNDONE : "";
-            if (known) return `- ${label(t)}: ${mark}${flat(known, 300)}`;
-            const answer = short.includes(t) ? reply(t) : "";
-            return `- ${label(t)}: ${mark}asked "${flat(t.prompt, 160)}"${answer ? `, answered "${flat(answer, 200)}"` : ""}`;
-        }),
+        ...(unseen.length === TASKS && unseen[0]!.n > covered + 1 ? [{ text: "(older tasks without a summary are left out; see the conversation files)" }] : []),
+        ...rest.map(line),
     ];
 
-    return (room) => {
+    const handoff: Handoff = (room, older = true) => {
         const files = [...changed].slice(0, 30).map(([f, c]) => `${flat(f, 120)} +${c.added} -${c.removed}`);
         const tail = [
             ...state,
@@ -130,10 +147,15 @@ export async function handoffFor(a: { sessionId: string; dirs: Dirs; agent: Agen
         }
         left -= size(exchanges);
         const shown: string[] = [];
-        for (let i = history.length - 1; i >= 0 && size(shown) + history[i]!.length + 40 <= left; i--) shown.unshift(history[i]!);
-        if (shown.length < history.length) shown.unshift("(older tasks are left out here; see the conversation files)");
+        handoff.shown = new Set(full.map((t) => t.n));
+        for (let i = history.length - 1; older && i >= 0 && size(shown) + history[i]!.text.length + 40 <= left; i--) {
+            shown.unshift(history[i]!.text);
+            if (history[i]!.n !== undefined) handoff.shown.add(history[i]!.n!);
+        }
+        if (older && shown.length < history.length) shown.unshift("(older tasks are left out here; see the conversation files)");
         return [...(shown.length ? ["Earlier tasks:", ...shown] : []), ...exchanges, ...tail, where].join("\n").slice(0, Math.max(0, room));
     };
+    return handoff;
 }
 
 // The latest plan that still stands, among the tasks at hand
