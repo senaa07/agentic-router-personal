@@ -2,6 +2,7 @@
 //   bun run apps/backend/scripts/measure-chat.ts   (MONGO=mongodb://127.0.0.1:27098 by default)
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { Glob } from "bun";
 
 const sandbox = mkdtempSync("/tmp/ar-measure-");
 process.env.AGENTICROUTER_ROOT = join(sandbox, "root");
@@ -61,6 +62,11 @@ try {
     const client = { send() {}, broadcast: (m: unknown) => void sent.push(m), broadcastOthers() {} };
     const send = async () => void (await sendMessage(client, { sessionId, message: "hello" }));
     await measure("first send (writes the chat's newest Markdown file)", send, 1);
+    // The older parts are written in the background: wait for them, so they don't count against the sends
+    const t = performance.now();
+    const parts = Math.ceil((N / 2) / 500);
+    while ([...new Glob("session/*/conversation-*.md").scanSync(process.env.AGENTICROUTER_ROOT!)].length < parts) await Bun.sleep(100);
+    console.log(`  the ${parts} parts were all there ${((performance.now() - t) / 1000).toFixed(1)} s later`);
     sent.length = 0;
     await measure("send with a stand-in adapter", send);
     console.log(`  bytes to a tab per send: ${(Buffer.byteLength(JSON.stringify(sent)) / 5 / 1024).toFixed(1)} KB`);
