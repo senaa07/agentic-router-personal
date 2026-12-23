@@ -202,6 +202,12 @@ export function TaskPanel({
 
 const ACTIONS = { restore: "put back", merge: "only this chat's lines go", conflict: "conflict: left as it is" } as const;
 
+// The other chats' tasks that also changed a file
+function Others({ list }: { list: UndoPreview["files"][number]["others"] }) {
+    if (!list?.length) return null;
+    return <p className="text-xs text-muted-foreground">Also changed by {list.map((o) => `"${o.label}" (task ${o.n})`).join(", ")}</p>;
+}
+
 export function UndoDialog({
     preview,
     onConfirm,
@@ -215,8 +221,9 @@ export function UndoDialog({
     const [overwrite, setOverwrite] = useState<string[]>([]);
     useEffect(() => setOverwrite([]), [preview]);
     const files = preview?.files ?? [];
-    // Unsure ones share one tick; the others are listed one by one
-    const unsure = files.filter((f) => f.unsure).map((f) => f.path);
+    // Unsure ones share one tick. One with a conflict is listed by itself: its tick also takes another chat's lines
+    const grouped = files.filter((f) => f.unsure && f.action !== "conflict");
+    const unsure = grouped.map((f) => f.path);
     const unsureTicked = unsure.every((p) => overwrite.includes(p));
     const nothing = files.length > 0 && files.every((f) => (f.unsure || f.action === "conflict") && !overwrite.includes(f.path));
     const tick = (paths: string[], on: boolean) => setOverwrite((o) => (on ? [...o, ...paths] : o.filter((p) => !paths.includes(p))));
@@ -232,15 +239,14 @@ export function UndoDialog({
                     </AlertDialogDescription>
                 </AlertDialogHeader>
                 <ul className="max-h-[50vh] space-y-2 overflow-y-auto text-sm">
-                    {files.filter((f) => !f.unsure).map((f) => (
+                    {files.filter((f) => !grouped.includes(f)).map((f) => (
                         <li key={f.path} className="space-y-0.5">
                             <div className="flex flex-wrap items-center gap-2">
                                 <code className="min-w-0 break-all">{f.path}</code>
                                 <Badge variant={f.action === "conflict" ? "destructive" : "secondary"}>{f.action ? ACTIONS[f.action] : f.changedSince ? "changed since" : ACTIONS.restore}</Badge>
                             </div>
-                            {f.others?.length ? (
-                                <p className="text-xs text-muted-foreground">Also changed by {f.others.map((o) => `"${o.label}" (task ${o.n})`).join(", ")}</p>
-                            ) : null}
+                            <Others list={f.others} />
+                            {f.unsure && <p className="text-xs">Changed while a command ran: may include your own edits.</p>}
                             {f.action === "conflict" && (
                                 <label className="flex items-center gap-2 text-xs">
                                     <input
@@ -257,8 +263,11 @@ export function UndoDialog({
                     {unsure.length > 0 && (
                         <li className="space-y-1 rounded-md border border-amber-500/50 p-2">
                             <p className="text-xs">These files were changed while a command ran and may include your own edits.</p>
-                            {unsure.map((p) => (
-                                <code key={p} className="block break-all">{p}</code>
+                            {grouped.map((f) => (
+                                <div key={f.path}>
+                                    <code className="block break-all">{f.path}</code>
+                                    <Others list={f.others} />
+                                </div>
                             ))}
                             <label className="flex items-center gap-2 text-xs">
                                 <input type="checkbox" className="accent-destructive" checked={unsureTicked} onChange={(e) => tick(unsure, e.target.checked)} />

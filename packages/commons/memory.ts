@@ -19,6 +19,7 @@ export type MemoryEntry = {
     source?: { sessionId: string; n: number; seq?: number; agent: string }; // where it was said
     status: "active" | "replaced" | "unsure" | "undone"; // undone: an agent's entry from a task that was undone
     pinned: boolean;
+    claimed?: boolean; // unsure, and a model says the user said it: "Did you say this?" (confirm-memory)
     createdAt: string;
     updatedAt: string;
     lastUsedAt?: string;
@@ -38,12 +39,14 @@ export const SaveMemorySchema = z.object({
     pinned: z.boolean().default(false),
 });
 export const DeleteMemorySchema = z.object({ id });
+export const ConfirmMemorySchema = z.object({ id }); // an unsure entry becomes the user's, and active
 export const UpdateMemoryNowSchema = z.object({ sessionId: id });
 
 export type MemoryIncoming =
     | { type: "list-memories"; payload: z.infer<typeof ListMemoriesSchema> }
     | { type: "save-memory"; payload: z.input<typeof SaveMemorySchema> }
     | { type: "delete-memory"; payload: z.infer<typeof DeleteMemorySchema> }
+    | { type: "confirm-memory"; payload: z.infer<typeof ConfirmMemorySchema> }
     | { type: "update-memory-now"; payload: z.infer<typeof UpdateMemoryNowSchema> };
 export type MemoryOutgoing =
     | { type: "memories"; payload: { workspaceId?: string; sessionId?: string; entries: MemoryEntry[]; status: MemoryStatus } }

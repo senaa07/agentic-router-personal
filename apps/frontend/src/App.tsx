@@ -210,7 +210,7 @@ export function App() {
                 if (data.type === "error") {
                     // The Marketplace dialog shows its own errors next to the control (its request ids start with "mp")
                     // Search and details of Discover do the same ("lm"), and so does a model that didn't load ("ld")
-                    if (!/^(mp|lm|ld)/.test(data.requestId ?? "")) toast.error(data.payload.message);
+                    if (!/^(mp|lm|ld|pg)/.test(data.requestId ?? "")) toast.error(data.payload.message);
                 }
                 if (data.type === "session-created" && !data.payload.fromOtherTab) setActiveSessionId(data.payload.id);
                 if (data.type === "session-deleted") setActiveSessionId((active) => (active === data.payload.id ? null : active));
