@@ -1,4 +1,4 @@
-import type { ChatMessage, IncomingMessgageType, LiveState, Message, OutgoingMessageType, PermissionRequest, SessionInfo, Task, ToolUse, Workspace } from "commons/types";
+import type { IncomingMessgageType, LiveState, Message, OutgoingMessageType, PermissionRequest, SessionInfo, Task, ToolUse, Workspace } from "commons/types";
 
 // Everything the page knows about chats, changed only by reduce()
 

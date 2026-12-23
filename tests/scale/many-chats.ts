@@ -1,13 +1,12 @@
 // Thousands of chats: what a new tab is sent, and the chat list, search and opening a chat.
 // bun tests/scale/many-chats.ts
 import { db, fakeAgents, mongoose, newProject, onTestDatabase } from "../app";
-import { atMost, finish, info, quantile, skip, type Row } from "../lib";
+import { atMost, finish, quantile, skip, type Row } from "../lib";
 
 const PROJECTS = 5;
 const PER_PROJECT = 1000;
 const TITLE = `${(PROJECTS * PER_PROJECT).toLocaleString("en")} chats in ${PROJECTS} projects`;
 
-const mark = (w: string) => process.stderr.write(`${w} ${Math.round(performance.now())}\n`);
 const work = async () => {
     await fakeAgents(() => "");
     const { getAdapter } = await import("../../apps/backend/src/adapters/index");
