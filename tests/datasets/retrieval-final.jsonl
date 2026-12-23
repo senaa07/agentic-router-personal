@@ -1,0 +1,90 @@
+{"type":"entry","project":"sensors","kind":"preference","scope":"user","key":"type hints","text":"Put type hints on every new function."}
+{"type":"entry","project":"sensors","kind":"preference","scope":"user","key":"docstrings","text":"Write docstrings in the Google style."}
+{"type":"entry","project":"sensors","kind":"rule","scope":"project","key":"raw data","text":"Never modify files under data/raw."}
+{"type":"entry","project":"sensors","kind":"rule","scope":"project","key":"prod db","text":"Do not run anything against the production warehouse without asking."}
+{"type":"entry","project":"sensors","kind":"preference","scope":"project","key":"dataframes","text":"Use Polars for new transformations, not pandas."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"warehouse","text":"The warehouse is Snowflake, database ANALYTICS_EU."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"orchestrator","text":"Pipelines are scheduled with Dagster on port 3070."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"python version","text":"The project runs on Python 3.12."}
+{"type":"entry","project":"sensors","kind":"decision","scope":"project","key":"file format","text":"Intermediate results are written as Parquet partitioned by event_date."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"source api","text":"Sensor readings are pulled from the Teltonet REST API."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"api quota","text":"Teltonet allows 600 calls per hour."}
+{"type":"entry","project":"sensors","kind":"howto","scope":"project","key":"backfill","text":"Backfill a day with make backfill DATE=2026-01-31."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"schema checks","text":"Table schemas are validated with pandera in checks/schemas.py."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"alerts","text":"Failed runs page the on-call engineer through Opsgenie."}
+{"type":"entry","project":"sensors","kind":"decision","scope":"project","key":"dedup","text":"Duplicate readings are dropped by device_id and timestamp, keeping the latest."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"retention","text":"Raw files are deleted after 18 months."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"secrets","text":"Credentials are read from AWS Secrets Manager, prefix sensors/."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"bucket","text":"Landing files arrive in the bucket s3://sensor-landing."}
+{"type":"entry","project":"sensors","kind":"howto","scope":"project","key":"tests","text":"Run pytest with -m \"not slow\" for the quick suite."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"ml model","text":"The anomaly detector is an isolation forest in models/anomaly.py."}
+{"type":"entry","project":"sensors","kind":"decision","scope":"project","key":"timezone","text":"All timestamps are stored in UTC and converted only in reports."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"dashboard","text":"Dashboards are built in Metabase."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"late data","text":"Readings arriving more than 48 hours late go to the quarantine table."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"units","text":"Temperatures are stored in Kelvin."}
+{"type":"entry","project":"sensors","kind":"howto","scope":"project","key":"new sensor","text":"A new sensor type needs an entry in config/sensors.toml and a parser in parsers/."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"memory limit","text":"Workers are killed above 8 GB of memory."}
+{"type":"entry","project":"sensors","kind":"decision","scope":"project","key":"packaging","text":"Dependencies are managed with uv and locked in uv.lock."}
+{"type":"entry","project":"sensors","kind":"fact","scope":"project","key":"contact","text":"Marta owns the billing export."}
+{"type":"entry","project":"zeta","kind":"fact","scope":"project","key":"warehouse","text":"zeta keeps its warehouse in BigQuery."}
+{"type":"entry","project":"zeta","kind":"rule","scope":"project","key":"prod db","text":"zeta allows production queries only on Fridays."}
+{"type":"entry","project":"zeta","kind":"fact","scope":"project","key":"source api","text":"zeta reads from the Fieldline GraphQL API."}
+{"type":"entry","project":"zeta","kind":"howto","scope":"project","key":"backfill","text":"zeta backfills with airflow dags backfill."}
+{"type":"task","project":"sensors","chat":"ingest","prompt":"the nightly load stops halfway","text":"The loader crashed on empty CSV files; load_landing.py now skips zero byte objects."}
+{"type":"task","project":"sensors","chat":"ingest","prompt":"we get 429 errors from the vendor","text":"Added exponential backoff with jitter to teltonet_client.py after rate limit responses."}
+{"type":"task","project":"sensors","chat":"ingest","prompt":"some rows appear twice after a restart","text":"Made the load idempotent with a MERGE on a batch_id column."}
+{"type":"task","project":"sensors","chat":"ingest","prompt":"decimal commas break the parser","text":"Readings with decimal commas are now normalised in parsers/humidity.py."}
+{"type":"task","project":"sensors","chat":"transform","prompt":"the daily aggregation runs out of memory","text":"Switched aggregate_daily.py to lazy scanning with streaming collect."}
+{"type":"task","project":"sensors","chat":"transform","prompt":"daylight saving creates a missing hour","text":"Fixed the hourly rollup by grouping on UTC in rollup_hourly.sql."}
+{"type":"task","project":"sensors","chat":"transform","prompt":"averages are wrong for offline devices","text":"Gaps are no longer filled with zeros in impute.py; they stay null."}
+{"type":"task","project":"sensors","chat":"quality","prompt":"the anomaly model flags everything","text":"Retrained with contamination 0.01 and scaled the features in train.py."}
+{"type":"task","project":"sensors","chat":"quality","prompt":"a column type changed upstream","text":"Added a strict dtype check that rejects string battery_level values."}
+{"type":"task","project":"sensors","chat":"reports","prompt":"finance wants a monthly export","text":"Built billing_export.py that writes one XLSX sheet per customer."}
+{"type":"task","project":"sensors","chat":"reports","prompt":"the map shows sensors in the ocean","text":"Latitude and longitude were swapped in geo_join.py."}
+{"type":"task","project":"sensors","chat":"ops","prompt":"the container image is huge","text":"A multi stage Dockerfile cut the image from 2.1 GB to 600 MB."}
+{"type":"task","project":"sensors","chat":"ops","prompt":"the scheduler forgets runs after deploys","text":"Moved the Dagster instance storage to Postgres."}
+{"type":"task","project":"sensors","chat":"ops","prompt":"CI is slow","text":"Cached the uv download directory and split the tests into two jobs."}
+{"type":"task","project":"zeta","chat":"main","prompt":"the load stops halfway","text":"zeta loader failed on a corrupt Avro block."}
+{"type":"task","project":"zeta","chat":"main","prompt":"429 from the vendor","text":"zeta added a token bucket for Fieldline."}
+{"type":"task","project":"zeta","chat":"main","prompt":"monthly export for finance","text":"zeta exports invoices as PDF."}
+{"type":"filler","verbs":["Reformatted","Added logging to","Renamed variables in","Cleaned imports in","Updated comments in","Wrote a unit test for"],"parts":["the config loader","the CLI entry point","a helper module","the notebook runner","the sample fixtures","the retry decorator","the path utilities","the version script","the lint settings","the readme table"]}
+{"type":"case","id":"entry-0","group":"entry","prompt":"which database in the warehouse do we query?","need":["ANALYTICS_EU"]}
+{"type":"case","id":"entry-1","group":"entry","prompt":"on which port is Dagster scheduled?","need":["port 3070"]}
+{"type":"case","id":"entry-2","group":"entry","prompt":"how do I backfill one day?","need":["make backfill"]}
+{"type":"case","id":"entry-3","group":"entry","prompt":"welche Python Version nutzt das project?","need":["Python 3.12"],"mixed":true}
+{"type":"case","id":"entry-4","group":"entry","prompt":"where are the table schemas validated with pandera?","need":["checks/schemas.py"]}
+{"type":"case","id":"entry-5","group":"entry","prompt":"the Teltonet calls per hour, how many are allowed?","need":["600 calls"]}
+{"type":"case","id":"entry-6","group":"entry","prompt":"wich bucket do the landing files arive in?","need":["sensor-landing"],"mixed":true}
+{"type":"case","id":"entry-7","group":"entry","prompt":"add a new sensor type for CO2","need":["config/sensors.toml"]}
+{"type":"case","id":"entry-8","group":"entry","prompt":"¿dónde está el anomaly detector?","need":["models/anomaly.py"],"mixed":true}
+{"type":"case","id":"entry-9","group":"entry","prompt":"workers get killed, what is the memory limit?","need":["8 GB"]}
+{"type":"case","id":"synonym-10","group":"synonym","prompt":"who gets woken up when a job breaks at night?","need":["Opsgenie"]}
+{"type":"case","id":"synonym-11","group":"synonym","prompt":"how long do we hang on to the original uploads?","need":["18 months"]}
+{"type":"case","id":"synonym-12","group":"synonym","prompt":"where do the passwords and access keys come from?","need":["Secrets Manager"]}
+{"type":"case","id":"synonym-13","group":"synonym","prompt":"which charting tool do business people look at?","need":["Metabase"]}
+{"type":"case","id":"synonym-14","group":"synonym","prompt":"what happens to measurements that show up days afterwards?","need":["quarantine table"]}
+{"type":"case","id":"synonym-15","group":"synonym","prompt":"which scale are heat values saved in?","need":["Kelvin"]}
+{"type":"case","id":"synonym-16","group":"synonym","prompt":"how do I execute only the fast checks?","need":["not slow"]}
+{"type":"case","id":"synonym-17","group":"synonym","prompt":"whom do I ask about the invoicing file?","need":["Marta"]}
+{"type":"case","id":"synonym-18","group":"synonym","prompt":"Wie installiere ich eine neue Bibliothek?","need":["uv.lock"],"mixed":true}
+{"type":"case","id":"synonym-19","group":"synonym","prompt":"In welchem Speicherformat landen die Zwischenergebnisse?","need":["Parquet"],"mixed":true}
+{"type":"case","id":"synonym-20","group":"synonym","prompt":"¿cómo se eliminan las mediciones repetidas?","need":["device_id and timestamp"],"mixed":true}
+{"type":"case","id":"synonym-21","group":"synonym","prompt":"¿en qué zona horaria guardamos las fechas?","need":["stored in UTC"],"mixed":true}
+{"type":"case","id":"synonym-22","group":"synonym","prompt":"wich libary shoud I use for the new table transfomation?","need":["Use Polars"],"mixed":true}
+{"type":"case","id":"synonym-23","group":"synonym","prompt":"Woher kommen die Messwerte eigentlich?","need":["Teltonet REST API"],"mixed":true}
+{"type":"case","id":"earlier-24","group":"earlier","prompt":"the nightly load stopped halfway again","need":["zero byte"]}
+{"type":"case","id":"earlier-25","group":"earlier","prompt":"we are getting 429 errors from Teltonet","need":["exponential backoff"]}
+{"type":"case","id":"earlier-26","group":"earlier","prompt":"rows are duplicated after restarting the load","need":["batch_id"]}
+{"type":"case","id":"earlier-27","group":"earlier","prompt":"the daily aggregation is out of memory again","need":["streaming collect"]}
+{"type":"case","id":"earlier-28","group":"earlier","prompt":"Die Karte zeigt wieder Sensoren im Meer","need":["geo_join.py"],"mixed":true}
+{"type":"case","id":"earlier-29","group":"earlier","prompt":"el export mensual para finance necesita otra columna","need":["billing_export.py"],"mixed":true}
+{"type":"case","id":"earlier-30","group":"earlier","prompt":"the anomly model flags evrything again","need":["contamination 0.01"],"mixed":true}
+{"type":"case","id":"earlier-31","group":"earlier","prompt":"the docker image got big again","need":["multi stage"]}
+{"type":"case","id":"none-32","group":"none","prompt":"hi, can you help me for a minute?","need":[]}
+{"type":"case","id":"none-33","group":"none","prompt":"how does a Python generator work?","need":[]}
+{"type":"case","id":"none-34","group":"none","prompt":"what is the difference between a list and a tuple?","need":[]}
+{"type":"case","id":"none-35","group":"none","prompt":"explain what a database index is","need":[]}
+{"type":"case","id":"none-36","group":"none","prompt":"was ist ein Decorator in Python?","need":[],"mixed":true}
+{"type":"case","id":"none-37","group":"none","prompt":"¿cómo ordeno un diccionario por valor?","need":[],"mixed":true}
+{"type":"case","id":"none-38","group":"none","prompt":"write a regex that matches an email address","need":[]}
+{"type":"case","id":"none-39","group":"none","prompt":"thnaks, that was helpfull","need":[],"mixed":true}
