@@ -7,7 +7,7 @@ import { plainObject } from "../../lib/values";
 import { page, tasksOf } from "../chat/store";
 import { scopeIds, TITLES } from "../memory/entries";
 import { handoffFor } from "../memory/handoff";
-import { asking, rank, related, terms } from "../memory/recall";
+import { asking, rank, related, saysLittle, terms } from "../memory/recall";
 import { importOld } from "../memory/importOld";
 import type { Dirs } from "../memory/store";
 import { memoryWriter } from "../memory/writer";
@@ -18,7 +18,7 @@ const CHARS = 3.5; // a token, roughly
 const MEMORY_TOKENS = 2500;
 const RULES_CAP = 2500; // preferences and rules: nothing else takes their room
 const RELATED_CAP = 1500;
-const OTHER_FACTS = 800; // for a new thread, beside the facts that fit
+const OTHER_FACTS = 2500; // for a new thread, beside the facts that fit
 const GIVEN = 500;
 const NOTE_CAP = 1500; // ponytail: an undo note naming very long paths is cut here so the handoff keeps room
 
@@ -84,7 +84,7 @@ type Item = { title: string; text: string; id?: unknown; mark?: unknown; rule?: 
 
 // What the chat was last about: its latest prompts that say something, and what was left to do
 async function aboutChat(sessionId: string, prompt: string): Promise<string> {
-    const said = (await page(sessionId, {}, 20)).messages.flatMap((m) => (m.role === "user" && m.payload.message !== prompt && terms(m.payload.message).size >= 2 ? [m.payload.message.slice(0, 2000)] : []));
+    const said = (await page(sessionId, {}, 20)).messages.flatMap((m) => (m.role === "user" && m.payload.message !== prompt && !saysLittle(m.payload.message) ? [m.payload.message.slice(0, 2000)] : []));
     const last = (await tasksOf(sessionId, { last: 2 })).findLast((t) => t.status !== "running" && t.status !== "undone");
     return [...said.slice(-2), ...(last?.todos.filter((t) => !t.done).map((t) => t.text) ?? [])].join("\n");
 }
@@ -175,7 +175,7 @@ export async function contextFor(
     let left = total - head.reduce((n, p) => n + p.length + 2, 0);
     const told = new Date((session.told as Record<string, Date> | undefined)?.[agent] ?? 0);
     const had = new Set<string>(fresh ? [] : ((session.given as Record<string, string[]> | undefined)?.[agent] ?? []));
-    const asked = asking(prompt, asking(prompt).size < 2 ? await aboutChat(sessionId, prompt) : "");
+    const asked = asking(prompt, saysLittle(prompt) ? await aboutChat(sessionId, prompt) : "");
     const memory = await memoryItems({ sessionId, workspaceId, agent, asked, fresh, since: told, given: had, marks });
 
     // Rules and preferences first; then the handoff's state and last exchanges, fitting facts, related earlier work, and
@@ -188,8 +188,7 @@ export async function contextFor(
     const core = handoff?.(left - titled.length, false).length ?? 0;
     const factsRoom = Math.min(Math.floor(Math.min(window * 0.05, MEMORY_TOKENS) * CHARS) - rules.used, left - core - (core && titled.length + 2));
     const facts = fill(memory.facts, factsRoom, titles);
-    const others = fill(memory.others, Math.min(OTHER_FACTS, factsRoom - facts.used), titles);
-    left -= facts.used + others.used;
+    left -= facts.used;
 
     // Earlier tasks: of other chats, and of this one only what a new thread isn't told anyway
     const reserve = core ? RELATED_CAP : 0;
@@ -201,6 +200,9 @@ export async function contextFor(
     const lines = candidates.filter((c) => size + c.line.length + 1 <= room && (size += c.line.length + 1));
     if (lines.length) left -= relatedHead.length + size + 2;
     if (handoff) earlier = handoff(left - titled.length);
+
+    // The other facts go in what the handoff and earlier work leave
+    const others = fill(memory.others, Math.min(OTHER_FACTS, factsRoom - facts.used, left - (earlier ? titled.length + earlier.length + 2 : 0)), titles);
 
     const items = [...rules.taken, ...facts.taken, ...others.taken];
     const unshown = memory.rules.length - rules.taken.length;

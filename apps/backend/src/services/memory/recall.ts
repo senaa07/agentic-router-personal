@@ -12,52 +12,70 @@ el la los las un una unos unas y o pero si de del al en con por para que como cu
 const ENDINGS = /(ations?|ungen|ando|iendo|ados?|idos?|ing|ung|ern|ed|es|en|er|as|os|s|e|a|o)$/;
 const stem = (w: string) => (w.length > 3 ? w.replace(ENDINGS, (end) => (w.length - end.length >= 3 ? "" : end)) : w);
 
-// term -> weight. A file name, path, command flag or identifier is one term that counts most, and its parts count as words
+// term -> weight. A file name, path, flag or identifier is kept whole as "=name" (3), with and without its path and
+// extension; its parts are words that count less than a word of their own (0.5). A plain word is also "=word", so that
+// it finds the name it is, not a name it is only part of
 export function terms(text: string): Map<string, number> {
     const found = new Map<string, number>();
+    const set = (key: string, weight: number) => void (weight > (found.get(key) ?? 0) && found.set(key, weight));
     for (const raw of text.match(/[\p{L}\p{M}\p{N}_./\\-]+/gu) ?? []) {
         const whole = raw.replace(/^[./\\-]+|[./\\-]+$/g, "");
         if (!whole) continue;
         const name = /[_./\\]|\p{Ll}\p{Lu}|\p{L}\p{N}|\p{N}{3,}/u.test(whole);
-        if (name) found.set(whole.toLowerCase(), 3);
+        const low = whole.toLowerCase();
+        const base = low.split(/[/\\]/).at(-1)!;
+        if (name) for (const form of [low, base, base.replace(/(?<=.)\.[a-z0-9]{1,5}$/, "")]) set(`=${form}`, 3);
+        else if (low.length >= 4 && !STOP.has(low)) set(`=${low}`, 0.1); // not a word of its own: it only meets a name
         for (const part of whole.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2").split(/[\s_./\\-]+/)) {
             const word = part.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
             if (word.length < 2 || STOP.has(word)) continue;
-            const key = stem(word);
-            if (!found.has(key)) found.set(key, 1);
+            set(stem(word), name ? 0.5 : 1);
         }
     }
     return found;
 }
 
+const words = (asked: Map<string, number>) => [...asked.keys()].filter((t) => !t.startsWith("=")).length;
+export const saysLittle = (prompt: string) => words(terms(prompt)) < 2;
+// Thanks, a greeting or plain agreement and nothing else asks for nothing
+const CLOSING = /^(?:(?:thanks?|thx|you|ok(?:ay)?|great|good|nice|cool|perfect|awesome|looks?|sounds|works|it|that|this|so|much|very|hello|hi|hey|bye|yes|yeah|yep|sure|lgtm|danke|dank|dir|schön|super|gut|passt|alles|klar|hallo|ja|gracias|muchas|hola|vale|genial|bien|perfecto)(?![\p{L}\p{N}])[^\p{L}\p{N}]*)+$/iu;
+
 // What to look for. A prompt that says little ("continue", "yes do it") borrows the words of what the chat was about,
 // which count less than its own
 export function asking(prompt: string, context = ""): Map<string, number> {
+    if (CLOSING.test(prompt.trim())) return new Map();
     const asked = terms(prompt);
-    if (asked.size < 2) for (const [term, weight] of terms(context)) if (!asked.has(term)) asked.set(term, weight / 2);
+    if (words(asked) < 2) for (const [term, weight] of terms(context)) if (!asked.has(term)) asked.set(term, weight / 2);
     return asked;
 }
 
 // The items that fit the prompt, best first; among equals in the order given. A weak match is left out: wrong context
-// costs more than none
-export function rank<T extends { text: string }>(prompt: string | Map<string, number>, items: T[], termsOf: (item: T) => Map<string, number> = (i) => terms(i.text)): T[] {
+// costs more than none. single: one rare word is enough
+export function rank<T extends { text: string }>(prompt: string | Map<string, number>, items: T[], termsOf: (item: T) => Map<string, number> = (i) => terms(i.text), single = true): T[] {
     const asked = typeof prompt === "string" ? terms(prompt) : prompt;
     if (!asked.size || !items.length) return [];
     const matches = items.map((item) => {
         const own = termsOf(item);
-        return [...asked.keys()].filter((t) => own.has(t));
+        // "=word" on both sides is just the same word twice
+        return { own, found: [...asked.keys()].filter((t) => own.has(t) && !(t.startsWith("=") && own.get(t)! < 1 && asked.get(t)! < 1)) };
     });
     const df = new Map<string, number>();
-    for (const found of matches) for (const t of found) df.set(t, (df.get(t) ?? 0) + 1);
+    for (const m of matches) for (const t of m.found) df.set(t, (df.get(t) ?? 0) + 1);
     const n = items.length;
     const rare = (t: string) => df.get(t)! <= Math.max(2, n * 0.1);
-    const fits = (found: string[]) =>
-        // a name or command, two words of which one isn't everywhere, or one word hardly anything else has
-        found.some((t) => asked.get(t)! > 1 && rare(t)) ||
-        (found.length >= 2 && found.some(rare)) ||
-        found.some((t) => t.length >= 4 && df.get(t)! <= Math.max(1, n * 0.01));
+    const fits = ({ own, found }: (typeof matches)[number]) => {
+        const names = found.filter((t) => t.startsWith("="));
+        if (names.some(rare)) return true;
+        // the words a name is made of are not further matches beside it
+        const inNames = new Set(names.flatMap((t) => [...terms(t.slice(1)).keys()]));
+        const plain = found.filter((t) => !t.startsWith("=") && !inNames.has(t));
+        return (
+            (plain.length >= 2 && plain.some(rare)) ||
+            (single && plain.some((t) => t.length >= 4 && own.get(t)! >= 1 && df.get(t)! <= Math.max(1, n * 0.01)))
+        );
+    };
     return matches
-        .map((found, i) => ({ item: items[i]!, fits: fits(found), score: found.reduce((sum, t) => sum + asked.get(t)! * Math.log(1 + n / df.get(t)!), 0) }))
+        .map((m, i) => ({ item: items[i]!, fits: fits(m), score: m.found.reduce((sum, t) => sum + (t.startsWith("=") ? Math.max(asked.get(t)!, m.own.get(t)!) : asked.get(t)!) * Math.log(1 + n / df.get(t)!), 0) }))
         .filter((m) => m.fits)
         .sort((a, b) => b.score - a.score)
         .map((m) => m.item);
@@ -84,10 +102,11 @@ async function fillWorkspaces(): Promise<void> {
 const known = new Map<string, { text: string; terms: Map<string, number> }>();
 function termsOf(d: any) {
     const id = String(d._id);
+    const text = d.asked ? `${d.text}\n${d.asked}` : d.text;
     let hit = known.get(id);
-    if (hit?.text !== d.text) {
+    if (hit?.text !== text) {
         if (known.size >= 4 * NEWEST) known.clear();
-        known.set(id, (hit = { text: d.text, terms: terms(d.text) }));
+        known.set(id, (hit = { text, terms: terms(text) }));
     }
     return hit!.terms;
 }
@@ -98,9 +117,9 @@ export type Related = { id: string; line: string };
 export async function related(a: { workspaceId: string; asked: Map<string, number>; skip: (d: { id: string; sessionId: string; n: number }) => boolean }): Promise<Related[]> {
     if (!a.asked.size) return [];
     await fillWorkspaces();
-    const summaries = await SummaryModel.find({ w: a.workspaceId, level: 0 }).sort({ at: -1 }).limit(NEWEST).select("s fromN text at").lean<any[]>();
+    const summaries = await SummaryModel.find({ w: a.workspaceId, level: 0 }).sort({ at: -1 }).limit(NEWEST).select("s fromN text asked at").lean<any[]>();
     const open = summaries.filter((d) => !d.text.startsWith(UNDONE) && !a.skip({ id: String(d._id), sessionId: String(d.s), n: d.fromN }));
-    const best = rank(a.asked, open, termsOf).slice(0, SHOWN);
+    const best = rank(a.asked, open, termsOf, false).slice(0, SHOWN);
     if (!best.length) return [];
     const chats = await SessionModel.find({ _id: { $in: best.map((d) => d.s) }, workspace: a.workspaceId }).select("name title").lean<any[]>();
     const tasks = await ChatTaskModel.find({ $or: best.map((d) => ({ s: d.s, n: d.fromN })) }).select("s n agent status").lean<any[]>();

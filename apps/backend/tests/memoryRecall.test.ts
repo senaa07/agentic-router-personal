@@ -110,3 +110,12 @@ test("a caught-up provider is given only what fits", async () => {
     await saveEntry({ kind: "fact", scope: "user", text: "The office is on the third floor.", pinned: true });
     expect(await tell(id, "continue")).toBe("");
 });
+
+test("earlier work is found by what was asked too, and thanks bring nothing", async () => {
+    const other = await chat(here, { name: "Old" });
+    await did(other, "Changed the rounding; tests pass.");
+    await SummaryModel.updateMany({}, { asked: "the invoice amounts are off by a cent" });
+    const id = await chat(here, { threads: { claude: "t" }, told: { claude: new Date() } });
+    expect(await tell(id, "why are the invoice amounts wrong?")).toContain("Changed the rounding");
+    expect(await tell(id, "thanks!")).toBe("");
+});

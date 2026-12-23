@@ -36,6 +36,8 @@ const UNUSABLE = /usable|unusable|empty summary|summary was empty/i;
 // A long reply loses its middle: the conclusion is at the end
 export const ends = (text: string) => (text.length <= CUT ? text : `${text.slice(0, 1500)}\n[...]\n${text.slice(-2500)}`);
 const HIDDEN = "(left out: it looked like a secret)";
+// The start of the prompt, to find the task by; nothing if it holds a secret
+const askedBy = (prompt: string) => (looksSecret(prompt) ? "" : prompt.replace(/\s+/g, " ").trim().slice(0, 300));
 const summaryText = (text: string, max: number) => {
     const line = text.replace(/\s+/g, " ").trim();
     return looksSecret(line) ? HIDDEN : line.slice(0, max);
@@ -155,7 +157,7 @@ export function makeWriter(extractor: Extractor = real) {
 
     // The handoff still has something of a task the model can't read
     async function skip(sessionId: string, task: StoredTask) {
-        await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: task.n }, { $set: { toN: task.n, text: summaryText(task.prompt, 400) || "(no prompt)" } }, { upsert: true });
+        await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: task.n }, { $set: { toN: task.n, text: summaryText(task.prompt, 400) || "(no prompt)", asked: askedBy(task.prompt) } }, { upsert: true });
     }
 
     async function readBatch(sessionId: string, workspace: unknown, tasks: StoredTask[], signal: AbortSignal) {
@@ -186,7 +188,7 @@ export function makeWriter(extractor: Extractor = real) {
         for (const { n, text } of got.summaries) {
             if (!tasks.some((t) => t.n === n) || typeof text !== "string" || !text.trim()) continue;
             const line = summaryText(text, 400);
-            await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: n }, { $set: { toN: n, text: undone.has(n) ? UNDONE + line : line } }, { upsert: true });
+            await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: n }, { $set: { toN: n, text: undone.has(n) ? UNDONE + line : line, asked: askedBy(tasks.find((t) => t.n === n)!.prompt) } }, { upsert: true });
         }
         await exportMemory(workspaceId).catch((e) => console.error(`Couldn't write memories.md: ${errorKind(e)}`));
     }
