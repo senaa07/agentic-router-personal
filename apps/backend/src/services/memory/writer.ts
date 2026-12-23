@@ -1,0 +1,172 @@
+// The only thing that writes memory from chats: finished tasks queue up per chat and are read in batches by a small model,
+// in the background, one update at a time in the whole app.
+import type { MemoryStatus } from "commons/types";
+import { MemoryModel, SessionModel, SummaryModel, WorkspaceModel } from "db/client";
+import type { Client } from "../../lib/client";
+import { errorKind } from "../../lib/errors";
+import { record } from "../../lib/metrics";
+import { modelsInUse } from "../../lib/running";
+import { messagesOfTasks, tasksOf, type StoredTask } from "../chat/store";
+import { applyOps, exportMemory, scopeIds, type Said } from "./entries";
+import * as real from "./extract";
+import type { Known, Turn } from "./extract";
+import { dirsFor, readSteps } from "./store";
+
+export type Extractor = Pick<typeof real, "extract" | "condense" | "memoryModel">;
+
+const BATCH = 10; // tasks per model call, and how many queued tasks start an update
+const IDLE_MS = 120_000;
+const BUSY_MS = 30_000;
+const TIMEOUT_MS = 300_000;
+const BACKLOG = 200; // ponytail: a chat from before the memory starts this far back; older tasks stay in the conversation files
+const GROUP = 50; // summaries of one level that make one of the next
+const CUT = 4000; // characters of a prompt or an answer the model reads
+
+export function makeWriter(extractor: Extractor = real) {
+    const state = new Map<string, { running?: boolean; lastAt?: string; error?: string }>();
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const queued = new Map<string, Promise<void>>(); // waiting, not yet started
+    let tail: Promise<unknown> = Promise.resolve();
+    let current: AbortController | undefined;
+    let tabs: Client | undefined; // any tab's broadcast reaches all of them
+
+    const changed = () => tabs?.broadcast({ type: "memories-changed", payload: {} });
+    const of = (sessionId: string) => state.get(sessionId) ?? state.set(sessionId, {}).get(sessionId)!;
+
+    function later(sessionId: string, ms: number) {
+        clearTimeout(timers.get(sessionId));
+        const timer = setTimeout(() => void update(sessionId), ms);
+        timer.unref?.();
+        timers.set(sessionId, timer);
+    }
+
+    // Queues an update; resolves when it is over. Never rejects: the reason is in the status
+    function update(sessionId: string, client?: Client): Promise<void> {
+        tabs = client ?? tabs;
+        clearTimeout(timers.get(sessionId));
+        const waiting = queued.get(sessionId);
+        if (waiting) return waiting;
+        const work = tail.then(async () => {
+            queued.delete(sessionId);
+            if (modelsInUse.length) return later(sessionId, BUSY_MS);
+            const s = of(sessionId);
+            const t = performance.now();
+            s.running = true;
+            current = new AbortController();
+            try {
+                if (await readQueue(sessionId, AbortSignal.any([current.signal, AbortSignal.timeout(TIMEOUT_MS)]))) {
+                    s.lastAt = new Date().toISOString();
+                    record("memory update", performance.now() - t);
+                }
+                delete s.error;
+            } catch (e) {
+                // Stopped to make room for a local model: not a failure
+                if (current.signal.aborted) later(sessionId, BUSY_MS);
+                else {
+                    s.error = (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 300);
+                    console.error(`Couldn't update the memory: ${errorKind(e)}`);
+                }
+            } finally {
+                s.running = false;
+                current = undefined;
+                changed();
+            }
+        });
+        tail = work.catch((e) => console.error(`Couldn't update the memory: ${errorKind(e)}`));
+        queued.set(sessionId, work);
+        return work;
+    }
+
+    // True if anything was read. A batch is marked read only after all of it is saved
+    async function readQueue(sessionId: string, signal: AbortSignal): Promise<boolean> {
+        let read = false;
+        while (!modelsInUse.length) {
+            signal.throwIfAborted();
+            const session = await SessionModel.findById(sessionId).select("workspace memoryUpTo lastTask").lean<any>();
+            if (!session) return read;
+            const last: number = session.lastTask ?? 0;
+            const upTo: number = session.memoryUpTo ?? Math.max(0, last - BACKLOG);
+            if (upTo >= last) break;
+            const found = await tasksOf(sessionId, { ns: Array.from({ length: Math.min(BATCH, last - upTo) }, (_, i) => upTo + 1 + i) });
+            const running = found.find((t) => t.status === "running");
+            const batch = found.filter((t) => t.status !== "undone" && (!running || t.n < running.n));
+            const to = running ? running.n - 1 : Math.min(last, upTo + BATCH);
+            if (to <= upTo) break;
+            if (batch.length) await readBatch(sessionId, session.workspace, batch, signal);
+            await SessionModel.updateOne({ _id: sessionId }, { $max: { memoryUpTo: to } });
+            read = true;
+        }
+        await condenseLevel(sessionId, 1, signal);
+        await condenseLevel(sessionId, 2, signal);
+        return read;
+    }
+
+    async function readBatch(sessionId: string, workspace: unknown, tasks: StoredTask[], signal: AbortSignal) {
+        if (!(await extractor.memoryModel())) throw new Error("No model for the memory is set up.");
+        const workspaceId = String(workspace);
+        const name = (await WorkspaceModel.findById(workspaceId).select("name").lean<any>())?.name ?? "";
+        const dirs = dirsFor({ id: workspaceId, name }, sessionId);
+        const messages = await messagesOfTasks(sessionId, tasks.map((t) => t.n));
+        const said: Said[] = [];
+        const turns: Turn[] = [];
+        for (const t of tasks) {
+            const reply = messages.findLast((m) => m.n === t.n && m.role === "assistant");
+            const steps = await readSteps(dirs.session, t).catch((e) => (console.warn("Couldn't read steps for the memory:", e?.code ?? e?.name), []));
+            const files = [...new Set(steps.flatMap((s) => s.files.map((f) => f.path)))].slice(0, 30);
+            turns.push({ n: t.n, agent: t.agent, status: t.status, prompt: t.prompt.slice(0, CUT), reply: (reply?.payload.message ?? "").slice(0, CUT), files });
+            said.push({ n: t.n, agent: t.agent, at: t.startedAt, seq: messages.find((m) => m.id === t.messageId)?.seq });
+        }
+        const ids = { sessionId, workspaceId };
+        const active = await MemoryModel.find({ scopeId: { $in: scopeIds(ids) }, status: "active" }).sort({ updatedAt: -1 }).limit(100).lean<any[]>();
+        const known: Known[] = active.map((d) => ({ id: String(d._id), kind: d.kind, scope: d.scope, ...(d.key && { key: d.key }), text: d.text, saidBy: d.saidBy }));
+        const got = await extractor.extract({ known, turns }, signal);
+        // The chat may have been deleted, or tasks undone, while the model worked
+        if (!(await SessionModel.exists({ _id: sessionId }))) return;
+        const now = await tasksOf(sessionId, { ns: tasks.map((t) => t.n) });
+        const undone = new Set(now.filter((t) => t.status === "undone").map((t) => t.n));
+        await applyOps(got.ops.filter((o) => !undone.has(o.n)), ids, said);
+        for (const { n, text } of got.summaries) {
+            if (!tasks.some((t) => t.n === n) || typeof text !== "string" || !text.trim()) continue;
+            const line = text.replace(/\s+/g, " ").trim().slice(0, 400);
+            await SummaryModel.updateOne({ s: sessionId, level: 0, fromN: n }, { $set: { toN: n, text: undone.has(n) ? UNDONE + line : line } }, { upsert: true });
+        }
+        await exportMemory(workspaceId).catch((e) => console.error(`Couldn't write memory.md: ${errorKind(e)}`));
+    }
+
+    async function condenseLevel(sessionId: string, level: 1 | 2, signal: AbortSignal) {
+        for (;;) {
+            const done = await SummaryModel.findOne({ s: sessionId, level }).sort({ fromN: -1 }).lean<any>();
+            const below = await SummaryModel.find({ s: sessionId, level: level - 1, fromN: { $gt: done?.toN ?? 0 } }).sort({ fromN: 1 }).limit(GROUP).lean<any[]>();
+            if (below.length < GROUP) return;
+            const text = (await extractor.condense(below.map((d) => d.text), signal)).replace(/\s+/g, " ").trim().slice(0, 1200);
+            if (!text) throw new Error("The model's summary was empty.");
+            await SummaryModel.updateOne({ s: sessionId, level, fromN: below[0].fromN }, { $set: { toN: below.at(-1).toN, text } }, { upsert: true });
+        }
+    }
+
+    return {
+        update,
+        // After a run: at once when enough tasks wait, else once the chat has been quiet
+        async taskFinished(sessionId: string, client?: Client) {
+            tabs = client ?? tabs;
+            const session = await SessionModel.findById(sessionId).select("memoryUpTo lastTask").lean<any>();
+            if (!session) return;
+            if ((session.lastTask ?? 0) - (session.memoryUpTo ?? 0) >= BATCH) void update(sessionId);
+            else later(sessionId, IDLE_MS);
+        },
+        // A local model is about to run
+        pause() {
+            current?.abort();
+        },
+        async status(sessionId?: string): Promise<MemoryStatus> {
+            const model = await extractor.memoryModel();
+            const session = sessionId ? await SessionModel.findById(sessionId).select("memoryUpTo lastTask").lean<any>() : null;
+            const s = (sessionId && state.get(sessionId)) || {};
+            const pending = session ? Math.min(BACKLOG, Math.max(0, (session.lastTask ?? 0) - (session.memoryUpTo ?? 0))) : 0;
+            return { model, pending, running: !!s.running || (!!sessionId && queued.has(sessionId)), ...(s.lastAt && { lastAt: s.lastAt }), ...(s.error && { error: s.error }) };
+        },
+    };
+}
+
+export const UNDONE = "(undone) ";
+export const memoryWriter = makeWriter();
