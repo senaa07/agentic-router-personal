@@ -143,3 +143,62 @@ test("a tab that doesn't keep up is closed, and a message that is too long is re
     expect(long).toMatchObject({ type: "error", payload: { message: expect.stringContaining("too long") } });
     expect("sessionId" in (long as any).payload).toBe(false);
 });
+
+// A real socket this time. The client is bare TCP: ws's own pause() does nothing under Bun
+test("a client that stops reading is cut off once 8 MB wait for it", async () => {
+    const { WebSocketServer } = await import("ws");
+    const { connect } = await import("node:net");
+    const { Tab } = await import("../src/server/connection");
+    const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise((r) => server.on("listening", r));
+    const accepted = new Promise<import("ws").WebSocket>((r) => server.on("connection", r));
+    const client = connect((server.address() as { port: number }).port, "127.0.0.1", () => {
+        client.write("GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+        client.pause();
+    });
+    try {
+        const socket = await accepted;
+        let closed = false;
+        socket.on("close", () => (closed = true));
+        const tab = new Tab(socket);
+        tab.release();
+        const piece = { type: "notice", payload: { sessionId: "s", title: "t", text: "x".repeat(1024 * 1024) } } as const;
+        let sent = 0;
+        for (; sent < 64 && socket.readyState === 1; sent++) {
+            await tab.send(piece);
+            await Bun.sleep(5);
+        }
+        expect(sent).toBeLessThan(40); // 8 MB, and what the system itself takes
+        for (let i = 0; i < 100 && !closed; i++) await Bun.sleep(10);
+        expect(closed).toBe(true);
+    } finally {
+        client.destroy();
+        server.close();
+    }
+}, 20_000);
+
+test("Stop keeps what was said, once, and ends the live state in order", async () => {
+    const { stopRun } = await import("../src/api/chat");
+    const s = await newSession();
+    let during: Awaited<ReturnType<typeof open>> | undefined;
+    claudeAdapter.run = async (ctx) => {
+        ctx.onText("half ");
+        ctx.onToolUse({ name: "Edit", file: "a.ts" });
+        ctx.onText("an answer");
+        await stopRun({ type: "stop-run", payload: { sessionId: s } });
+        ctx.onText(" that must not show"); // after Stop
+        during = await open(s);
+        return { type: "stopped", message: "" };
+    };
+    seen.length = 0;
+    const answer = (await sendMessage(client, { sessionId: s, message: "stop me" })) as any;
+
+    expect(during!.live).toMatchObject({ text: "half an answer", stopping: true, tools: [{ name: "Edit" }] });
+    expect(answer.payload.message.payload).toMatchObject({ type: "stopped", message: "half an answer", tools: [{ name: "Edit" }] });
+    const order = seen.flatMap((m) => (m.type === "text-delta" ? [m.payload.text] : m.type === "tool-use" ? ["tool"] : []));
+    expect(order).toEqual(["half ", "tool", "an answer"]);
+    const after = await open(s);
+    expect([after.live, after.session.running, after.session.continuable]).toEqual([undefined, false, 1]);
+    expect(after.messages.map((m) => m.payload.message)).toEqual(["stop me", "half an answer"]);
+    expect(readFileSync(join(ROOT, "session", `p-${s}`, "conversation-0001.md"), "utf8").match(/half an answer/g)).toHaveLength(1);
+});
