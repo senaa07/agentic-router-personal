@@ -7,7 +7,7 @@ import { record } from "../../lib/metrics";
 import { plainObject } from "../../lib/values";
 import { page, tasksOf } from "../chat/store";
 import { scopeIds, TITLES } from "../memory/entries";
-import { nearness, pauseVectors, vectorsLater, vectorsOf, whileSending } from "../memory/vectors";
+import { meaningModel, nearness, pauseVectors, vectorsLater, vectorsOf, whileSending } from "../memory/vectors";
 import { handoffFor } from "../memory/handoff";
 import { asking, rank, related, saysLittle, terms } from "../memory/recall";
 import { importOld } from "../memory/importOld";
@@ -126,12 +126,14 @@ async function memoryItems(a: { sessionId: string; workspaceId: string; agent: A
     const fitting = rank(a.asked, unheard, wordsOf, true, a.near && ((d) => a.near!.get(String(d._id))));
     const used = (d: any) => new Date(d.lastUsedAt ?? 0).getTime();
     const matched = new Set(fitting);
+    // Without the embedding model a synonym can't be told from filling, so there all of them may go
+    const cap = a.fresh && (await meaningModel()) ? OTHERS : Infinity;
     // The best of the rest, not all of it: by closeness where there are vectors, else pinned, then the last used
     const close = (d: any) => a.near?.get(String(d._id));
     const others = a.fresh
         ? unheard.filter((d) => !ruled(d) && !matched.has(d) && (d.pinned || !a.near || (close(d) ?? 1) >= FLOOR))
               .sort((x, y) => Number(y.pinned) - Number(x.pinned) || (close(y) ?? 0) - (close(x) ?? 0) || used(y) - used(x) || new Date(y.updatedAt).getTime() - new Date(x.updatedAt).getTime())
-              .slice(0, a.near ? OTHERS : Infinity) // by words alone a synonym can't be told from filling
+              .slice(0, cap)
         : [];
     // Doubted: a change the user hasn't confirmed yet, or a newer fact that says it differently
     const doubted = new Set<string>(await MemoryModel.distinct("replaces", { ...scope, status: "unsure" }));
