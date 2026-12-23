@@ -224,3 +224,17 @@ test("each provider of the chat is told once, and the other chat too", async () 
     expect((await of(A)).pendingNote).toBeUndefined();
     expect((await of(B)).pendingNote).toContain("a.txt");
 });
+
+test("snapshots before the last 200 tasks are dropped; such a task says it is too old", async () => {
+    const { dropBefore, diff } = await import("../src/services/history/history");
+    const dirs = dirsFor(workspace, A);
+    mkdirSync(dirs.history, { recursive: true });
+    const repo = await openRepo(dirs.history, project, A);
+    const take = async (text: string) => (await write("a.txt", text), snapshot(repo));
+    const [old, cut, last] = [await take("1"), await take("2"), await take("3")];
+    await dropBefore(dirs.history, [cut], "now");
+    expect((await diff(repo, cut, last)).map((f) => f.path)).toEqual(["a.txt"]);
+    await expect(diff(repo, old, last)).rejects.toThrow();
+    for (let i = 0; i <= 200; i++) await chat.addTask(A, { agent: "claude", prompt: "p", messageId: `m${i}`, status: "done", todos: [], startedAt: "", base: last });
+    await expect(previewUndo(A, { n: 1 })).rejects.toThrow(/too old/);
+});

@@ -3,7 +3,7 @@ import { SessionModel, WorkspaceModel } from "db/client";
 import type { Task, TaskStep, UndoPreview } from "commons/types";
 import { realPath } from "../../adapters/index";
 import { firstLine, plainObject } from "../../lib/values";
-import { compose, CURSOR_FILE, entryAt, ignoredRemovals, openRepo, restore, sameEntry, snapshot, snapshotDiff, DIFF_LIMIT, type Entry, type Repo } from "../history/history";
+import { compose, CURSOR_FILE, dropBefore, entryAt, ignoredRemovals, openRepo, restore, sameEntry, snapshot, snapshotDiff, DIFF_LIMIT, type Entry, type Repo } from "../history/history";
 import { takeBack, type Action, type Change } from "../history/merge";
 import { dirsFor, planUndo, readSteps, writeCheckpoint, writeSessionFile, type Dirs, type StepLine, type UndoPlan } from "../memory/store";
 import { onTasksRestored, onTasksUndone } from "../memory/undone";
@@ -71,6 +71,20 @@ export async function listSteps(sessionId: string, n: number): Promise<TaskStep[
     if (!task) throw new Error("Task not found.");
     // Without the snapshot ids and command output
     return (await readSteps(dirs.session, task)).map(({ output, before, after, kind, ...s }) => s);
+}
+
+// At start, in the background
+export async function pruneSnapshots(): Promise<void> {
+    const cuts = new Map<string, string[]>(); // history folder -> the oldest snapshot each long chat keeps
+    const chats = await SessionModel.find({ lastTask: { $gt: KEPT_TASKS } }).select("workspace").lean();
+    for (const chat of chats) {
+        const workspace = await WorkspaceModel.findById(chat.workspace);
+        const [oldest] = await tasksOf(String(chat._id), { last: KEPT_TASKS });
+        if (!workspace || !oldest) continue;
+        const { history } = dirsFor({ id: String(workspace._id), name: workspace.name }, String(chat._id));
+        cuts.set(history, [...(cuts.get(history) ?? []), oldest.base]);
+    }
+    for (const [dir, list] of cuts) await dropBefore(dir, list).catch((e) => console.error(`Couldn't pack the snapshots: ${firstLine(String(e?.message ?? e))}`));
 }
 
 // What one task changed, as one diff: only its own files, also when it has been undone since

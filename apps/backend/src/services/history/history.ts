@@ -411,6 +411,18 @@ export async function snapshotDiff(repo: Repo, from: string, to: string): Promis
     return { diff: out.length > DIFF_LIMIT ? out.slice(0, DIFF_LIMIT + 1) : out, files };
 }
 
+// Forgets the snapshots before each of `cuts` (the first one a chat still needs) and packs the repository.
+// git's shallow list makes a commit count as the first of its chain, so the ids in the step logs stay as they are.
+export async function dropBefore(dir: string, cuts: string[], expire = "1.hour.ago"): Promise<void> {
+    if (!(await Bun.file(join(dir, "HEAD")).exists())) return;
+    const repo: Repo = { dir, workTree: dir, index: join(dir, "index-gc"), ref: "" };
+    const found: string[] = [];
+    for (const cut of cuts) if ((await run(repo, ["cat-file", "-e", `${cut}^{commit}`])).code === 0) found.push(cut);
+    if (found.length) await Bun.write(join(dir, "shallow"), found.sort().join("\n") + "\n");
+    // Not --prune=now: a run that started meanwhile has objects nothing points to yet
+    await git(repo, ["gc", "--quiet", `--prune=${expire}`]);
+}
+
 export async function dropSession(dir: string, sessionId: string): Promise<void> {
     const repo: Repo = { dir, workTree: dir, index: join(dir, `index-${sessionId}`), ref: `refs/sessions/${sessionId}` };
     if (await Bun.file(join(dir, "HEAD")).exists()) await git(repo, ["update-ref", "-d", repo.ref]);
