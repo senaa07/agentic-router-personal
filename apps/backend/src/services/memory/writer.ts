@@ -28,6 +28,7 @@ export function makeWriter(extractor: Extractor = real) {
     const queued = new Map<string, Promise<void>>(); // waiting, not yet started
     let tail: Promise<unknown> = Promise.resolve();
     let current: AbortController | undefined;
+    let pausedUntil = 0; // a local run takes a moment to claim its model
     let tabs: Client | undefined; // any tab's broadcast reaches all of them
 
     const changed = () => tabs?.broadcast({ type: "memories-changed", payload: {} });
@@ -48,7 +49,7 @@ export function makeWriter(extractor: Extractor = real) {
         if (waiting) return waiting;
         const work = tail.then(async () => {
             queued.delete(sessionId);
-            if (modelsInUse.length) return later(sessionId, BUSY_MS);
+            if (modelsInUse.length || Date.now() < pausedUntil) return later(sessionId, BUSY_MS);
             const s = of(sessionId);
             // Not an error to log: the turns stay queued until there is a model
             if (!(await extractor.memoryModel().catch(() => null))) return void ((s.error = "No model for the memory is set up."), changed());
@@ -158,6 +159,7 @@ export function makeWriter(extractor: Extractor = real) {
         },
         // A local model is about to run
         pause() {
+            pausedUntil = Date.now() + 10_000;
             current?.abort();
         },
         async status(sessionId?: string): Promise<MemoryStatus> {

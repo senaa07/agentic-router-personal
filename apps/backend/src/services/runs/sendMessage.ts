@@ -5,7 +5,7 @@ import { SessionModel, WorkspaceModel } from "db/client";
 import { resolveRun, skippedNote } from "../marketplace/resolve";
 import { busyWorkspaces, runningSessions } from "../../lib/running";
 import { errorKind } from "../../lib/errors";
-import { getAdapter, realPath, requireAvailable, unsafeWorkspace, type EditMode } from "../../adapters/index";
+import { getAdapter, requireAvailable, unsafeWorkspace, type EditMode } from "../../adapters/index";
 import { getSettings } from "../settings/settings";
 import type { Client } from "../../lib/client";
 import { startTask } from "./tasks";

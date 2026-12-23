@@ -195,3 +195,20 @@ test("D2: a fork carries what the thread was told, and its rules start checking 
     expect(await reload(made.payload.id)).toMatchObject({ pendingNote: "undo note", noteSeenBy: ["claude"], compacted: ["claude"] });
     expect(await readFile(rulesFile(dirs(made.payload.id)), "utf8")).toContain("Checked up to task 0");
 });
+
+test("a provider that compacted its own thread is given the memory again", async () => {
+    const { saveEntry } = await import("../src/services/memory/entries");
+    await saveEntry({ kind: "rule", scope: "user", text: "Keep answers short.", pinned: false });
+    let compact = false;
+    const calls = fake(claudeAdapter, (ctx) => (ctx.onSession("t"), { type: "result", message: "ok", ...(compact && { compacted: true }) }));
+    const s = await newSession("claude");
+    await send(s._id, "one");
+    expect(calls[0]!.context).toContain("Keep answers short.");
+    compact = true;
+    await send(s._id, "two");
+    expect(calls[1]!.context ?? "").not.toContain("Keep answers short."); // told already
+    expect((await reload(s._id)).compacted).toEqual(["claude"]);
+    compact = false;
+    await send(s._id, "three");
+    expect(calls[2]!.context).toContain("Keep answers short.");
+});
