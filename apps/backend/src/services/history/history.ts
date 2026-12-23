@@ -18,7 +18,7 @@ async function git(repo: Repo, args: string[], literal = true): Promise<string> 
     return out;
 }
 
-function gitEnv(repo: Repo, literal: boolean): Record<string, string> {
+export function gitEnv(repo: Repo, literal: boolean): Record<string, string> {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
         if (v !== undefined && !k.startsWith("GIT_")) env[k] = v;
@@ -41,7 +41,7 @@ function gitEnv(repo: Repo, literal: boolean): Record<string, string> {
 }
 
 // Like git(), but returns the exit code instead of throwing, and can feed stdin
-async function run(repo: Repo, args: string[], literal = true, input?: string) {
+export async function run(repo: Repo, args: string[], literal = true, input?: string) {
     const env = gitEnv(repo, literal);
     if (args[0] === "init") delete env.GIT_WORK_TREE; // git refuses a work tree on a bare init
     // cwd: git resolves paths against it, not against the backend process dir

@@ -39,7 +39,8 @@ function handle(msg: IncomingMessgageType, client: Client): Promise<OutgoingMess
         case "list-steps":
         case "undo-preview":
         case "undo":
-        case "redo": return undoMessage(client, msg);
+        case "redo":
+        case "task-diff": return undoMessage(client, msg);
         case "list-skills": return listSkills(msg);
         case "update-session-tools": return updateSessionTools(msg);
         case "create-skill": return createSkill(msg);

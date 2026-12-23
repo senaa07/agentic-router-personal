@@ -1,10 +1,12 @@
 // Undo and redo of the file changes of a chat's tasks
 import { SessionModel, WorkspaceModel } from "db/client";
-import type { Task, TaskStep } from "commons/types";
+import type { Task, TaskStep, UndoPreview } from "commons/types";
 import { realPath } from "../../adapters/index";
 import { firstLine, plainObject } from "../../lib/values";
-import { CURSOR_FILE, diff, ignoredRemovals, openRepo, restore, snapshot } from "../history/history";
-import { dirsFor, planUndo, readSteps, writeCheckpoint, writeSessionFile, type Dirs, type StepLine } from "../memory/store";
+import { compose, CURSOR_FILE, entryAt, ignoredRemovals, openRepo, restore, sameEntry, snapshot, snapshotDiff, DIFF_LIMIT, type Entry, type Repo } from "../history/history";
+import { takeBack, type Action, type Change } from "../history/merge";
+import { dirsFor, planUndo, readSteps, writeCheckpoint, writeSessionFile, type Dirs, type StepLine, type UndoPlan } from "../memory/store";
+import { onTasksRestored, onTasksUndone } from "../memory/undone";
 import { setTask, tasksOf, type StoredTask } from "../chat/store";
 
 // --- Undo and redo ---
@@ -50,7 +52,11 @@ async function rewriteFiles(sessionId: string, ns: number[]) {
     }
 }
 
+export const KEPT_TASKS = 200; // older snapshots are dropped at start
+
+// tasks: all from the undone one on
 async function plan(tasks: StoredTask[], dirs: Dirs, from: { n: number; step?: number }) {
+    if (tasks.length > KEPT_TASKS) throw new Error(`Task ${from.n} is too old to undo: only the last ${KEPT_TASKS} tasks of a chat can be.`);
     const steps = new Map<number, StepLine[]>();
     for (const t of tasks) steps.set(t.n, await readSteps(dirs.session, t));
     const p = planUndo(tasks, steps, from);
@@ -67,6 +73,20 @@ export async function listSteps(sessionId: string, n: number): Promise<TaskStep[
     return (await readSteps(dirs.session, task)).map(({ output, before, after, kind, ...s }) => s);
 }
 
+// What one task changed, as one diff: only its own files, also when it has been undone since
+export async function taskDiff(sessionId: string, n: number): Promise<{ diff: string; files: string[]; cut: boolean }> {
+    const { dirs, path } = await load(sessionId);
+    const [task] = await tasksOf(sessionId, { ns: [n] });
+    if (!task) throw new Error("Task not found.");
+    if ((await tasksOf(sessionId, { from: n })).length > KEPT_TASKS) throw new Error(`Task ${n} is too old: its snapshots are no longer kept.`);
+    const items = planUndo([{ ...task, status: "done" }], new Map([[n, await readSteps(dirs.session, { ...task, undoneFrom: undefined })]]), { n }).items.filter((i) => i.path !== CURSOR_FILE);
+    if (!items.length) return { diff: "", files: [], cut: false };
+    const repo = await openFor(sessionId, dirs, path);
+    const side = async (commit: (i: (typeof items)[number]) => string) => compose(repo, task.base, await Promise.all(items.map(async (i) => ({ path: i.path, entry: await entryAt(repo, commit(i), i.path) }))));
+    const { diff, files } = await snapshotDiff(repo, await side((i) => i.from), await side((i) => i.last));
+    return { diff: diff.slice(0, DIFF_LIMIT), files, cut: diff.length > DIFF_LIMIT };
+}
+
 // The latest task that isn't undone and recorded a file change: what a typed /undo means
 export async function latestChangedTask(sessionId: string): Promise<number> {
     const { dirs } = await load(sessionId);
@@ -76,20 +96,64 @@ export async function latestChangedTask(sessionId: string): Promise<number> {
     throw new Error("There are no file changes to undo.");
 }
 
-export async function previewUndo(sessionId: string, from: { n: number; step?: number }): Promise<{ path: string; changedSince: boolean }[]> {
-    const { dirs, path } = await load(sessionId);
-    const planned = await plan(await tasksOf(sessionId, { from: from.n }), dirs, from);
-    const repo = await openFor(sessionId, dirs, path);
-    const hidden = await ignoredRemovals(repo, planned.items); // undo would leave these alone
-    const items = planned.items.filter((i) => !hidden.has(i.path));
-    if (!items.length) throw new Error("There are no file changes to undo.");
-    const now = await snapshot(repo, items.map((i) => i.path));
-    // One diff per distinct "last" state; the paths that differ from what we left there were changed since
-    const changed = new Map<string, Set<string>>();
-    for (const { last } of items) {
-        if (!changed.has(last)) changed.set(last, new Set((await diff(repo, last, now)).map((f) => f.path)));
+type Planned = { path: string; now: Entry; entry: Entry; action: Action; changedSince: boolean };
+
+// What an undo would do to each file, worked out against `input` without touching the project
+async function work(repo: Repo, items: UndoPlan["items"], input: (path: string) => Promise<Entry>, overwrite: Set<string>): Promise<Planned[]> {
+    const out: Planned[] = [];
+    for (const item of items) {
+        const changes: Change[] = [];
+        for (const c of item.changes) {
+            const next = { before: await entryAt(repo, c.before, item.path), after: await entryAt(repo, c.after, item.path) };
+            const last = changes.at(-1);
+            if (last && sameEntry(last.after, next.before)) last.after = next.after;
+            else changes.push(next);
+        }
+        const now = await input(item.path);
+        let { entry, action } = await takeBack(repo, now, changes);
+        // Part of it may be another chat's work, and there is no telling which
+        if (item.shared && !sameEntry(entry, now)) [entry, action] = [now, "conflict"];
+        if (action === "conflict" && overwrite.has(item.path)) entry = changes[0]!.before;
+        out.push({ path: item.path, now, entry, action, changedSince: !sameEntry(now, changes.at(-1)!.after) });
     }
-    return items.map((i) => ({ path: i.path, changedSince: changed.get(i.last)!.has(i.path) }));
+    return out;
+}
+
+type Other = NonNullable<UndoPreview["files"][number]["others"]>[number];
+
+// The tasks of the project's other chats that changed these files since `since`
+async function othersOn(sessionId: string, workspace: { _id: unknown; name: string }, paths: string[], since: string): Promise<Map<string, Other[]>> {
+    const found = new Map<string, Other[]>();
+    const wanted = new Set(paths);
+    const chats = await SessionModel.find({ workspace: workspace._id as string, _id: { $ne: sessionId }, updatedAt: { $gte: new Date(since) } }).select("name title").lean();
+    for (const chat of chats) {
+        const id = String(chat._id);
+        const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, id);
+        for (const t of await tasksOf(id, { last: 200 })) {
+            if (t.status === "undone" || (t.endedAt && t.endedAt < since)) continue;
+            // A log that can't be read hides its chat from the list, not from the merge
+            const steps = await readSteps(dirs.session, t).catch((e) => (console.warn(`Couldn't read another chat's steps: ${e?.code ?? e?.name}`), []));
+            for (const path of new Set(steps.flatMap((s) => s.files.map((f) => f.path)))) {
+                if (wanted.has(path)) found.set(path, [...(found.get(path) ?? []), { sessionId: id, label: String(chat.name || chat.title || "Unnamed chat"), n: t.n }]);
+            }
+        }
+    }
+    return found;
+}
+
+export async function previewUndo(sessionId: string, from: { n: number; step?: number }): Promise<UndoPreview["files"]> {
+    const { workspace, dirs, path } = await load(sessionId);
+    const tasks = await tasksOf(sessionId, { from: from.n });
+    const planned = await plan(tasks, dirs, from);
+    const repo = await openFor(sessionId, dirs, path);
+    const now = await snapshot(repo, planned.items.map((i) => i.path));
+    const files = await work(repo, planned.items, (p) => entryAt(repo, now, p), new Set());
+    const target = await compose(repo, now, files);
+    const hidden = await ignoredRemovals(repo, files.map((f) => ({ path: f.path, from: target }))); // undo would leave these alone
+    const shown = files.filter((f) => !hidden.has(f.path));
+    if (!shown.length) throw new Error("There are no file changes to undo.");
+    const others = await othersOn(sessionId, workspace, shown.map((f) => f.path), tasks[0]!.startedAt);
+    return shown.map(({ path, changedSince, action }) => ({ path, changedSince, action, ...(others.has(path) && { others: others.get(path) }) }));
 }
 
 type Pending = { rolledBack?: string[]; restored?: string[] };
@@ -128,85 +192,128 @@ function mergePending(current: unknown, kind: keyof Pending, done: string[]): { 
     return note ? { $set: { pendingPaths: next, pendingNote: note, noteSeenBy: [] }, $unset: {} } : { $set: {}, $unset: { pendingPaths: "", pendingNote: "", noteSeenBy: "" } };
 }
 
-// targets: what each undo restored a path to, to tell its own result from a later edit.
-// pending: the undo didn't finish; merged: it was retried or extended from a pending one. `after` can't be trusted then.
-type Redo = { snapshot?: string; after?: string; pending?: boolean; merged?: boolean; paths?: string[]; targets?: { path: string; from: string }[]; tasks?: TaskPatch[] };
-const validRedo = (r: Redo | undefined): r is Required<Pick<Redo, "snapshot" | "paths" | "tasks">> & Redo =>
-    !!r?.snapshot && Array.isArray(r.paths) && Array.isArray(r.tasks);
+// snapshot: the files as they were before the undo. after: as the undo leaves them (targets, in records from before).
+// pending: an undo or a redo didn't finish. tasks: the statuses to put back.
+type Redo = { snapshot?: string; after?: string; pending?: boolean; paths?: string[]; targets?: { path: string; from: string }[]; tasks?: TaskPatch[] };
+type ValidRedo = Redo & Required<Pick<Redo, "snapshot" | "paths" | "tasks">>;
+const validRedo = (r: Redo | undefined): r is ValidRedo => !!r?.snapshot && Array.isArray(r.paths) && Array.isArray(r.tasks);
+// What the undo of `r` left (or was about to leave) at a path
+const leftBy = (repo: Repo, r: ValidRedo, path: string) => entryAt(repo, r.after ?? r.targets?.find((t) => t.path === path)?.from ?? r.snapshot, path);
 
-// Returns the paths left alone because something we never recorded is in the way.
-// Order: snapshot, save redo as pending, restore files, then tasks, note, redo.after and "not pending" in one write.
-// A failure at any point leaves redo saved (it puts every file back) and the tasks unchanged, so undo can be retried:
-// a retry keeps the pending redo's snapshot and original statuses and only adds what it doesn't have yet.
-export async function undo(sessionId: string, from: { n: number; step?: number }): Promise<string[]> {
-    const { session, dirs, path } = await load(sessionId);
-    const tasks = await tasksOf(sessionId, { from: from.n });
+// Told only about what has already succeeded, so a failure here must not look like a failed undo
+async function tellMemory(tell: typeof onTasksUndone, sessionId: string, ns: number[]) {
+    await tell(sessionId, ns).catch((e) => console.error(`Couldn't update memory after undo or redo (session ${sessionId}):`, e));
+}
+
+// The other chats that worked on these files have to read them again too
+async function noteOthers(sessionId: string, workspace: { _id: unknown; name: string }, kind: keyof Pending, paths: string[], since: string) {
+    if (!paths.length) return;
+    try {
+        const touched = new Map<string, string[]>();
+        for (const [path, chats] of await othersOn(sessionId, workspace, paths, since)) {
+            for (const id of new Set(chats.map((c) => c.sessionId))) touched.set(id, [...(touched.get(id) ?? []), path]);
+        }
+        for (const [id, files] of touched) {
+            const other = await SessionModel.findById(id).select("pendingPaths");
+            if (!other) continue;
+            const note = mergePending(other.pendingPaths, kind, files);
+            await updateSession(id, note.$set, note.$unset);
+        }
+    } catch (e) {
+        console.error(`Couldn't tell the other chats about an undo or redo (session ${sessionId}):`, e);
+    }
+}
+
+// left: something we never recorded is in the way. conflicts: others changed the same lines, so the file was left alone.
+// Order: work out every result, save the redo record as pending, restore files, then tasks, then the session.
+// A failure at any point leaves the record, which puts every file and task back, and undo can be retried: it works out
+// the files it already changed from how they were before, so nothing is taken out twice.
+export async function undo(sessionId: string, from: { n: number; step?: number }, overwrite: string[] = []): Promise<{ left: string[]; conflicts: string[] }> {
+    const { session, workspace, dirs, path } = await load(sessionId);
+    const stored = session.redo as Redo | undefined;
+    const old = stored?.pending && validRedo(stored) ? stored : undefined;
+    // Tasks an unfinished undo already marked count as they were
+    const tasks = (await tasksOf(sessionId, { from: from.n })).map((t) => {
+        const was = old?.tasks.find((b) => b.n === t.n);
+        return was ? { ...t, status: was.status, undoneFrom: was.undoneFrom ?? undefined } : t;
+    });
     const { items, tasks: patches } = await plan(tasks, dirs, from);
     const repo = await openFor(sessionId, dirs, path);
-    const paths = items.map((i) => i.path);
-    const pre = await snapshot(repo, paths);
+    const now = await snapshot(repo, [...items.map((i) => i.path), ...(old?.paths ?? [])]);
+    const input = async (p: string) => {
+        const current = await entryAt(repo, now, p);
+        return old?.paths.includes(p) && sameEntry(current, await leftBy(repo, old, p)) ? entryAt(repo, old.snapshot, p) : current;
+    };
+    const planned = await work(repo, items, input, new Set(overwrite));
+    const done = planned.filter((f) => f.action !== "conflict" || overwrite.includes(f.path));
+    const changed = [];
+    for (const f of done) if (!sameEntry(f.entry, await entryAt(repo, now, f.path))) changed.push(f);
+    const names = changed.map((f) => f.path);
+
+    const fresh = names.filter((p) => !old?.paths.includes(p));
+    const pre = old ? await compose(repo, old.snapshot, await Promise.all(fresh.map(async (p) => ({ path: p, entry: await entryAt(repo, now, p) })))) : now;
+    const earlier = (old?.paths ?? []).filter((p) => !names.includes(p));
+    const target = await compose(repo, pre, [...(await Promise.all(earlier.map(async (p) => ({ path: p, entry: await leftBy(repo, old!, p) })))), ...changed]);
     const before = patches.map((p) => {
         const t = tasks.find((t) => t.n === p.n)!;
         return { n: p.n, status: t.status, undoneFrom: t.undoneFrom ?? null };
     });
-    const old = session.redo as Redo | undefined;
-    const redoDoc = old?.pending && validRedo(old)
-        ? {
-            snapshot: old.snapshot,
-            paths: [...new Set([...old.paths, ...paths])],
-            targets: [...(old.targets ?? []), ...items.filter((i) => !old.targets?.some((t) => t.path === i.path && t.from === i.from)).map(({ path, from }) => ({ path, from }))],
-            tasks: [...old.tasks, ...before.filter((b) => !old.tasks.some((t) => t.n === b.n))],
-            pending: true,
-            merged: true,
-        }
-        : { snapshot: pre, paths, targets: items.map(({ path, from }) => ({ path, from })), tasks: before, pending: true, merged: false };
+    const redoDoc = {
+        snapshot: pre,
+        after: target,
+        paths: [...earlier, ...names],
+        tasks: [...(old?.tasks ?? []), ...before.filter((b) => !old?.tasks.some((t) => t.n === b.n))],
+        pending: true,
+    };
     // The next provider is told from here on, even if this undo then fails
-    const started = mergePending(session.pendingPaths, "rolledBack", paths);
-    const saved = await SessionModel.updateOne({ _id: sessionId }, { $set: { redo: redoDoc, ...started.$set } });
-    if (saved.matchedCount === 0) throw new Error("Session not found. It may have been deleted.");
+    const started = mergePending(session.pendingPaths, "rolledBack", names);
+    await updateSession(sessionId, { redo: redoDoc, ...started.$set }, {});
     let left: string[];
     try {
-        left = await restore(repo, items);
-        const after = await snapshot(repo, redoDoc.paths); // what redo compares against, to spot later edits
-        const done = paths.filter((p) => !left.includes(p));
-        const note = mergePending(session.pendingPaths, "rolledBack", done); // from the original, so the start's paths aren't added twice
+        left = await restore(repo, names.map((p) => ({ path: p, from: target })));
+        const note = mergePending(session.pendingPaths, "rolledBack", names.filter((p) => !left.includes(p))); // from the original, so the start's paths aren't added twice
         await patchTasks(sessionId, patches);
         await updateSession(
             sessionId,
-            { "redo.paths": redoDoc.paths.filter((p) => !left.includes(p)), "redo.after": after, ...note.$set }, // a path we left alone isn't ours to put back
+            { "redo.paths": redoDoc.paths.filter((p) => !left.includes(p)), ...note.$set }, // a path we left alone isn't ours to put back
             { "redo.pending": "", ...note.$unset },
         );
     } catch (e) {
         throw new Error(`Undo stopped partway (${firstLine(e instanceof Error ? e.message : String(e))}). Redo puts the files back.`);
     }
     await rewriteFiles(sessionId, patches.map((p) => p.n));
-    return left;
+    await noteOthers(sessionId, workspace, "rolledBack", redoDoc.paths.filter((p) => !left.includes(p)), tasks[0]!.startedAt);
+    await tellMemory(onTasksUndone, sessionId, patches.map((p) => p.n));
+    return { left, conflicts: planned.filter((f) => !done.includes(f)).map((f) => f.path) };
 }
 
-// Order: restore files, then tasks, note and the unset of redo in one write, so a failed redo can be run again.
-// Files that changed since the undo are conflicts: nothing is touched unless force is set. A file counts as unchanged
-// if it matches what redo restores, or what undo left (`after`; for a pending or merged redo, what its undos restored).
+// The same the other way round: what the undo took out goes back in, and what was changed since stays.
+// Files where both changed the same lines are conflicts: nothing is touched unless force is set.
 export async function redo(sessionId: string, force = false): Promise<{ left: string[]; conflicts: string[] }> {
-    const { session, dirs, path } = await load(sessionId);
+    const { session, workspace, dirs, path } = await load(sessionId);
     const r = session.redo as Redo | undefined;
     if (!validRedo(r)) throw new Error("There's nothing to redo.");
     const repo = await openFor(sessionId, dirs, path);
     const now = await snapshot(repo, r.paths); // stays in the repo's history, so an overwritten edit can be found
-    if (!force && (r.pending || r.merged || r.after)) {
-        const unsure = r.pending || r.merged;
-        const states = [r.snapshot, ...(unsure ? (r.targets ?? []).map((t) => t.from) : [r.after!])];
-        const differs = new Map<string, Set<string>>(); // state -> paths whose content now differs from it
-        for (const st of states) if (!differs.has(st)) differs.set(st, new Set((await diff(repo, st, now)).map((f) => f.path)));
-        const matches = (p: string, st: string) => !differs.get(st)!.has(p);
-        const conflicts = r.paths.filter((p) => {
-            const expected = unsure ? (r.targets ?? []).filter((t) => t.path === p).map((t) => t.from) : [r.after!];
-            return !matches(p, r.snapshot) && !expected.some((st) => matches(p, st));
-        });
-        if (conflicts.length) return { left: [], conflicts };
+    const results = [];
+    const conflicts: string[] = [];
+    for (const p of r.paths) {
+        const current = await entryAt(repo, now, p);
+        const pre = await entryAt(repo, r.snapshot, p);
+        let { entry, action } = await takeBack(repo, current, [{ before: pre, after: await leftBy(repo, r, p) }]);
+        if (action === "conflict") {
+            if (!force) conflicts.push(p);
+            entry = pre;
+        }
+        results.push({ path: p, entry });
     }
+    if (conflicts.length) return { left: [], conflicts };
+    const target = await compose(repo, now, results);
     let left: string[];
     try {
-        left = await restore(repo, r.paths.map((p) => ({ path: p, from: r.snapshot })));
+        // Marked first: an undo after a redo that stopped halfway then builds on this record instead of replacing it
+        await updateSession(sessionId, { "redo.pending": true }, {});
+        left = await restore(repo, r.paths.map((p) => ({ path: p, from: target })));
         const done = r.paths.filter((p) => !left.includes(p));
         const note = mergePending(session.pendingPaths, "restored", done);
         await patchTasks(sessionId, r.tasks);
@@ -215,5 +322,8 @@ export async function redo(sessionId: string, force = false): Promise<{ left: st
         throw new Error(`Redo stopped partway (${firstLine(e instanceof Error ? e.message : String(e))}). Press Redo again to finish.`);
     }
     await rewriteFiles(sessionId, r.tasks.map((t) => t.n));
+    const [first] = await tasksOf(sessionId, { ns: r.tasks.map((t) => t.n) });
+    if (first) await noteOthers(sessionId, workspace, "restored", r.paths.filter((p) => !left.includes(p)), first.startedAt);
+    await tellMemory(onTasksRestored, sessionId, r.tasks.map((t) => t.n));
     return { left, conflicts: [] };
 }

@@ -63,8 +63,8 @@ test("undo restores each file to just before we first touched it", () => {
     ]);
     expect(planUndo(tasks, steps, { n: 1, step: 2 })).toEqual({
         items: [
-            { path: "b.txt", from: "s1", last: "s2" },
-            { path: "a.txt", from: "s3", last: "s4" },
+            { path: "b.txt", from: "s1", last: "s2", changes: [{ before: "s1", after: "s2" }] },
+            { path: "a.txt", from: "s3", last: "s4", changes: [{ before: "s3", after: "s4" }] },
         ],
         tasks: [
             { n: 1, status: "interrupted", undoneFrom: 2 },

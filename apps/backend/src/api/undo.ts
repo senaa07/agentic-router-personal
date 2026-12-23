@@ -1,16 +1,16 @@
-import { ListStepsSchema, RedoSchema, UndoSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
+import { ListStepsSchema, RedoSchema, TaskDiffSchema, UndoSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
 import { errorKind } from "../lib/errors";
 import { invalid } from "../middleware/validate";
 import { holdSession } from "../middleware/hold";
 import { sessionState } from "../services/runs/tasks";
-import { latestChangedTask, listPaths, listSteps, previewUndo, redo, undo } from "../services/runs/undo";
+import { latestChangedTask, listPaths, listSteps, previewUndo, redo, taskDiff, undo } from "../services/runs/undo";
 import { sendSessionState } from "../services/runs/status";
 import type { Client } from "../lib/client";
 
 // Errors come back without a sessionId: with one the UI would end that session's running task
 export async function undoMessage(
     client: Client,
-    msg: Extract<IncomingMessgageType, { type: "list-steps" | "undo-preview" | "undo" | "redo" }>,
+    msg: Extract<IncomingMessgageType, { type: "list-steps" | "undo-preview" | "undo" | "redo" | "task-diff" }>,
 ): Promise<OutgoingMessageType> {
     try {
         if (msg.type === "list-steps") {
@@ -18,6 +18,12 @@ export async function undoMessage(
             if (!success) throw invalid(msg.type, error);
             const steps = await listSteps(data.sessionId, data.n);
             return { type: "task-steps", payload: { sessionId: data.sessionId, n: data.n, steps } };
+        }
+        if (msg.type === "task-diff") {
+            const { success, data, error } = TaskDiffSchema.safeParse(msg.payload);
+            if (!success) throw invalid(msg.type, error);
+            // Held like a preview: it writes to the snapshot repository
+            return { type: "task-diff", payload: { sessionId: data.sessionId, n: data.n, ...(await holdSession(data.sessionId, () => taskDiff(data.sessionId, data.n))) } };
         }
         if (msg.type === "redo") {
             const { success, data, error } = RedoSchema.safeParse(msg.payload);
@@ -36,7 +42,11 @@ export async function undoMessage(
             const files = await holdSession(sessionId, () => previewUndo(sessionId, { n, step }));
             return { type: "undo-preview", payload: { sessionId, n, ...(step && { step }), files } };
         }
-        return await afterUndo(client, sessionId, await holdSession(sessionId, () => undo(sessionId, { n, step })));
+        const { left, conflicts } = await holdSession(sessionId, () => undo(sessionId, { n, step }, data.overwrite));
+        if (conflicts.length) {
+            client.send({ type: "error", payload: { message: `Left these alone because another chat or you changed them too: ${listPaths(conflicts, 10)}` } });
+        }
+        return await afterUndo(client, sessionId, left);
     } catch (e) {
         console.error(`${msg.type} failed: ${errorKind(e)}`);
         // A failed undo or redo may still have left a redo behind: show the Redo button
