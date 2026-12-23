@@ -73,6 +73,7 @@ type OutgoingBody =
       }
     | {
           type: "init";
+          // Each project with its newest chats, without messages
           workspaces: ProjectInfo[];
       }
     | {

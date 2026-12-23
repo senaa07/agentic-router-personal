@@ -1,5 +1,5 @@
 import { AppContext } from "./context/AppContext";
-import type { Session } from "commons/types";
+import type { SessionInfo } from "commons/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -23,7 +23,7 @@ export function SessionToolsDialog({
     session,
     onClose,
 }: {
-    session: Session | null;
+    session: SessionInfo | null;
     onClose: () => void;
 }) {
     const { socket, skillLists } = useContext(AppContext);

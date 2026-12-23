@@ -18,19 +18,34 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { Bot, Folder, MessageSquare, MoreHorizontal, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
+import { Bot, Folder, Loader2, MessageSquare, MoreHorizontal, Pencil, Plus, Search as SearchIcon, Sparkles, Trash2 } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { sessionLabel, send } from "./shared";
 import { SessionToolsDialog } from "./SessionTools";
+import { findRow, type ChatState } from "./chatState";
+
+// Running or waiting for an approval
+function Dot({ waiting, running }: { waiting: boolean; running: boolean }) {
+    if (!waiting && !running) return null;
+    const label = waiting ? "Waiting for your approval" : "Running";
+    return <span role="img" aria-label={label} title={label} className={cn("size-2 shrink-0 rounded-full", waiting ? "bg-amber-500" : "animate-pulse bg-emerald-500 motion-reduce:animate-none")} />;
+}
 
 export function Sidebar({
     activeSessionId,
     setActiveSessionId,
+    chats,
+    onSearch,
 }: {
     activeSessionId: string | null;
     setActiveSessionId: (id: string) => void;
+    chats: ChatState;
+    onSearch: () => void;
 }) {
     const { workspaces, socket, agents, settings } = useContext(AppContext);
+    const [filter, setFilter] = useState("");
+    const [asked, setAsked] = useState<string>(); // the cursor whose answer is awaited
+    const q = filter.trim().toLowerCase();
     const defaultAgent = settings?.defaults.agent ?? "claude";
     // The default agent (Settings > Defaults) first
     const pickerAgents = [...agents].sort(
@@ -57,9 +72,7 @@ export function Sidebar({
     } | null>(null);
     // Session whose "Skills & tools" dialog is open
     const [toolsFor, setToolsFor] = useState<string | null>(null);
-    const toolsSession =
-        workspaces.flatMap((w) => w.sessions).find((s) => s.id === toolsFor) ??
-        null;
+    const toolsSession = findRow(chats, toolsFor) ?? null;
     const { openAfterMenu, runAfterMenu } = useAfterMenu();
     return (
         <>
@@ -91,6 +104,13 @@ export function Sidebar({
                 </Button>
             </form>
 
+            <div className="flex gap-2">
+                <Input type="search" aria-label="Filter the listed sessions" placeholder="Filter sessions..." value={filter} onChange={(e) => setFilter(e.target.value)} />
+                <Button type="button" size="icon" variant="outline" aria-label="Search messages" title="Search messages" onClick={onSearch}>
+                    <SearchIcon />
+                </Button>
+            </div>
+
             <Accordion type="multiple" className="space-y-2">
                 {workspaces.map((w) => (
                     <AccordionItem
@@ -112,12 +132,13 @@ export function Sidebar({
                                                 {w.path}
                                             </div>
                                         </div>
-                                        <Badge
-                                            variant="secondary"
-                                            className="ml-auto"
-                                        >
-                                            {w.sessions.length}
-                                        </Badge>
+                                        <span className="ml-auto flex items-center gap-1.5">
+                                            <Dot waiting={w.sessions.some((s) => s.waiting)} running={w.sessions.some((s) => s.running)} />
+                                            <Badge variant="secondary">
+                                                {w.sessions.length}
+                                                {w.next ? "+" : ""}
+                                            </Badge>
+                                        </span>
                                     </div>
                                 </AccordionTrigger>
                             </div>
@@ -154,7 +175,7 @@ export function Sidebar({
                             </DropdownMenu>
                         </div>
                         <AccordionContent className="space-y-1">
-                            {w.sessions.map((s) => (
+                            {w.sessions.filter((s) => !q || sessionLabel(s).toLowerCase().includes(q)).map((s) => (
                                 <ContextMenu key={s.id} modal={false}>
                                     <ContextMenuTrigger asChild>
                                         <button
@@ -171,12 +192,10 @@ export function Sidebar({
                                             <span className="truncate">
                                                 {sessionLabel(s)}
                                             </span>
-                                            <Badge
-                                                variant="outline"
-                                                className="ml-auto"
-                                            >
-                                                {s.messages.length}
-                                            </Badge>
+                                            <span className="ml-auto flex items-center gap-1.5">
+                                                <Dot waiting={s.waiting} running={s.running || !!chats.runs[s.id]} />
+                                                <Badge variant="outline">{s.count}</Badge>
+                                            </span>
                                         </button>
                                     </ContextMenuTrigger>
                                     <ContextMenuContent
@@ -223,6 +242,17 @@ export function Sidebar({
                                     </ContextMenuContent>
                                 </ContextMenu>
                             ))}
+                            {w.next && (
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    className="w-full text-muted-foreground"
+                                    disabled={asked === w.next}
+                                    onClick={() => send(socket, { type: "list-sessions", payload: { workspaceId: w.id, before: w.next } }) && setAsked(w.next!)}
+                                >
+                                    {asked === w.next ? <Loader2 className="animate-spin" /> : null} Show older sessions
+                                </Button>
+                            )}
                             {/* Pick the agent up front: a session stays on one agent, since
                                 only that agent can resume its history */}
                             <DropdownMenu modal={false}>

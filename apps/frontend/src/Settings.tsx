@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useContext, useEffect, useState } from "react";
+import { notificationState } from "./notifications";
 import { send, type EditMode, EDIT_MODES, initials, type SettingsSection } from "./shared";
 
 // Bottom of the sidebar: who's using the app; opens Settings
@@ -592,7 +593,9 @@ function AppearanceSettings() {
         { value: "light", label: "Light", icon: <Sun /> },
         { value: "dark", label: "Dark", icon: <Moon /> },
     ] as const;
+    const [notifications, setNotifications] = useState(notificationState);
     return (
+        <div className="space-y-6">
         <SettingRow label="Theme" hint="System follows your OS setting.">
             <div className="flex gap-2" role="radiogroup" aria-label="Theme">
                 {options.map((o) => (
@@ -615,5 +618,17 @@ function AppearanceSettings() {
                 ))}
             </div>
         </SettingRow>
+        <SettingRow label="Notifications" hint="When a run ends or waits for your approval while this page is hidden.">
+            {notifications === "default" ? (
+                <Button variant="outline" onClick={() => Notification.requestPermission().then(setNotifications)}>
+                    Turn on notifications
+                </Button>
+            ) : (
+                <p className="text-sm">
+                    {notifications === "granted" ? "On. Turn them off in the browser's site settings." : notifications === "denied" ? "Blocked. Allow them in the browser's site settings." : "This browser has no notifications."}
+                </p>
+            )}
+        </SettingRow>
+        </div>
     );
 }
