@@ -292,6 +292,12 @@ test("saving settings loads nothing; loading uses them, is shared and says it is
     expect((await localState()).installed[0]!.loading).toBeUndefined();
 });
 
+test("the context Ollama really gave counts, not the one that was chosen", async () => {
+    window = 4096;
+    await expect(request("load-model", { name: "qwen:9b", settings: { context: 32768, keepAlive: 30 } })).rejects.toThrow("runs with 4096 tokens");
+    await setModelSettings("qwen:9b", null);
+});
+
 test("eject takes the model and its copies out of memory, but not while a run uses it", async () => {
     const copy = copyName("qwen:9b", 8192);
     inMemory = [{ name: copy, context_length: 8192, size: 7, size_vram: 7, expires_at: "2318-01-01T00:00:00Z" }];

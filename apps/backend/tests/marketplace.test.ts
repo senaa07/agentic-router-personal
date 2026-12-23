@@ -532,7 +532,7 @@ import * as fsp from "node:fs/promises";
 import { plainlySafeUrl, syncCursor } from "../src/services/cursor/cursorConfig";
 
 const cur = async () => {
-    const root = await fsp.mkdtemp(join(tmpdir(), "cur-root-"));
+    const root = await fsp.mkdtemp(join(tmpdir(), "cur-root_"));
     const path = await fsp.mkdtemp(join(tmpdir(), "cur-proj-"));
     const file = join(path, ".cursor", "mcp.json");
     const ws = (cursorServers: string[] = []) => ({ id: "w1", path, cursorServers });

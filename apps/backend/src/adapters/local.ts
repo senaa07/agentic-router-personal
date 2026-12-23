@@ -128,7 +128,8 @@ async function prepare(model: InstalledModel, signal: AbortSignal): Promise<{ ru
         }
     }
     const got = await load(runAs, keepAlive, signal);
-    window ??= got;
+    // Ollama can give less than was chosen: what it really gave counts
+    if (got) window = Math.min(window ?? got, got);
     if (!window) throw new Error("Ollama didn't say how much context the model has. Update Ollama, or choose a context size in the model's load settings.");
     return { runAs, window };
 }
