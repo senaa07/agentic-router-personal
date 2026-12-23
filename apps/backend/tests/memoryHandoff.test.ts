@@ -47,6 +47,7 @@ const tell = async (sessionId: string, agent: AgentId, window = 200_000, prompt 
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 // The tasks a text speaks of, one by one, and nothing twice
 function told(text: string) {
+    text = text.replace(/# Related earlier work[\s\S]*?(\n\n(?=# )|$)/, ""); // other chats' tasks have the same markers
     const lines = [...text.matchAll(/^(?:- )?Task (\d+) \(/gm)].map((m) => Number(m[1]));
     expect(new Set(lines).size).toBe(lines.length);
     for (const marker of ["ask", "reply", "did"]) {
@@ -116,7 +117,7 @@ test("the memory and the handoff stay within the budget of an 8k, 32k and 200k w
     await saveEntry({ kind: "fact", scope: "user", text: "the gateway listens on zebra port", pinned: false });
     const id = await newSession();
     await turns(id, "claude", 8);
-    for (const [window, total, memory] of [[8192, 4300, 1434], [32_768, 9500, 5700], [200_000, 9500, 5700]] as const) {
+    for (const [window, total, memory] of [[8192, 4300, 2800] /* rules keep up to 2,500 */, [32_768, 9500, 5700], [200_000, 9500, 5700]] as const) {
         const text = await tell(id, "codex", window, "where does the zebra gateway listen?");
         const block = text.slice(0, text.indexOf("# Earlier work"));
         report(`window ${window}: memory ${block.length}, all`, text);
@@ -127,7 +128,7 @@ test("the memory and the handoff stay within the budget of an 8k, 32k and 200k w
         expect(block).toContain("not permission");
         if (window > 8192) expect(block).toContain("zebra"); // the prompt's words choose among the facts
     }
-    // Everything fits: everything is sent
+    // A new thread is given the other facts too, when there is room
     await MemoryModel.deleteMany({ text: /^entry/ });
     expect(await tell(id, "codex", 8192)).toContain("zebra");
 });
