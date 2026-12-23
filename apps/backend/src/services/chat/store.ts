@@ -1,15 +1,22 @@
 // The only place that reads and writes the messages and tasks of a chat. One document each, ordered by a number per chat,
 // so no read or write depends on how long the chat is.
-import { ChatMessageModel as Messages, ChatTaskModel as Tasks, SessionModel, SummaryModel } from "db/client";
+import { ChatMessageModel as Messages, ChatTaskModel as Tasks, MemoryModel, SessionModel, SummaryModel } from "db/client";
 import { PAGE_SIZE, type ChatMessage, type Message, type SearchHit, type Task } from "commons/types";
 
 export type StoredTask = Task & { base: string }; // base: the snapshot before step 1, never sent to the browser
 export const clientTasks = (tasks: StoredTask[]): Task[] => tasks.map(({ base, ...t }) => t);
 
 const gone = () => new Error("Session not found. It may have been deleted.");
+// A chat whose move to storage 2 failed still holds its messages itself: nothing may be written beside them
+const writable = (sessionId: string) => ({ _id: sessionId, $or: [{ storage: 2 }, { "conversation.0": { $exists: false }, "tasks.0": { $exists: false } }] });
+const refused = async (sessionId: string) => ((await SessionModel.exists({ _id: sessionId })) ? new Error("This chat couldn't be converted to the new storage; the server log says why. Restart to try again.") : gone());
 const isDuplicate = (e: unknown) => (e as { code?: number })?.code === 11000;
 const toMessage = (d: any): ChatMessage => ({ id: d.mid, role: d.role, payload: d.payload, seq: d.seq, ...(d.n && { n: d.n }), at: new Date(d.at).toISOString() });
 const toTask = ({ _id, s, ...t }: any): StoredTask => t;
+
+// Goes up with every saved message, so a page read while one was being saved is read again
+const saved = new Map<string, number>();
+export const savedCount = (sessionId: string) => saved.get(sessionId) ?? 0;
 
 // Saving the same message twice changes nothing. A crash between the two writes leaves a gap in the numbers, which is harmless
 export async function addMessage(sessionId: string, message: Message, n?: number): Promise<ChatMessage> {
@@ -17,32 +24,35 @@ export async function addMessage(sessionId: string, message: Message, n?: number
     if (known) return toMessage(known);
     const u = message.role === "assistant" ? message.payload.usage : undefined;
     const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0);
+    const counted = {
+        count: 1,
+        ...(u && {
+            "totals.responses": 1,
+            "totals.durationMs": num(u.durationMs),
+            "totals.inputTokens": num(u.inputTokens) + num(u.cacheReadTokens) + num(u.cacheCreationTokens),
+            "totals.outputTokens": num(u.outputTokens),
+            ...(typeof u.costUsd === "number" && { "totals.costUsd": num(u.costUsd) }),
+        }),
+    };
     const session = await SessionModel.findOneAndUpdate(
-        { _id: sessionId },
+        writable(sessionId),
         {
-            $inc: {
-                lastSeq: 1,
-                count: 1,
-                ...(u && {
-                    "totals.responses": 1,
-                    "totals.durationMs": num(u.durationMs),
-                    "totals.inputTokens": num(u.inputTokens) + num(u.cacheReadTokens) + num(u.cacheCreationTokens),
-                    "totals.outputTokens": num(u.outputTokens),
-                    ...(typeof u.costUsd === "number" && { "totals.costUsd": num(u.costUsd) }),
-                }),
-            },
+            $inc: { lastSeq: 1, ...counted },
             $set: { updatedAt: new Date(), ...(u?.contextTokens != null && u.contextWindow && { "totals.contextTokens": u.contextTokens, "totals.contextWindow": u.contextWindow }) },
         },
         { returnDocument: "after", projection: { lastSeq: 1, title: 1 } },
     ).lean();
-    if (!session) throw gone();
+    if (!session) throw await refused(sessionId);
     if (message.role === "user" && !session.title) await SessionModel.updateOne({ _id: sessionId, title: { $exists: false } }, { $set: { title: message.payload.message.replace(/\s+/g, " ").trim().slice(0, 120) } });
     const doc = { s: sessionId, seq: session.lastSeq, mid: message.id, ...(n && { n }), role: message.role, payload: message.payload, at: new Date() };
     try {
         await Messages.create(doc);
     } catch (e) {
+        // Not saved, so not counted: trying again must not count it twice. The number stays unused
+        await SessionModel.updateOne({ _id: sessionId }, { $inc: Object.fromEntries(Object.entries(counted).map(([k, v]) => [k, -v])) });
         if (!isDuplicate(e)) throw e;
     }
+    saved.set(sessionId, savedCount(sessionId) + 1);
     return toMessage(doc);
 }
 
@@ -75,13 +85,7 @@ export async function replyTo(sessionId: string, mid: string): Promise<ChatMessa
     return d ? toMessage(d) : undefined;
 }
 // The messages of these tasks, oldest first
-export const messagesOfTasks = async (sessionId: string, ns: number[]) => {
-    const tasks = await tasksOf(sessionId, { ns });
-    const seqs = await Messages.find({ s: sessionId, mid: { $in: tasks.map((t) => t.messageId) } }).select("seq").lean();
-    if (!seqs.length) return [];
-    const from = Math.min(...seqs.map((d) => d.seq));
-    return (await Messages.find({ s: sessionId, seq: { $gte: from }, n: { $in: ns } }).sort({ seq: 1 }).lean()).map(toMessage);
-};
+export const messagesOfTasks = async (sessionId: string, ns: number[]) => (await Messages.find({ s: sessionId, n: { $in: ns } }).sort({ seq: 1 }).lean()).map(toMessage);
 // All messages in order, one at a time, for exports and copies
 export async function* allMessages(sessionId: string): AsyncGenerator<ChatMessage> {
     for await (const d of Messages.find({ s: sessionId }).sort({ seq: 1 }).lean().cursor()) yield toMessage(d);
@@ -102,8 +106,8 @@ export async function tasksOf(sessionId: string, f: { ns?: number[]; from?: numb
 export const taskOf = async (sessionId: string, n: number): Promise<StoredTask | undefined> => (await tasksOf(sessionId, { ns: [n] }))[0];
 
 export async function addTask(sessionId: string, task: Omit<StoredTask, "n">): Promise<StoredTask> {
-    const session = await SessionModel.findOneAndUpdate({ _id: sessionId }, { $inc: { lastTask: 1 }, $set: { updatedAt: new Date() } }, { returnDocument: "after", projection: { lastTask: 1 } }).lean();
-    if (!session) throw gone();
+    const session = await SessionModel.findOneAndUpdate(writable(sessionId), { $inc: { lastTask: 1 }, $set: { updatedAt: new Date() } }, { returnDocument: "after", projection: { lastTask: 1 } }).lean();
+    if (!session) throw await refused(sessionId);
     const full = { ...task, n: session.lastTask } as StoredTask;
     await Tasks.create({ s: sessionId, ...full });
     return full;
@@ -117,6 +121,9 @@ export async function setTask(sessionId: string, n: number, fields: { [K in keyo
 }
 export const runningTasks = async (): Promise<(StoredTask & { sessionId: string })[]> => (await Tasks.find({ status: "running" }).lean()).map((d) => ({ ...toTask(d), sessionId: String(d.s) }));
 
+// Which of these chats have an interrupted task, without reading their tasks
+export const interruptedChats = async (sessionIds: string[]): Promise<string[]> => (sessionIds.length ? (await Tasks.distinct("s", { s: { $in: sessionIds }, status: "interrupted" })).map(String) : []);
+
 // The latest interrupted task that no later task, not undone, continues
 export async function continuableTask(sessionId: string): Promise<StoredTask | undefined> {
     for await (const d of Tasks.find({ s: sessionId, status: "interrupted" }).sort({ n: -1 }).lean().cursor()) {
@@ -125,7 +132,18 @@ export async function continuableTask(sessionId: string): Promise<StoredTask | u
     }
 }
 
-// --- Search and delete ---
+// --- Copy, search and delete ---
+
+// /fork: the messages only, in batches. The copy keeps numbers, ids and times, not task numbers: it has no tasks
+export async function copyMessages(from: string, to: string): Promise<void> {
+    let after = 0;
+    for (;;) {
+        const rows = await Messages.find({ s: from, seq: { $gt: after } }).sort({ seq: 1 }).limit(1000).lean();
+        if (!rows.length) return;
+        await Messages.collection.insertMany(rows.map(({ _id, n, s, ...m }) => ({ ...m, s: new Messages.base.Types.ObjectId(to) })));
+        after = rows[rows.length - 1]!.seq;
+    }
+}
 
 // Prompts that have every word; the newest chats' names are the caller's part
 export async function searchPrompts(query: string, sessionIds?: string[], limit = 30): Promise<Omit<SearchHit, "workspaceId" | "label">[]> {
@@ -144,4 +162,6 @@ export async function deleteChat(sessionId: string): Promise<void> {
     }
     await Tasks.deleteMany({ s: sessionId });
     await SummaryModel.deleteMany({ s: sessionId });
+    await MemoryModel.deleteMany({ scope: "session", scopeId: sessionId });
+    saved.delete(sessionId);
 }

@@ -1,4 +1,4 @@
-import type { ChatOutgoing, SessionInfo } from "./chat";
+import type { ChatOutgoing, ProjectInfo, SessionInfo } from "./chat";
 import type { MemoryOutgoing } from "./memory";
 import z from "zod";
 import {
@@ -27,6 +27,8 @@ export const SessionCreatedSchema = z.object({
     // A copy (/fork) comes with its name and chat
     name: z.string().optional(),
     messages: z.custom<Message[]>().optional(),
+    // The chat's row, so a copy shows its name and size before it is opened
+    session: z.custom<SessionInfo>().optional(),
 });
 
 export type SessionCreatedSchemaType = z.infer<typeof SessionCreatedSchema>;
@@ -37,6 +39,10 @@ export const MessageAddedSchema = z.object({
         id: z.string(),
         role: z.literal("user"),
         payload: z.object({ message: z.string() }),
+        // Where it is in the chat, as in ChatMessage
+        seq: z.number().optional(),
+        n: z.number().optional(),
+        at: z.string().optional(),
     }),
 });
 
@@ -67,7 +73,7 @@ type OutgoingBody =
       }
     | {
           type: "init";
-          workspaces: Workspace[];
+          workspaces: ProjectInfo[];
       }
     | {
           type: "assistant-message";

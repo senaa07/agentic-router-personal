@@ -1,5 +1,5 @@
 // One user message = one task. Keeps the task in MongoDB and its checkpoints on disk in step.
-// Every database write is targeted ("tasks.n": n with $), since runs, renames and tool changes overlap.
+// Tasks are documents of their own (services/chat/store); every write names one, since runs, renames and tool changes overlap.
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SessionModel, WorkspaceModel } from "db/client";
@@ -10,8 +10,14 @@ import { appendStep, dirsFor, ensureMemory, planUndo, readSteps, writeCheckpoint
 import { ROOT } from "../../lib/paths";
 import { firstLine, plainObject } from "../../lib/values";
 import { dropPending } from "./undo";
+import * as chat from "../chat/store";
+import { writeConversation } from "../memory/conversation";
+import type { StoredTask } from "../chat/store";
+export type { StoredTask };
+import { sessionInfo } from "../chat/info";
 
-export type StoredTask = Task & { base: string }; // base: snapshot before step 1, never sent to the browser
+// session.md and a page's update list this many of the newest tasks
+const RECENT = 200;
 
 export type TaskRun = {
     n: number;
@@ -23,14 +29,6 @@ export type TaskRun = {
 };
 
 const SNAPSHOT_KINDS = new Set<Step["kind"]>(["edit", "command", "mcp", "other"]);
-
-export const clientTasks = (tasks: StoredTask[]): Task[] => tasks.map(({ base, ...t }) => t);
-
-// Updates one task in place; matches nothing (no error) if the session was deleted meanwhile
-function setTask(sessionId: string, n: number, fields: Partial<StoredTask>) {
-    const $set = Object.fromEntries(Object.entries(fields).map(([k, v]) => [`tasks.$.${k}`, v]));
-    return SessionModel.updateOne({ _id: sessionId, "tasks.n": n }, { $set });
-}
 
 export async function startTask(opts: {
     sessionId: string;
@@ -55,12 +53,11 @@ export async function startTask(opts: {
     const repo = await openRepo(dirs.history, await realPath(opts.workspace.path), sessionId);
     const base = await snapshot(repo); // throws: without a base there's nothing to undo to
 
-    const session = await SessionModel.findById(sessionId).select("tasks threads pendingPaths");
+    const session = await SessionModel.findById(sessionId).select("lastTask threads pendingPaths");
     if (!session) throw new Error("Session not found. It may have been deleted.");
-    const existing = session.tasks as StoredTask[];
-    const n = existing.reduce((max, t) => Math.max(max, t.n), 0) + 1;
-    const task: StoredTask = {
-        n,
+    // One run per session, so the number addTask gives is this one
+    const n = session.lastTask + 1;
+    const fields: Omit<StoredTask, "n"> = {
         agent,
         prompt: opts.prompt,
         messageId: opts.messageId,
@@ -71,16 +68,14 @@ export async function startTask(opts: {
         startedAt: new Date().toISOString(),
         base,
     };
+    let task: StoredTask = { n, ...fields };
     // Files first: if they can't be written the task never reaches the database
     const threads = plainObject(session.threads);
     const thread = threads[agent];
     await writeCheckpoint(dirs.session, task, thread);
-    await writeSessionFile(dirs.session, [...existing, task], threads);
-    const pushed = await SessionModel.updateOne(
-        { _id: sessionId, "tasks.n": { $ne: n } },
-        { $push: { tasks: task }, $unset: { redo: "" } },
-    );
-    if (pushed.matchedCount === 0) throw new Error("Session not found. It may have been deleted.");
+    await writeSessionFile(dirs.session, [...(await chat.tasksOf(sessionId, { last: RECENT })), task], threads);
+    task = await chat.addTask(sessionId, fields);
+    await SessionModel.updateOne({ _id: sessionId }, { $unset: { redo: "" } });
 
     // Paths of an undo's note this run hasn't touched yet; undo can't run meanwhile, so nothing is added
     const pending = new Set<string>([...(session.pendingPaths?.rolledBack ?? []), ...(session.pendingPaths?.restored ?? [])]);
@@ -130,7 +125,7 @@ export async function startTask(opts: {
     }
 
     return {
-        n,
+        n: task.n,
         dirs,
         onStep(step) {
             const turn = chain.then(() => doStep(step)).catch((e) => warnOnce(e)); // never throws
@@ -143,7 +138,7 @@ export async function startTask(opts: {
         onTodos(todos) {
             task.todos = todos;
             // Saved as they change, so a crash keeps them
-            todoChain = todoChain.then(() => setTask(sessionId, n, { todos })).catch((e) => console.error("Couldn't save todos:", e));
+            todoChain = todoChain.then(() => chat.setTask(sessionId, task.n, { todos })).catch((e) => console.error("Couldn't save todos:", e));
         },
         async finish(result, lastMessage) {
             await chain;
@@ -156,65 +151,52 @@ export async function startTask(opts: {
             if (result.type === "stopped") task.reason = "stopped by you";
             else if (result.type === "error") task.reason = firstLine(result.message).slice(0, 200);
             task.endedAt = new Date().toISOString();
-            await setTask(sessionId, n, {
+            await chat.setTask(sessionId, task.n, {
                 status: task.status,
                 todos: task.todos,
                 endedAt: task.endedAt,
                 ...(task.reason && { reason: task.reason }),
             });
-            const now = await SessionModel.findById(sessionId).select("tasks threads");
+            const now = await SessionModel.findById(sessionId).select("threads");
             if (!now) return; // deleted mid-run: nothing to write about
             const current = plainObject(now.threads);
             await writeCheckpoint(dirs.session, task, current[agent], lastMessage.slice(-800));
-            await writeSessionFile(dirs.session, now.tasks as StoredTask[], current);
+            await writeSessionFile(dirs.session, await chat.tasksOf(sessionId, { last: RECENT }), current);
         },
     };
 }
 
 // Marks tasks still "running" from before this process started as interrupted. Returns how many.
 export async function recoverTasks(startedBefore: Date): Promise<number> {
-    const sessions = await SessionModel.find({ "tasks.status": "running" });
+    const stale = (await chat.runningTasks()).filter((t) => new Date(t.startedAt) < startedBefore);
     let count = 0;
-    for (const session of sessions) {
-        const id = String(session._id);
+    for (const id of new Set(stale.map((t) => t.sessionId))) {
         try {
+            const session = await SessionModel.findById(id).select("workspace threads");
+            if (!session) continue;
             const workspace = await WorkspaceModel.findById(session.workspace);
             const threads = plainObject(session.threads);
-            const tasks = [...(session.tasks as StoredTask[])];
             const recovered: StoredTask[] = [];
             // ponytail: no "Unfinished step" here, unlike finish(): by the restart the user may have edited files, so a diff would blame the agent for their changes
-            for (const [i, t] of tasks.entries()) {
-                if (t.status !== "running" || new Date(t.startedAt) >= startedBefore) continue;
+            for (const { sessionId, ...t } of stale.filter((t) => t.sessionId === id)) {
+                // Before the status, so a stop between the two writes repeats both; the same id is saved once.
+                // An answer that was saved before the stop is the task's answer: no error beside it
+                if (!(await chat.replyTo(id, t.messageId))) {
+                    await chat.addMessage(id, { id: `restart-${t.n}`, role: "assistant", payload: { type: "error", message: "AgenticRouter restarted while this task was running. Its finished steps are saved.", tools: [] } }, t.n);
+                }
                 const reason = "AgenticRouter restarted";
                 const endedAt = new Date().toISOString();
-                // The status test in the filter keeps a task another process already finished
-                const r = await SessionModel.updateOne(
-                    { _id: id, tasks: { $elemMatch: { n: t.n, status: "running" } } },
-                    {
-                        $set: { "tasks.$.status": "interrupted", "tasks.$.reason": reason, "tasks.$.endedAt": endedAt },
-                        $push: {
-                            conversation: {
-                                id: crypto.randomUUID(),
-                                role: "assistant",
-                                payload: {
-                                    type: "error",
-                                    message: "AgenticRouter restarted while this task was running. Its finished steps are saved.",
-                                    tools: [],
-                                },
-                            },
-                        },
-                    },
-                );
-                if (r.modifiedCount === 0) continue;
+                // The status test keeps a task another process already finished
+                if (!(await chat.setTask(id, t.n, { status: "interrupted", reason, endedAt }, "running"))) continue;
                 count++;
-                tasks[i] = { ...t, status: "interrupted", reason, endedAt };
-                recovered.push(tasks[i]!);
+                recovered.push({ ...t, status: "interrupted", reason, endedAt });
             }
             if (!workspace || !recovered.length) continue;
             const dirs = dirsFor({ id: String(workspace._id), name: workspace.name }, id);
             try {
                 for (const t of recovered) await writeCheckpoint(dirs.session, t, threads[t.agent]);
-                await writeSessionFile(dirs.session, tasks, threads);
+                for (const t of recovered) await writeConversation(id, dirs.session, t.n);
+                await writeSessionFile(dirs.session, await chat.tasksOf(id, { last: RECENT }), threads);
             } catch (e) {
                 console.error(`Couldn't rewrite checkpoint files after restart (session ${id}):`, e);
             }
@@ -225,8 +207,10 @@ export async function recoverTasks(startedBefore: Date): Promise<number> {
     return count;
 }
 
-export async function sessionState(sessionId: string): Promise<{ id: string; agent: AgentId; tasks: Task[]; canRedo: boolean }> {
-    const session = await SessionModel.findById(sessionId).select("agent tasks redo");
+// What a page needs after something happened to a chat's tasks. ns: the changed ones; without it, the newest (an undo)
+export async function sessionState(sessionId: string, ns?: number[]) {
+    const session = await SessionModel.findById(sessionId).select("agent redo");
     if (!session) throw new Error("Session not found. It may have been deleted.");
-    return { id: sessionId, agent: session.agent as AgentId, tasks: clientTasks(session.tasks as StoredTask[]), canRedo: !!session.redo };
+    const tasks = ns && !ns.length ? [] : await chat.tasksOf(sessionId, ns ? { ns } : { last: RECENT });
+    return { id: sessionId, agent: session.agent as AgentId, tasks: chat.clientTasks(tasks), canRedo: !!session.redo, session: await sessionInfo(sessionId) };
 }

@@ -5,6 +5,8 @@ import { errorKind } from "../../lib/errors";
 import { ROOT } from "../../lib/paths";
 import type { Client } from "../../lib/client";
 import { askUser } from "./approvals";
+import { addText, addTool, flush } from "../chat/live";
+import { record } from "../../lib/metrics";
 import type { TaskRun } from "./tasks";
 
 // The checkTool() of a run: the workspace, the project memory and the session's rules/ are the places it may write
@@ -71,18 +73,19 @@ export async function runAgent(
     const { note, ...ctxOpts } = opts;
     const onText = (text: string) => {
         if (controller.signal.aborted) return; // nothing more shows after Stop
+        if (asked) record("first token", performance.now() - asked);
+        asked = 0;
         streamed += text;
-        client.send({
-            type: "text-delta",
-            payload: { sessionId, text },
-        });
+        addText(sessionId, text);
     };
     let result: RunResult;
+    let asked = 0; // when the model was asked, until its first piece of text
     try {
         // Servers left out for lack of a sign-in: said the same way for every agent
         if (note) onText(note);
         // Stop pressed before the agent started: don't start it
         if (!controller.signal.aborted) opts.started.value = true;
+        asked = performance.now();
         result = controller.signal.aborted
             ? { type: "stopped", message: "" }
             : await adapter.run({
@@ -103,10 +106,7 @@ export async function runAgent(
             onText,
             onToolUse: (tool) => {
                 tools.push(tool);
-                client.send({
-                    type: "tool-use",
-                    payload: { sessionId, tool },
-                });
+                addTool(sessionId, tool);
             },
             checkTool,
             onStep: run.onStep,
@@ -125,6 +125,7 @@ export async function runAgent(
         result = { type: "error", message: `The agent crashed: ${reason}` };
     }
 
+    flush(sessionId); // the last words go out before the answer
     return {
         id: crypto.randomUUID(),
         role: "assistant",

@@ -72,6 +72,7 @@ export const ChatMessage = new mongoose.Schema(
 );
 ChatMessage.index({ s: 1, seq: 1 }, { unique: true });
 ChatMessage.index({ s: 1, mid: 1 }, { unique: true });
+ChatMessage.index({ s: 1, n: 1, seq: 1 }); // the messages of a task, wherever it is in the chat
 // Prompts only: an index over answers too would be larger than the data
 ChatMessage.index({ "payload.message": "text" }, { partialFilterExpression: { role: "user" }, default_language: "none" });
 
@@ -80,6 +81,7 @@ export const ChatTask = new mongoose.Schema({ s: { type: ObjectId, required: tru
 ChatTask.index({ s: 1, n: 1 }, { unique: true });
 ChatTask.index({ status: 1 }, { partialFilterExpression: { status: "running" } });
 ChatTask.index({ s: 1, status: 1, n: -1 });
+ChatTask.index({ s: 1, continues: 1 }, { partialFilterExpression: { continues: { $exists: true } } });
 
 // One fact, rule or preference; the fields of MemoryEntry in commons
 export const Memory = new mongoose.Schema(
@@ -143,7 +145,7 @@ export const Settings = new mongoose.Schema(
     { minimize: false },
 );
 
-Session.index({ workspace: 1, updatedAt: -1 });
+Session.index({ workspace: 1, updatedAt: -1, _id: -1 }); // a project's list, newest first
 
 export const ChatMessageModel = mongoose.model("ChatMessage", ChatMessage, "messages");
 export const ChatTaskModel = mongoose.model("ChatTask", ChatTask, "tasks");

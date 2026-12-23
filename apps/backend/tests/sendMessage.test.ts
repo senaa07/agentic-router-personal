@@ -8,6 +8,7 @@ const sandbox = mkdtempSync("/tmp/ar-send-"); // unsafeWorkspace accepts /tmp, n
 const { SessionModel, WorkspaceModel } = await import("db/client");
 const { ROOT } = await import("../src/lib/paths");
 const { sendMessage } = await import("../src/services/runs/sendMessage");
+const chat = await import("../src/services/chat/store");
 const { claudeAdapter } = await import("../src/adapters/claude");
 const { codexAdapter } = await import("../src/adapters/codex");
 type Ctx = Parameters<typeof claudeAdapter.run>[0];
@@ -26,7 +27,7 @@ afterAll(async () => {
     await mongoose.disconnect();
 });
 
-const newSession = async (agent: "claude" | "codex", fields: object = {}): Promise<{ _id: any }> => (await SessionModel.create({ workspace: workspaceId, agent, conversation: [], ...fields })) as any;
+const newSession = async (agent: "claude" | "codex", fields: object = {}): Promise<{ _id: any }> => (await SessionModel.create({ workspace: workspaceId, agent, storage: 2, ...fields })) as any;
 const fake = (adapter: typeof claudeAdapter, result: (ctx: Ctx) => object, list: object[] = []) => {
     const calls: Ctx[] = [];
     adapter.run = async (ctx) => (calls.push(ctx), result(ctx)) as never;
@@ -35,7 +36,7 @@ const fake = (adapter: typeof claudeAdapter, result: (ctx: Ctx) => object, list:
 };
 const send = (sessionId: unknown, message: string, extra: object = {}) => sendMessage(client, { sessionId: String(sessionId), message, ...extra } as never);
 // the id of what was just created; a cast keeps mongoose's types out of the tests
-const reload = async (id: unknown) => (await SessionModel.findById(id))!.toObject() as any;
+const reload = async (id: unknown) => ({ ...(await SessionModel.findById(id))!.toObject(), tasks: await chat.tasksOf(String(id)) }) as any;
 
 test("A1: Claude's review result is kept by the run that made it, handed to the next run once", async () => {
     const calls = fake(claudeAdapter, (ctx) => ({ type: "result", message: ctx.command ? "REVIEW: one problem in a.ts" : "ok", proof: ctx.command ? "UserPromptExpansion" : undefined }));
@@ -150,16 +151,19 @@ test("B3: /fork copies the chat, the thread and the cost, not the tasks; it take
     const { forkSessionMessage } = await import("../src/api/sessions");
     const { runningSessions } = await import("../src/lib/running");
     claudeAdapter.fork = async ({ thread }) => `${thread}-copy`;
-    const chat = [{ id: "m1", role: "user", payload: { message: "hello" } }];
-    const s = await newSession("claude", { name: "Work", conversation: chat, threads: { claude: "t" }, costTotals: { claude: 1.5 }, tasks: [{ n: 1 }] });
+    const hello = { id: "m1", role: "user" as const, payload: { message: "hello" } };
+    const s = await newSession("claude", { name: "Work", threads: { claude: "t" }, costTotals: { claude: 1.5 } });
+    await chat.addTask(String(s._id), { agent: "claude", prompt: "hello", messageId: "m1", status: "done", todos: [], startedAt: "", base: "b" });
+    await chat.addMessage(String(s._id), hello, 1);
     const fork = (id: unknown) => forkSessionMessage({ type: "fork-session", payload: { sessionId: String(id) } } as never);
     runningSessions.set(String(s._id), new AbortController());
     expect(await fork(s._id)).toMatchObject({ type: "error", payload: { message: expect.stringContaining("Stop the running task") } });
     runningSessions.delete(String(s._id));
     const made: any = await fork(s._id);
-    expect(made).toMatchObject({ type: "session-created", payload: { name: "Work (fork)", messages: chat } });
+    expect(made).toMatchObject({ type: "session-created", payload: { name: "Work (fork)", session: { count: 1, title: "hello" } } });
     expect(runningSessions.has(String(s._id))).toBe(false); // released
     const copy = await reload(made.payload.id);
+    expect((await chat.page(made.payload.id)).messages).toMatchObject([{ ...hello, seq: 1 }]); // the same message id in both chats
     expect(copy).toMatchObject({ threads: { claude: "t-copy" }, costTotals: { claude: 1.5 }, tasks: [], name: "Work (fork)" });
     expect(String(copy.workspace)).toBe(String(workspaceId));
     const bare = await newSession("claude");
