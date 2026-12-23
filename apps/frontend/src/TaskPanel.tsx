@@ -122,6 +122,7 @@ export function TaskPanel({
                     {task.status === "interrupted" && task.reason ? `: ${task.reason}` : ""}
                     {task.status === "interrupted" && task.undoneFrom ? ` (undone from step ${task.undoneFrom})` : ""}
                 </Badge>
+                {(task.status === "done" || task.status === "interrupted") && task.changedFiles === 0 && <span>no files changed</span>}
                 {task.todos.length > 0 && (
                     <span>
                         {doneTodos} of {task.todos.length}

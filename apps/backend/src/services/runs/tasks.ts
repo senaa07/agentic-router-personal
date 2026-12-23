@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Task, Todo } from "commons/types";
 import { realPath, type RunResult, type Step } from "../../adapters/index";
-import { diff, openRepo, snapshot } from "../history/history";
+import { CURSOR_FILE, diff, openRepo, snapshot } from "../history/history";
 import { recorder } from "../history/live";
-import { appendStep, dirsFor, writeCheckpoint, writeSessionFile, type Dirs } from "../memory/store";
+import { appendStep, dirsFor, planUndo, readSteps, writeCheckpoint, writeSessionFile, type Dirs } from "../memory/store";
 import { ROOT } from "../../lib/paths";
 import { firstLine, plainObject } from "../../lib/values";
 import { dropPending } from "./undo";
@@ -148,18 +148,28 @@ export async function startTask(opts: {
             await todoChain;
             // Stop or an error can cut a command off after it changed files; record those so they can be undone and handed over
             if (result.type !== "result") {
-                await doStep({ name: "Unfinished step", kind: "other", ok: true }, true).catch((e) => console.error("Couldn't record the unfinished step:", e));
+                await doStep({ name: "Unfinished step", kind: "other", ok: true }, true).catch((e) => ((warned = true), console.error("Couldn't record the unfinished step:", e)));
             }
             changes.end();
             task.status = result.type === "result" ? "done" : "interrupted";
             if (result.type === "stopped") task.reason = "stopped by you";
             else if (result.type === "error") task.reason = firstLine(result.message).slice(0, 200);
             task.endedAt = new Date().toISOString();
+            // What Undo would find in the step log. A failed checkpoint may have lost a change: then it stays unknown
+            if (!warned) {
+                try {
+                    const { items } = planUndo([task], new Map([[task.n, await readSteps(dirs.session, task)]]), { n: task.n });
+                    task.changedFiles = items.filter((i) => i.path !== CURSOR_FILE).length;
+                } catch (e) {
+                    console.error("Couldn't count the task's changed files:", e);
+                }
+            }
             await chat.setTask(sessionId, task.n, {
                 status: task.status,
                 todos: task.todos,
                 endedAt: task.endedAt,
                 ...(task.reason && { reason: task.reason }),
+                changedFiles: task.changedFiles,
             });
             const now = await SessionModel.findById(sessionId).select("threads");
             if (!now) return; // deleted mid-run: nothing to write about

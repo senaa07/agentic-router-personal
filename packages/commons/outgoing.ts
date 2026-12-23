@@ -422,6 +422,7 @@ export type Task = {
     status: "running" | "done" | "interrupted" | "undone";
     reason?: string;
     todos: Todo[];
+    changedFiles?: number; // how many files the steps changed, counted when the task ended; absent = not known
     undoneFrom?: number; // steps from this number on were undone
     reverted?: { path: string; from: number }[]; // files an undo has put back while the task stayed: their changes from that step on are gone
     startedAt: string;

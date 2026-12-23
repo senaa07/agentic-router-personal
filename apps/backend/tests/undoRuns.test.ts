@@ -278,3 +278,15 @@ test("undoing from a later step leaves the task's memory", async () => {
     await undo(A, { n: 1 });
     expect((await MemoryModel.findOne({ scopeId: A }))!.status).toBe("undone");
 });
+
+test("an ended task says how many files it changed", async () => {
+    await write("a.txt", lines());
+    const A = await newChat();
+    await send(A, async (ctx) => {
+        await tool(ctx, "edit", "a.txt", () => write("a.txt", lines([2, "A1"])));
+        await tool(ctx, "edit", "a.txt", () => write("a.txt", lines([2, "A2"])));
+        await tool(ctx, "command", "new", () => write("new.txt", "x"));
+    });
+    await send(A, (ctx) => tool(ctx, "command", "cat a.txt", () => read("a.txt")));
+    expect((await chat.tasksOf(A)).map((t) => [t.status, t.changedFiles])).toEqual([["done", 2], ["done", 0]]);
+});
