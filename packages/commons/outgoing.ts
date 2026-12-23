@@ -368,6 +368,9 @@ export type Usage = {
     // Context in use: the last API call's prompt size (input + cache read + cache write) vs the model's window
     contextTokens?: number;
     contextWindow?: number;
+    // Local models: measured from the stream, over the whole run
+    tokensPerSecond?: number;
+    firstTokenMs?: number; // from sending the first request to its first token
 };
 
 export type ConnectionResponse = {
