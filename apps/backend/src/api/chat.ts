@@ -1,4 +1,4 @@
-import { AddMessageSchema, ListSessionsSchema, OpenSessionSchema, SearchChatsSchema, StopRunSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
+import { MAX_MESSAGE_CHARS, AddMessageSchema, ListSessionsSchema, OpenSessionSchema, SearchChatsSchema, StopRunSchema, type IncomingMessgageType, type OutgoingMessageType } from "commons/types";
 import { runningSessions } from "../lib/running";
 import { errorKind } from "../lib/errors";
 import { invalid } from "../middleware/validate";
@@ -7,6 +7,11 @@ import type { Client } from "../lib/client";
 import { listSessions, openSession, searchChats } from "../services/chat/info";
 
 export async function addMessage(client: Client, msg: Extract<IncomingMessgageType, { type: "add-message" }>): Promise<OutgoingMessageType> {
+    // Without a sessionId: with one the UI would end a task that is running
+    const text = (msg.payload as { message?: unknown } | undefined)?.message;
+    if (typeof text === "string" && text.length > MAX_MESSAGE_CHARS) {
+        return { type: "error", payload: { message: `This message is too long (${text.length} characters, ${MAX_MESSAGE_CHARS} at most). Put it in a file and point the agent at it.` } };
+    }
     const { success, data, error } = AddMessageSchema.safeParse(
         msg.payload,
     );

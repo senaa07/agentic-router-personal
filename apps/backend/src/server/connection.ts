@@ -6,6 +6,8 @@ import type { Client } from "../lib/client";
 import { handleIncomingMessage } from "../api/router";
 import { addTab, broadcast, removeTab } from "./tabs";
 
+const MAX_WAITING = 8 * 1024 * 1024; // bytes not yet taken by the tab
+
 // One tab
 export class Tab implements Client {
     private socket: WebSocket;
@@ -43,6 +45,8 @@ export class Tab implements Client {
         // The client may disconnect mid agent run; the result is still saved to the db
         if (this.held) return void this.held.push(payload);
         if (this.socket.readyState !== WebSocket.OPEN) return;
+        // A tab that doesn't keep up would hold every later message in memory: it reconnects and reads the state again
+        if (this.socket.bufferedAmount > MAX_WAITING) return void this.socket.terminate();
         this.socket.send(JSON.stringify(payload));
     }
 }

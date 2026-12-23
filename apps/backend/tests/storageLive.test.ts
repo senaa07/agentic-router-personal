@@ -122,3 +122,22 @@ test("the list comes in pages, and search finds names and prompts", async () => 
     expect(await searchChats("zz(")).toHaveLength(0); // typed characters are not a pattern
     expect((await searchChats("chat 52")).map((h) => h.seq)).toEqual([undefined]);
 });
+
+test("a tab that doesn't keep up is closed, and a message that is too long is refused", async () => {
+    const { Tab } = await import("../src/server/connection");
+    const { addMessage } = await import("../src/api/chat");
+    const sent: string[] = [];
+    let closed = 0;
+    const socket = { readyState: 1, bufferedAmount: 0, send: (m: string) => void sent.push(m), terminate: () => void closed++ };
+    const tab = new Tab(socket as never);
+    tab.release();
+    const note = { type: "stop-requested", payload: { sessionId: "s" } } as const;
+    await tab.send(note);
+    socket.bufferedAmount = 9 * 1024 * 1024;
+    await tab.send(note);
+    expect([sent.length, closed]).toEqual([1, 1]);
+
+    const long = await addMessage(client, { type: "add-message", payload: { sessionId: "s", message: "x".repeat(200_001) } } as never);
+    expect(long).toMatchObject({ type: "error", payload: { message: expect.stringContaining("too long") } });
+    expect("sessionId" in (long as any).payload).toBe(false);
+});

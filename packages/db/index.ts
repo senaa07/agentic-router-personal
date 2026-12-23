@@ -143,7 +143,7 @@ export const Settings = new mongoose.Schema(
     { minimize: false },
 );
 
-Session.index({ workspace: 1, updatedAt: -1 });
+Session.index({ workspace: 1, updatedAt: -1, _id: -1 }); // a project's list, newest first
 
 export const ChatMessageModel = mongoose.model("ChatMessage", ChatMessage, "messages");
 export const ChatTaskModel = mongoose.model("ChatTask", ChatTask, "tasks");
