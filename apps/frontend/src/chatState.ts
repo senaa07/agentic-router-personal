@@ -23,6 +23,7 @@ export type Chat = {
     hasOlder: boolean;
     hasNewer: boolean; // the newest page isn't loaded: nothing new is glued on
     stale?: boolean; // after a reconnect: read the newest page again
+    fetching?: boolean; // an older or newer page was asked for
 };
 export type AddMessage = Extract<IncomingMessgageType, { type: "add-message" }>["payload"];
 // ready: the run ended well, send it
@@ -31,6 +32,7 @@ export type Send = { payload: AddMessage; failed?: string };
 
 export type ChatState = {
     projects: Project[];
+    extra: Record<string, SessionInfo>; // rows of opened chats that no project lists yet (found by search)
     chats: Record<string, Chat>;
     recent: string[]; // ids of `chats`, the last opened first
     runs: Record<string, LiveRun>;
@@ -40,12 +42,14 @@ export type ChatState = {
     sends: Record<string, Send>; // by requestId, until message-added confirms them
 };
 
-export const emptyState = (queue: Record<string, Queued> = {}): ChatState => ({ projects: [], chats: {}, recent: [], runs: {}, loading: {}, queue, sends: {} });
+export const emptyState = (queue: Record<string, Queued> = {}): ChatState => ({ projects: [], extra: {}, chats: {}, recent: [], runs: {}, loading: {}, queue, sends: {} });
 
 export type Action =
     | { type: "server"; data: OutgoingMessageType }
     | { type: "opening"; sessionId: string } // the newest page was asked for
     | { type: "seen"; sessionId: string }
+    | { type: "jump"; sessionId: string } // a page around an old message is on its way
+    | { type: "fetching"; sessionId: string }
     | { type: "sending"; requestId: string; payload: AddMessage }
     | { type: "drop-send"; requestId: string }
     | { type: "queue"; sessionId: string; payload?: AddMessage }
@@ -108,6 +112,12 @@ export const rowOf = (projects: Project[], id: string | null) => {
         if (s) return s;
     }
 };
+export const findRow = (state: ChatState, id: string | null) => rowOf(state.projects, id) ?? (id ? state.extra[id] : undefined);
+// A chat's row, wherever it is
+function setRow(state: ChatState, id: string, f: (s: SessionInfo) => SessionInfo): ChatState {
+    const row = state.extra[id];
+    return { ...state, projects: editRow(state.projects, id, f), extra: row ? { ...state.extra, [id]: f(row) } : state.extra };
+}
 // Keeps the order and place of the rows already listed
 function addRows(have: SessionInfo[], more: SessionInfo[]): SessionInfo[] {
     const ids = new Set(have.map((s) => s.id));
@@ -138,8 +148,8 @@ function addPage(state: ChatState, page: Page): ChatState {
     // A page before or after messages that were dropped meanwhile has nowhere to go
     if (!old && (at === "before" || at === "after")) return state;
     let chat: Chat;
-    if (at === "before") chat = bounded({ ...old!, messages: mergeRows(page.messages, old!.messages), tasks: mergeTasks(old!.tasks, page.tasks), hasOlder: page.hasOlder }, "oldest");
-    else if (at === "after") chat = bounded({ ...old!, messages: mergeRows(old!.messages, page.messages), tasks: mergeTasks(old!.tasks, page.tasks), hasNewer: page.hasNewer }, "newest");
+    if (at === "before") chat = bounded({ ...old!, messages: mergeRows(page.messages, old!.messages), tasks: mergeTasks(old!.tasks, page.tasks), hasOlder: page.hasOlder, fetching: false }, "oldest");
+    else if (at === "after") chat = bounded({ ...old!, messages: mergeRows(old!.messages, page.messages), tasks: mergeTasks(old!.tasks, page.tasks), hasNewer: page.hasNewer, fetching: false }, "newest");
     else chat = { messages: page.messages, tasks: mergeTasks([], page.tasks), hasOlder: page.hasOlder, hasNewer: page.hasNewer };
 
     const loading = newest ? state.loading[id] : undefined;
@@ -151,7 +161,8 @@ function addPage(state: ChatState, page: Page): ChatState {
         if (loading?.messages.length) chat = bounded({ ...chat, messages: mergeRows(chat.messages, loading.messages.filter((m) => !chat.messages.some((x) => x.id === m.id))) }, "newest");
     }
 
-    let next = touch({ ...state, chats: { ...state.chats, [id]: chat }, projects: editRow(state.projects, id, () => session) }, id);
+    const listed = rowOf(state.projects, id);
+    let next = touch(setRow({ ...state, chats: { ...state.chats, [id]: chat }, extra: listed ? state.extra : { ...state.extra, [id]: session } }, id, () => session), id);
     if (!newest) return next;
     next = { ...next, loading: without(next.loading, id) };
     // The page's run is where the deltas that follow continue from. One that ended while it was read is over
@@ -195,7 +206,7 @@ function server(state: ChatState, data: OutgoingMessageType): ChatState {
             return addPage(state, data.payload);
         case "session-list": {
             const { workspaceId, sessions, next } = data.payload;
-            return { ...state, projects: state.projects.map((p) => (p.id === workspaceId ? { ...p, sessions: addRows(p.sessions, sessions), next } : p)) };
+            return { ...state, extra: without(state.extra, ...sessions.map((s) => s.id)), projects: state.projects.map((p) => (p.id === workspaceId ? { ...p, sessions: addRows(p.sessions, sessions), next } : p)) };
         }
         case "workspace-created":
             return state.projects.some((p) => p.id === data.payload.id) ? state : { ...state, projects: [{ ...data.payload, integrations: [], sessions: [] }, ...state.projects] };
@@ -213,17 +224,16 @@ function server(state: ChatState, data: OutgoingMessageType): ChatState {
         case "session-deleted":
             return { ...forget(state, [data.payload.id]), projects: state.projects.map((p) => ({ ...p, sessions: p.sessions.filter((s) => s.id !== data.payload.id) })) };
         case "session-renamed":
-            return { ...state, projects: editRow(state.projects, data.payload.id, (s) => ({ ...s, name: data.payload.name })) };
+            return setRow(state, data.payload.id, (s) => ({ ...s, name: data.payload.name }));
         case "session-tools-updated":
-            return { ...state, projects: editRow(state.projects, data.payload.id, (s) => ({ ...s, skills: data.payload.skills })) };
+            return setRow(state, data.payload.id, (s) => ({ ...s, skills: data.payload.skills }));
         case "session-updated": {
             const { id, agent, tasks, canRedo, session } = data.payload;
             const chat = state.chats[id];
             // An old page takes changes of its own tasks, not later ones
             const changed = chat?.hasNewer ? tasks.filter((t) => chat.tasks.some((o) => o.n === t.n)) : tasks;
             return {
-                ...state,
-                projects: editRow(state.projects, id, (s) => session ?? { ...s, agent, canRedo }),
+                ...setRow(state, id, (s) => session ?? { ...s, agent, canRedo }),
                 chats: chat ? { ...state.chats, [id]: { ...chat, tasks: mergeTasks(chat.tasks, changed) } } : state.chats,
             };
         }
@@ -232,8 +242,8 @@ function server(state: ChatState, data: OutgoingMessageType): ChatState {
             const text = message.payload.message;
             const sent = Object.entries(state.sends).find(([, s]) => !s.failed && s.payload.sessionId === id && s.payload.message.trim() === text.trim());
             const next = addLive(state, id, { ...message, at: new Date().toISOString() });
-            const projects = toTop(editRow(next.projects, id, (s) => ({ ...s, title: s.title ?? text.slice(0, 120), running: true, updatedAt: new Date().toISOString() })), id);
-            return { ...next, projects, runs: { ...next.runs, [id]: NEW_RUN }, sends: sent ? without(next.sends, sent[0]) : next.sends };
+            const marked = setRow(next, id, (s) => ({ ...s, title: s.title ?? text.slice(0, 120), running: true, updatedAt: new Date().toISOString() }));
+            return { ...marked, projects: toTop(marked.projects, id), runs: { ...next.runs, [id]: NEW_RUN }, sends: sent ? without(next.sends, sent[0]) : next.sends };
         }
         case "assistant-message": {
             const { sessionId: id, message } = data.payload;
@@ -241,9 +251,8 @@ function server(state: ChatState, data: OutgoingMessageType): ChatState {
             const queued = next.queue[id];
             const well = message.role === "assistant" && (message.payload.type ?? "result") === "result";
             return {
-                ...next,
+                ...setRow(next, id, (s) => ({ ...s, running: false, waiting: false })),
                 runs: without(next.runs, id),
-                projects: editRow(next.projects, id, (s) => ({ ...s, running: false, waiting: false })),
                 queue: queued && well ? { ...next.queue, [id]: { ...queued, ready: true } } : next.queue,
             };
         }
@@ -256,12 +265,12 @@ function server(state: ChatState, data: OutgoingMessageType): ChatState {
         case "permission-request": {
             const { sessionId: id, request } = data.payload;
             const next = editRun(state, id, (r) => (r.approvals.some((a) => a.requestId === request.requestId) ? r : { ...r, approvals: [...r.approvals, request] }));
-            return { ...next, projects: editRow(next.projects, id, (s) => ({ ...s, waiting: true, running: true })) };
+            return setRow(next, id, (s) => ({ ...s, waiting: true, running: true }));
         }
         case "permission-resolved": {
             const { sessionId: id, requestId } = data.payload;
             const next = editRun(state, id, (r) => ({ ...r, approvals: r.approvals.filter((a) => a.requestId !== requestId) }));
-            return { ...next, projects: editRow(next.projects, id, (s) => ({ ...s, waiting: next.runs[id]!.approvals.length > 0 })) };
+            return setRow(next, id, (s) => ({ ...s, waiting: next.runs[id]!.approvals.length > 0 }));
         }
         case "stop-requested":
             return editRun(state, data.payload.sessionId, (r) => ({ ...r, stopping: true }));
@@ -269,7 +278,10 @@ function server(state: ChatState, data: OutgoingMessageType): ChatState {
             const { sessionId: id, message, code } = data.payload;
             const request = data.requestId ?? "";
             // A page or a list that failed says nothing about the run
-            if (request.startsWith("pg")) return id ? { ...state, loading: without(state.loading, id) } : state;
+            if (request.startsWith("pg")) {
+                const chat = id ? state.chats[id] : undefined;
+                return id ? { ...state, loading: without(state.loading, id), chats: chat ? { ...state.chats, [id]: { ...chat, fetching: false, stale: false } } : state.chats } : state;
+            }
             const send = state.sends[request];
             if (send) {
                 // Refused for another provider: the text goes back into the box instead
@@ -277,7 +289,7 @@ function server(state: ChatState, data: OutgoingMessageType): ChatState {
                 return { ...state, sends };
             }
             if (!id) return state;
-            return { ...state, runs: without(state.runs, id), projects: editRow(state.projects, id, (s) => ({ ...s, running: false, waiting: false })) };
+            return { ...setRow(state, id, (s) => ({ ...s, running: false, waiting: false })), runs: without(state.runs, id) };
         }
         default:
             return state;
@@ -288,6 +300,7 @@ function forget(state: ChatState, ids: string[]): ChatState {
     return {
         ...state,
         chats: without(state.chats, ...ids),
+        extra: without(state.extra, ...ids),
         recent: state.recent.filter((r) => !ids.includes(r)),
         runs: without(state.runs, ...ids),
         loading: without(state.loading, ...ids),
@@ -304,6 +317,12 @@ export function reduce(state: ChatState, action: Action): ChatState {
             return { ...state, loading: { ...state.loading, [action.sessionId]: { messages: [], ended: false, started: false } } };
         case "seen":
             return state.recent[0] === action.sessionId ? state : touch(state, action.sessionId);
+        case "jump":
+            return touch({ ...state, chats: { ...state.chats, [action.sessionId]: { messages: [], tasks: [], hasOlder: false, hasNewer: true } } }, action.sessionId);
+        case "fetching": {
+            const chat = state.chats[action.sessionId];
+            return chat ? { ...state, chats: { ...state.chats, [action.sessionId]: { ...chat, fetching: true } } } : state;
+        }
         case "sending":
             return { ...state, sends: { ...state.sends, [action.requestId]: { payload: action.payload } } };
         case "drop-send":
