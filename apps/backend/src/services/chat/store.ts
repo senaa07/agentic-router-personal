@@ -85,13 +85,7 @@ export async function replyTo(sessionId: string, mid: string): Promise<ChatMessa
     return d ? toMessage(d) : undefined;
 }
 // The messages of these tasks, oldest first
-export const messagesOfTasks = async (sessionId: string, ns: number[]) => {
-    const tasks = await tasksOf(sessionId, { ns });
-    const seqs = await Messages.find({ s: sessionId, mid: { $in: tasks.map((t) => t.messageId) } }).select("seq").lean();
-    if (!seqs.length) return [];
-    const from = Math.min(...seqs.map((d) => d.seq));
-    return (await Messages.find({ s: sessionId, seq: { $gte: from }, n: { $in: ns } }).sort({ seq: 1 }).lean()).map(toMessage);
-};
+export const messagesOfTasks = async (sessionId: string, ns: number[]) => (await Messages.find({ s: sessionId, n: { $in: ns } }).sort({ seq: 1 }).lean()).map(toMessage);
 // All messages in order, one at a time, for exports and copies
 export async function* allMessages(sessionId: string): AsyncGenerator<ChatMessage> {
     for await (const d of Messages.find({ s: sessionId }).sort({ seq: 1 }).lean().cursor()) yield toMessage(d);

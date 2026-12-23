@@ -6,6 +6,7 @@ import { allMessages, messagesOfTasks, tasksOf } from "../chat/store";
 import type { ChatMessage, Task } from "commons/types";
 import { stamp } from "./rules";
 import { writeAtomic } from "./store";
+import { errorKind } from "../../lib/errors";
 
 export const PART_TASKS = 500;
 export const conversationFile = (sessionDir: string, part: number) => join(sessionDir, `conversation-${String(part).padStart(4, "0")}.md`);
@@ -36,15 +37,19 @@ async function rebuild(sessionId: string, file: string, part: number) {
     await writeAtomic(file, "# Conversation\n\n" + text(messages, tasks));
 }
 
+// The parts before the one being written, for a chat that had none yet. Not waited for: a long chat has many
+async function rebuildEarlier(sessionId: string, sessionDir: string, current: number) {
+    for (let part = 1; part < current; part++) {
+        const file = conversationFile(sessionDir, part);
+        if (!(await Bun.file(file).exists())) await rebuild(sessionId, file, part);
+    }
+}
+
 // After task n ended
 export async function writeConversation(sessionId: string, sessionDir: string, n: number): Promise<void> {
     const current = Math.ceil(n / PART_TASKS);
-    let rebuilt = false;
-    for (let part = 1; part <= current; part++) {
-        const file = conversationFile(sessionDir, part);
-        if (await Bun.file(file).exists()) continue;
-        await rebuild(sessionId, file, part);
-        if (part === current) rebuilt = true; // it has task n already
-    }
-    if (!rebuilt) await appendFile(conversationFile(sessionDir, current), text(await messagesOfTasks(sessionId, [n]), await tasksOf(sessionId, { ns: [n] })));
+    const file = conversationFile(sessionDir, current);
+    if (!(await Bun.file(file).exists())) await rebuild(sessionId, file, current); // it has task n already
+    else await appendFile(file, text(await messagesOfTasks(sessionId, [n]), await tasksOf(sessionId, { ns: [n] })));
+    void rebuildEarlier(sessionId, sessionDir, current).catch((e) => console.error(`Couldn't rebuild earlier parts of the chat file: ${errorKind(e)}`));
 }
