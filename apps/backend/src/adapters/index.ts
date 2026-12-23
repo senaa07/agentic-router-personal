@@ -2,6 +2,7 @@ import type { AgentId, AgentInfo } from "commons/types";
 import { claudeAdapter } from "./claude";
 import { codexAdapter } from "./codex";
 import { cursorAdapter } from "./cursor";
+import { localAdapter } from "./local";
 import type { AgentAdapter } from "./types";
 
 export type * from "./types";
@@ -12,6 +13,7 @@ const adapters: Record<AgentId, AgentAdapter> = {
     claude: claudeAdapter,
     codex: codexAdapter,
     cursor: cursorAdapter,
+    local: localAdapter,
 };
 
 export function getAdapter(id: AgentId): AgentAdapter {

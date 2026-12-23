@@ -114,6 +114,8 @@ export interface AgentAdapter {
     // Never throws: failures come back as { type: "error" } so the UI can't hang
     run(ctx: RunContext): Promise<RunResult>;
     listModels(): Promise<ModelOption[]>;
+    // How many characters RunContext.context may take for this model; missing: no limit of its own
+    contextCap?(model: string | undefined, signal: AbortSignal): Promise<number>;
     // Skills/slash commands the agent sees in this folder (with these plugins)
     listCommands(
         cwd: string,

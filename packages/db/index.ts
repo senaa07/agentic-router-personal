@@ -94,6 +94,8 @@ export const Settings = new mongoose.Schema(
             maxBudgetUsd: { type: Number, default: null },
         },
         apiKeys: { type: mongoose.Schema.Types.Mixed, default: {} }, // provider -> key
+        // Context size chosen per local model. A list: model names contain dots, which can't be keys
+        modelContext: { type: [{ _id: false, model: String, size: Number }], default: [] },
     },
     { minimize: false },
 );

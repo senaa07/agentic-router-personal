@@ -48,6 +48,7 @@ export async function contextFor(
     readOnly: boolean,
     rules: string | undefined, // the session rules file as it was before this run; undefined: they can't be used
     chain?: Task[], // the continued task and those it continued
+    cap?: number, // the most characters this model can take
 ): Promise<string> {
     const tasks = session.tasks as Task[];
     const threads = plainRecord(session.threads) as Partial<Record<AgentId, string>>;
@@ -96,7 +97,7 @@ export async function contextFor(
     const unchecked = tasks.filter((t) => t.n > checkedUpTo(rules ?? "") && t.status !== "undone").map((t) => t.n);
     const next = tasks.reduce((max, t) => Math.max(max, t.n), 0) + 1;
     return buildContext({
-        memoryDir, fresh, handoff, pendingNote, readOnly,
+        memoryDir, fresh, handoff, pendingNote, readOnly, cap,
         review: review.agent === agent && typeof review.text === "string" ? review.text.slice(0, 2000) : undefined,
         ...(rules !== undefined && {
             rules: (room: number) => rulesText(rules, rulesFile(dirs.session), room),

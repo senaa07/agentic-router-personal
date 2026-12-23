@@ -231,7 +231,9 @@ export async function sendMessage(client: Client, data: AddMessageSchemaType): P
             } catch (e) {
                 console.error(`Session rules unavailable: ${errorKind(e)}`);
             }
-            const context = await contextFor(session, agent, run.dirs, memoryDir, note, mode === "plan", rules?.before, chain);
+            // A failure here (e.g. Ollama not running) is reported by the run itself
+            const cap = await adapter.contextCap?.(data.model, controller.signal).catch(() => undefined);
+            const context = await contextFor(session, agent, run.dirs, memoryDir, note, mode === "plan", rules?.before, chain, cap);
             reply = await runAgent(
                 client,
                 adapter,

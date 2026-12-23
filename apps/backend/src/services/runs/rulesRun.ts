@@ -33,7 +33,8 @@ export async function verifyRules(
         const type = "type" in reply.payload ? reply.payload.type : "result";
         const spent = (reply.role === "assistant" && num(reply.payload.usage?.costUsd)) || 0;
         const budget = a.maxBudgetUsd === undefined ? undefined : a.maxBudgetUsd - spent;
-        if (!check.ok && type === "result" && !a.readOnly && a.thread && !signal.aborted && (budget === undefined || budget > 0)) {
+        // Not on a local model: the follow-up is slow there and unreliable
+        if (!check.ok && a.agent !== "local" && type === "result" && !a.readOnly && a.thread && !signal.aborted && (budget === undefined || budget > 0)) {
             // Own timer and listener, so neither fires after the follow-up has ended
             const stop = new AbortController();
             const timer = setTimeout(() => stop.abort(), FOLLOW_UP_MS);

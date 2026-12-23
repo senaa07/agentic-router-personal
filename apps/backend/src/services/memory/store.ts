@@ -276,14 +276,17 @@ export function buildHandoff(h: { tasks: Task[]; main: Task; steps: Map<number, 
 // readOnly: plan mode, where memory edits are denied, so the agent isn't asked to make any
 // handoff: builds the handoff for the room that is left once everything else is in; the whole context stays within CONTEXT_CAP
 // rulesNote: where the session rules are and which tasks were not checked (always); rules: the rules themselves for the room that is left (fresh only)
-export async function buildContext(c: { memoryDir: string; fresh: boolean; handoff?: (room: number) => string; rules?: (room: number) => string; rulesNote?: string; pendingNote?: string; review?: string; readOnly?: boolean }): Promise<string> {
+export async function buildContext(c: { memoryDir: string; fresh: boolean; handoff?: (room: number) => string; rules?: (room: number) => string; rulesNote?: string; pendingNote?: string; review?: string; readOnly?: boolean; cap?: number }): Promise<string> {
+    // A small model's window gets a smaller context, every part by the same share
+    const cap = Math.min(c.cap ?? CONTEXT_CAP, CONTEXT_CAP);
+    const part = (n: number) => Math.floor((n * cap) / CONTEXT_CAP);
     const head: string[] = [];
     const tail: string[] = [];
-    if (c.pendingNote) head.push(c.pendingNote.slice(0, NOTE_CAP));
+    if (c.pendingNote) head.push(c.pendingNote.slice(0, part(NOTE_CAP)));
     // Claude's review ran in a subagent, so the main conversation hasn't seen its result
     if (c.review) head.push(`# Result of the last /code-review\n\n${c.review}`);
     const index = await Bun.file(join(c.memoryDir, "MEMORY.md")).text().catch(soft("", "ENOENT"));
-    if (c.fresh && index) head.push("# Project memory\n\n" + index.slice(0, MEMORY_INDEX_CAP));
+    if (c.fresh && index) head.push("# Project memory\n\n" + index.slice(0, part(MEMORY_INDEX_CAP)));
     const imported = await readdir(join(c.memoryDir, "imported")).catch(soft([] as string[], "ENOENT"));
     if (imported.length && index === MEMORY_TEMPLATE && !c.readOnly) {
         tail.push(`Notes from Claude's own memory are in ${c.memoryDir}/imported. Sort what still matters into the memory files first.`);
@@ -299,12 +302,13 @@ export async function buildContext(c: { memoryDir: string; fresh: boolean; hando
     const header = "# Earlier work in this session\n\n";
     let used = [...head, ...tail].reduce((n, p) => n + p.length + 2, 0) + (c.handoff ? header.length + 2 : 0);
     if (c.rules && c.fresh) {
-        const text = c.rules(Math.min(RULES_CAP, CONTEXT_CAP - used - (c.handoff ? HANDOFF_MIN : 0)));
+        const text = c.rules(Math.min(part(RULES_CAP), cap - used - (c.handoff ? part(HANDOFF_MIN) : 0)));
         if (text) (head.push(text), (used += text.length + 2));
     }
     const parts = [...head];
-    if (c.handoff) parts.push(header + c.handoff(Math.min(HANDOFF_CAP, CONTEXT_CAP - used)));
-    return [...parts, ...tail].join("\n\n");
+    if (c.handoff) parts.push(header + c.handoff(Math.min(HANDOFF_CAP, Math.max(0, cap - used))));
+    const text = [...parts, ...tail].join("\n\n");
+    return cap < CONTEXT_CAP ? text.slice(0, cap) : text; // the fixed lines alone can pass a very small cap
 }
 
 // The memory folder's Markdown files (and imported/'s), each cut to `cap` characters. Symlinks are never followed.

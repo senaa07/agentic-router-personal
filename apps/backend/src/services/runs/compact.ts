@@ -1,14 +1,18 @@
-import { isConfirmed, type AgentId } from "commons/types";
+import { isConfirmed, type AgentId, type Message } from "commons/types";
 import { SessionModel, WorkspaceModel } from "db/client";
 import { getAdapter, realPath, requireAvailable } from "../../adapters/index";
 import { dirsFor } from "../memory/store";
 import { logCommand } from "./commands";
 import { pauseOpenGoal } from "./goal";
 
+// A local thread is compacted by the model that last answered, not whichever is first
+const lastModel = (conversation: Message[]) =>
+    conversation.map((m) => (m.role === "assistant" ? m.payload.usage?.model : undefined)).findLast(Boolean);
+
 // /compact: the provider's own compact on the same thread. Returns the notice text.
 // A provider without one starts a fresh thread, as before. The caller holds the session (runningSessions).
 export async function compactThread(sessionId: string, signal: AbortSignal, args = ""): Promise<string> {
-    const session = await SessionModel.findById(sessionId).select("workspace agent threads");
+    const session = await SessionModel.findById(sessionId).select("workspace agent threads conversation");
     const workspace = session && (await WorkspaceModel.findById(session.workspace));
     if (!session || !workspace) throw new Error("Session not found. It may have been deleted.");
     const agent = session.agent as AgentId;
@@ -28,6 +32,7 @@ export async function compactThread(sessionId: string, signal: AbortSignal, args
         command: { name: "compact", args, route: "command", extra: "", fallback: `/compact${args ? " " + args : ""}` },
         cwd: await realPath(workspace.path),
         resume: thread,
+        ...(agent === "local" && { model: lastModel(session.conversation as Message[]) }),
         mode: adapter.capabilities.modes.includes("default") ? "default" : "plan", // nothing runs, so the mode only has to be one it takes
         integrations: [],
         limits: {},

@@ -8,6 +8,7 @@ import { SettingsModel } from "db/client";
 
 type Settings = Omit<ClientSettings, "providers"> & {
     apiKeys: Partial<Record<ProviderId, string>>;
+    modelContext: { model: string; size: number }[]; // local models; sent with them, not with the settings
 };
 
 type VerifyResult = { ok: boolean; message: string };
@@ -95,6 +96,7 @@ function normalize(doc: any): Settings {
             maxBudgetUsd: doc?.limits?.maxBudgetUsd ?? null,
         },
         apiKeys: doc?.apiKeys ?? {},
+        modelContext: (doc?.modelContext ?? []).map((c: { model: string; size: number }) => ({ model: c.model, size: c.size })),
     };
 }
 
@@ -120,6 +122,18 @@ export async function getApiKey(
     provider: ProviderId,
 ): Promise<string | undefined> {
     return (await getSettings()).apiKeys[provider] || undefined;
+}
+
+export async function getContextSize(model: string): Promise<number | undefined> {
+    return (await getSettings()).modelContext.find((c) => c.model === model)?.size;
+}
+
+// null: back to Ollama's own size
+export async function setContextSize(model: string, size: number | null): Promise<void> {
+    await getSettings(); // makes the document
+    await SettingsModel.updateOne({ _id: "app" }, { $pull: { modelContext: { model } } });
+    if (size) await SettingsModel.updateOne({ _id: "app" }, { $push: { modelContext: { model, size } } });
+    cache = null;
 }
 
 // Applies a partial update: only the fields present change
@@ -154,7 +168,7 @@ export async function updateSettings(
 }
 
 export function toClientSettings(s: Settings): ClientSettings {
-    const { apiKeys, ...rest } = s;
+    const { apiKeys, modelContext, ...rest } = s;
     return {
         ...rest,
         providers: (Object.keys(PROVIDERS) as ProviderId[]).map((id) => {

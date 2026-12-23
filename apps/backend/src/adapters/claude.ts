@@ -411,17 +411,26 @@ export const claudeAdapter: AgentAdapter = {
         ...toSdkOptions(integrations).plugins.map((p) => p.path),
     ],
 
-    async run(ctx) {
-        const found: { proof?: string } = {};
-        const result = await runClaude(ctx, found);
-        // A side question ran in a copy: its cost total and what it was told are not the session's thread's
-        if (ctx.command?.name === "side") return { ...result, totalCostUsd: undefined, delivered: false, ...(found.proof && { proof: found.proof }) };
-        return found.proof ? { ...result, proof: found.proof } : result;
-    },
+    run: (ctx) => runClaude(ctx, { env: claudeEnv }),
 };
 
+// What differs when Claude's agent runs on another model server (local.ts)
+export type Backend = {
+    env(): Promise<Options["env"]>;
+    options?: Options; // on top of Claude's
+    usage?(usage: Usage): Usage; // corrects what the CLI assumed about the model
+};
+
+export async function runClaude(ctx: RunContext, backend: Backend): Promise<RunResult> {
+    const found: { proof?: string } = {};
+    const result = await runQuery(ctx, found, backend);
+    // A side question ran in a copy: its cost total and what it was told are not the session's thread's
+    if (ctx.command?.name === "side") return { ...result, totalCostUsd: undefined, delivered: false, ...(found.proof && { proof: found.proof }) };
+    return found.proof ? { ...result, proof: found.proof } : result;
+}
+
 // found.proof: the provider's own signal that the command ran
-async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<RunResult> {
+async function runQuery(ctx: RunContext, found: { proof?: string }, backend: Backend): Promise<RunResult> {
     {
         // The latest API call; its usage is the context size, since result.usage sums all turns
         let lastCall: SDKAssistantMessage["message"] | undefined;
@@ -504,7 +513,7 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                 model: ctx.model,
                 maxTurns: ctx.limits.maxTurns,
                 maxBudgetUsd: ctx.limits.maxBudgetUsd,
-                env: await claudeEnv(),
+                env: await backend.env(),
                 permissionMode: ctx.mode,
                 // No additionalDirectories for memoryDir: the SDK loads skills (and their
                 // allowed-tools) from those folders, so memory could pre-approve tools
@@ -649,6 +658,7 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                     : SANDBOX,
                 // Emits the API's raw SSE events as "stream_event", for live text
                 includePartialMessages: true,
+                ...backend.options,
             },
         });
         let fallback: ReturnType<typeof setTimeout> | undefined;
@@ -720,7 +730,8 @@ async function runClaude(ctx: RunContext, found: { proof?: string }): Promise<Ru
                     // Resuming after a cut-off background command: the SDK first reports that
                     // command with an empty result of its own. The reply comes after it
                     if (event.origin?.kind === "task-notification") continue;
-                    const usage = toUsage(event, lastCall, ctx.costBefore);
+                    const counted = toUsage(event, lastCall, ctx.costBefore);
+                    const usage = backend.usage?.(counted) ?? counted;
                     const totalCostUsd = event.total_cost_usd;
                     if (ctx.signal.aborted) return { ...stopped, usage, totalCostUsd };
                     // A built-in that Claude Code answers itself makes no model call and fires no hook; its answer is the sign that it ran
