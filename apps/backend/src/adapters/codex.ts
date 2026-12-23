@@ -575,6 +575,7 @@ export const codexAdapter: AgentAdapter = {
                             name: "Edit",
                             kind: "edit",
                             file: item.changes.map((c) => c.path).join(", "),
+                            paths: item.changes.map((c) => c.path),
                             ok: item.status === "completed",
                         });
                     break;

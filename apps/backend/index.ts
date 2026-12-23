@@ -3,6 +3,7 @@ import { migrate } from "db/client";
 import { startSockets } from "./src/server/start";
 import { broadcast } from "./src/server/tabs";
 import { recoverTasks } from "./src/services/runs/tasks";
+import { pruneSnapshots } from "./src/services/runs/undo";
 import { syncAllCursor } from "./src/services/cursor/sync";
 import { upgradePlugins } from "./src/services/marketplace/upgrade";
 import { clearPluginTemp } from "./src/services/marketplace/plugins/install";
@@ -32,6 +33,7 @@ await mongoose
     .then(upgradePlugins) // plugins added before the marketplace get their installed copy
     .then(() => void syncAllCursor((m) => broadcast(m)).catch((e) => console.error("Cursor repair failed:", e))) // repairs what a crash left half-written; not waited for, a stuck disk must not keep the app from starting
     .then(markDatabaseReady)
+    .then(() => void pruneSnapshots().catch((e) => console.error("Couldn't drop old snapshots:", e)))
     .catch((err) => {
         console.error("MongoDB connection/migration error:", err);
         markDatabaseFailed();

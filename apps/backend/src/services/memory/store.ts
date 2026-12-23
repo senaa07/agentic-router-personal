@@ -104,12 +104,14 @@ export async function writeSessionFile(sessionDir: string, tasks: Task[], thread
 }
 
 export type UndoPlan = {
-    items: { path: string; from: string; last: string }[]; // from: state to restore; last: after our last change
+    // from: the state before our first change; last: after our last one; changes: every change of ours in order;
+    // shared: another chat was working while a command of ours changed it
+    items: { path: string; from: string; last: string; changes: { before: string; after: string }[]; shared?: true }[];
     tasks: { n: number; status: Task["status"]; undoneFrom?: number }[];
 };
 
 export function planUndo(tasks: Task[], steps: Map<number, StepLine[]>, from: { n: number; step?: number }): UndoPlan {
-    const items = new Map<string, { path: string; from: string; last: string }>();
+    const items = new Map<string, UndoPlan["items"][number]>();
     const plan: UndoPlan["tasks"] = [];
     for (const t of tasks) {
         if (t.n < from.n || t.status === "undone") continue;
@@ -118,9 +120,11 @@ export function planUndo(tasks: Task[], steps: Map<number, StepLine[]>, from: { 
             // Steps without a snapshot have nothing to restore.
             if (s.n < first || !s.before || !s.after) continue;
             for (const f of s.files) {
-                const item = items.get(f.path);
-                if (item) item.last = s.after;
-                else items.set(f.path, { path: f.path, from: s.before, last: s.after });
+                const item = items.get(f.path) ?? { path: f.path, from: s.before, last: s.after, changes: [] };
+                items.set(f.path, item);
+                item.last = s.after;
+                item.changes.push({ before: s.before, after: s.after });
+                if ((f as { shared?: boolean }).shared) item.shared = true;
             }
         }
         // min: undoing from a step past an earlier undoneFrom must not bring undone steps back

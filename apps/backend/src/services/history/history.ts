@@ -18,7 +18,7 @@ async function git(repo: Repo, args: string[], literal = true): Promise<string> 
     return out;
 }
 
-function gitEnv(repo: Repo, literal: boolean): Record<string, string> {
+export function gitEnv(repo: Repo, literal: boolean): Record<string, string> {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
         if (v !== undefined && !k.startsWith("GIT_")) env[k] = v;
@@ -41,7 +41,7 @@ function gitEnv(repo: Repo, literal: boolean): Record<string, string> {
 }
 
 // Like git(), but returns the exit code instead of throwing, and can feed stdin
-async function run(repo: Repo, args: string[], literal = true, input?: string) {
+export async function run(repo: Repo, args: string[], literal = true, input?: string) {
     const env = gitEnv(repo, literal);
     if (args[0] === "init") delete env.GIT_WORK_TREE; // git refuses a work tree on a bare init
     // cwd: git resolves paths against it, not against the backend process dir
@@ -118,11 +118,37 @@ export async function snapshot(repo: Repo, extra: string[] = []): Promise<string
             if (!/does not have a commit checked out/.test(String(e))) throw e;
         }
     }
-    const tree = (await git(repo, ["write-tree"])).trim();
+    return commit(repo, (await git(repo, ["write-tree"])).trim());
+}
+
+// A file (or symlink) in a snapshot; null if the snapshot has none at that path
+export type Entry = { mode: string; sha: string } | null;
+export async function entryAt(repo: Repo, commit: string, path: string): Promise<Entry> {
+    const [mode, type, sha] = (await git(repo, ["ls-tree", "-z", commit, "--", path])).split(/[ \t\0]/);
+    return type === "blob" ? { mode: mode!, sha: sha! } : null;
+}
+export const sameEntry = (a: Entry, b: Entry) => a?.sha === b?.sha && a?.mode === b?.mode;
+
+// A commit like `base` with these paths replaced, built in its own index. It goes on the session's chain, so gc keeps it.
+export async function compose(repo: Repo, base: string, sets: { path: string; entry: Entry }[]): Promise<string> {
+    const own = { ...repo, index: `${repo.index}-compose` };
+    try {
+        await git(own, ["read-tree", base]);
+        // Removals first: a file may take the place of a folder, or the other way round
+        for (const { path, entry } of sets) if (!entry) await git(own, ["update-index", "--force-remove", "--", path]);
+        for (const { path, entry } of sets) if (entry) await git(own, ["update-index", "--add", "--replace", "--cacheinfo", `${entry.mode},${entry.sha},${path}`]);
+        return await commit(own, (await git(own, ["write-tree"])).trim());
+    } finally {
+        await rm(own.index, { force: true });
+        await rm(own.index + ".lock", { force: true });
+    }
+}
+
+async function commit(repo: Repo, tree: string): Promise<string> {
     const parent = (await git(repo, ["for-each-ref", "--format=%(objectname)", repo.ref])).trim();
-    const commit = (await git(repo, ["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", "snapshot"])).trim();
-    await git(repo, ["update-ref", repo.ref, commit]);
-    return commit;
+    const id = (await git(repo, ["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", "snapshot"])).trim();
+    await git(repo, ["update-ref", repo.ref, id]);
+    return id;
 }
 
 export async function diff(repo: Repo, from: string, to: string): Promise<FileChange[]> {
@@ -383,6 +409,18 @@ export async function snapshotDiff(repo: Repo, from: string, to: string): Promis
     const args = ["git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", from, to, "--", ".", `:(exclude,literal)${CURSOR_FILE}`, ...ENV_EXCLUDE];
     const { out } = await capped(args, repo.workTree, env, DIFF_LIMIT);
     return { diff: out.length > DIFF_LIMIT ? out.slice(0, DIFF_LIMIT + 1) : out, files };
+}
+
+// Forgets the snapshots before each of `cuts` (the first one a chat still needs) and packs the repository.
+// git's shallow list makes a commit count as the first of its chain, so the ids in the step logs stay as they are.
+export async function dropBefore(dir: string, cuts: string[], expire = "1.hour.ago"): Promise<void> {
+    if (!(await Bun.file(join(dir, "HEAD")).exists())) return;
+    const repo: Repo = { dir, workTree: dir, index: join(dir, "index-gc"), ref: "" };
+    const found: string[] = [];
+    for (const cut of cuts) if ((await run(repo, ["cat-file", "-e", `${cut}^{commit}`])).code === 0) found.push(cut);
+    if (found.length) await Bun.write(join(dir, "shallow"), found.sort().join("\n") + "\n");
+    // Not --prune=now: a run that started meanwhile has objects nothing points to yet
+    await git(repo, ["gc", "--quiet", `--prune=${expire}`]);
 }
 
 export async function dropSession(dir: string, sessionId: string): Promise<void> {

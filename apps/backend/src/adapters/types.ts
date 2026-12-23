@@ -20,7 +20,7 @@ export type EditMode = "default" | "acceptEdits" | "plan";
 export type Step = Pick<
     StepLine,
     "name" | "kind" | "file" | "command" | "ok" | "exitCode" | "output"
->;
+> & { paths?: string[] }; // an edit: the files it wrote, so another chat's changes aren't taken for its own
 
 // An MCP server or plugin enabled for a session (agent-neutral; from the DB)
 export type RunIntegration = {

@@ -6,6 +6,7 @@ import { SessionModel, WorkspaceModel } from "db/client";
 import type { AgentId, Task, TaskStep, Todo } from "commons/types";
 import { realPath, type RunResult, type Step } from "../../adapters/index";
 import { CURSOR_FILE, diff, ignoredRemovals, openRepo, restore, snapshot } from "../history/history";
+import { recorder } from "../history/live";
 import { appendStep, dirsFor, ensureMemory, planUndo, readSteps, writeCheckpoint, writeSessionFile, type Dirs, type StepLine } from "../memory/store";
 import { ROOT } from "../../lib/paths";
 import { firstLine, plainObject } from "../../lib/values";
@@ -79,7 +80,7 @@ export async function startTask(opts: {
 
     // Paths of an undo's note this run hasn't touched yet; undo can't run meanwhile, so nothing is added
     const pending = new Set<string>([...(session.pendingPaths?.rolledBack ?? []), ...(session.pendingPaths?.restored ?? [])]);
-    let prev = base;
+    const changes = recorder(repo, sessionId, base);
     let stepN = 0;
     let warned = false;
     let chain: Promise<unknown> = Promise.resolve(); // steps run one at a time, in order
@@ -95,14 +96,11 @@ export async function startTask(opts: {
 
     // onlyIfChanged: the step is recorded only if it changed files (the unfinished step of an interrupted task)
     async function doStep(step: Step, onlyIfChanged = false) {
-        const line = { ...step, n: stepN + 1, at: new Date().toISOString(), files: [] as { path: string; added: number; removed: number }[] } as Parameters<typeof appendStep>[2];
+        const { paths, ...logged } = step;
+        const line = { ...logged, n: stepN + 1, at: new Date().toISOString(), files: [] as { path: string; added: number; removed: number }[] } as Parameters<typeof appendStep>[2];
         if (SNAPSHOT_KINDS.has(step.kind)) {
             try {
-                const after = await snapshot(repo);
-                line.files = await diff(repo, prev, after);
-                line.before = prev;
-                line.after = after;
-                prev = after;
+                Object.assign(line, await changes.step(step.kind === "edit" ? step.paths : undefined));
             } catch (e) {
                 warnOnce(e);
                 if (onlyIfChanged) return;
@@ -147,6 +145,7 @@ export async function startTask(opts: {
             if (result.type !== "result") {
                 await doStep({ name: "Unfinished step", kind: "other", ok: true }, true).catch((e) => console.error("Couldn't record the unfinished step:", e));
             }
+            changes.end();
             task.status = result.type === "result" ? "done" : "interrupted";
             if (result.type === "stopped") task.reason = "stopped by you";
             else if (result.type === "error") task.reason = firstLine(result.message).slice(0, 200);
